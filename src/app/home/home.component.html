@@ -1,5 +1,6 @@
 <ng-keyboard-shortcuts [shortcuts]="shortcuts"></ng-keyboard-shortcuts>
 <ng-keyboard-shortcuts-help [key]="'f1'" [closeKey]="'escape'" [title]="'Help'" />
+<div #topMarker class="top-marker" aria-hidden="true"></div>
 <div class="mb-5">
   <svg fill="currentColor" class="settings" (click)="openSettings()" viewBox="0 0 24 24">
     <path
@@ -110,10 +111,8 @@
     <app-tile-menu #tileMenu></app-tile-menu>
   </div>
 
-  <button [@fade]="channelsVisible ? 'visible' : 'hidden'" *ngIf="reachedMax === false" (click)="loadMore()"
-    class="btn btn-outline-primary mx-auto d-block mt-3">
-    Load More
-  </button>
+  <!-- Scrolling near this marker loads the next page -->
+  <div #loadMoreSentinel class="load-more-sentinel" aria-hidden="true"></div>
 </div>
 
 <div *ngIf="showScrollTop" (click)="scrollToTop()" class="scroll-to-top">

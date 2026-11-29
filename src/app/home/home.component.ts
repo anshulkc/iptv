@@ -3,6 +3,7 @@ import {
   Component,
   ElementRef,
   HostListener,
+  NgZone,
   OnDestroy,
   ViewChild,
 } from "@angular/core";
@@ -75,6 +76,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   bulkActionType = BulkActionType;
   readonly mediaTypeEnum = MediaType;
   @ViewChild("search") search!: ElementRef;
+  @ViewChild("loadMoreSentinel") loadMoreSentinel!: ElementRef<HTMLElement>;
+  @ViewChild("topMarker") topMarker!: ElementRef<HTMLElement>;
+  private loadMoreObserver?: IntersectionObserver;
+  private topObserver?: IntersectionObserver;
   shortcuts: ShortcutInput[] = [];
   focus: number = 0;
   focusArea = FocusArea.Tiles;
@@ -109,6 +114,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     public toast: ToastrService,
     private error: ErrorService,
     private modal: NgbModal,
+    private zone: NgZone,
   ) {
     this.getSources();
   }
@@ -294,6 +300,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.channels = this.channels.concat(channels);
       }
       this.reachedMax = channels.length < this.PAGE_SIZE;
+      this.recheckLoadMore();
     } catch (e) {
       if (!this.loadGuard.isCurrent(token)) return;
       this.error.handleError(e);
@@ -303,29 +310,48 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.loading = false;
   }
 
-  checkScrollTop() {
-    const scrollPosition =
-      window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
-    this.showScrollTop = scrollPosition > 300;
+  /**
+   * Replaces a window scroll listener: the browser tells us when the end of
+   * the list comes within reach and when the top of the page leaves the view.
+   */
+  private observeScroll() {
+    this.loadMoreObserver = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        this.zone.run(() => {
+          if (this.reachedMax || this.loading || this.channels.length == 0) return;
+          this.loadMore();
+        });
+      },
+      { rootMargin: "0px 0px 400px 0px" },
+    );
+    this.loadMoreObserver.observe(this.loadMoreSentinel.nativeElement);
+    this.topObserver = new IntersectionObserver(
+      (entries) => {
+        const atTop = entries[entries.length - 1].isIntersecting;
+        if (this.showScrollTop !== !atTop) this.zone.run(() => (this.showScrollTop = !atTop));
+      },
+      { rootMargin: "300px 0px 0px 0px" },
+    );
+    this.topObserver.observe(this.topMarker.nativeElement);
   }
 
-  async checkScrollEnd() {
-    if (this.reachedMax === true || this.loading === true) return;
-    const scrollHeight = document.documentElement.scrollHeight;
-    const scrollTop = window.scrollY || document.documentElement.scrollTop;
-    const clientHeight = window.innerHeight || document.documentElement.clientHeight;
-    if (scrollTop + clientHeight >= scrollHeight * 0.75) {
-      await this.loadMore();
-    }
-  }
-
-  @HostListener("window:scroll", ["$event"])
-  async scroll(event: any) {
-    this.checkScrollTop();
-    await this.checkScrollEnd();
+  /**
+   * An observer only reports changes. If the sentinel is still within reach
+   * after a page was added (tall window, short page), ask again.
+   */
+  private recheckLoadMore() {
+    if (!this.loadMoreObserver || this.reachedMax) return;
+    setTimeout(() => {
+      const sentinel = this.loadMoreSentinel?.nativeElement;
+      if (!sentinel || !this.loadMoreObserver) return;
+      this.loadMoreObserver.unobserve(sentinel);
+      this.loadMoreObserver.observe(sentinel);
+    });
   }
 
   ngAfterViewInit(): void {
+    this.observeScroll();
     this.addEvents().then((_) => _);
     this.subscriptions.push(
       fromEvent(this.search.nativeElement, "input")
@@ -650,6 +676,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy() {
+    this.loadMoreObserver?.disconnect();
+    this.topObserver?.disconnect();
     this.subscriptions.forEach((x) => x.unsubscribe());
   }
 
