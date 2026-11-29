@@ -103,6 +103,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private lastQueryMs?: number;
   nodeStack: Stack = new Stack();
   showScrollTop = false;
+  /** Index of the focused toolbar icon, or null when focus is elsewhere. */
+  private toolbarIndex: number | null = null;
+  private readonly TOOLBAR_SIZE = 5;
 
   /** Keeps a tile alive when a reload returns the same item again. */
   trackChannel(_index: number, channel: Channel) {
@@ -221,6 +224,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       this.memory.SetFocus.subscribe((focus) => {
         this.focus = focus;
         this.focusArea = FocusArea.Tiles;
+        this.toolbarIndex = null;
       }),
     );
     this.subscriptions.push(
@@ -543,6 +547,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   focusSearch() {
+    this.toolbarIndex = null;
     if (this.searchFocused()) {
       this.selectFirstChannel();
       return;
@@ -609,13 +614,63 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.router.navigateByUrl("settings");
   }
 
+  private focusToolbar(index: number) {
+    this.toolbarIndex = Math.max(0, Math.min(this.TOOLBAR_SIZE - 1, index));
+    document.getElementById(`toolbar-${this.toolbarIndex}`)?.focus();
+  }
+
+  private focusViewModes() {
+    this.toolbarIndex = null;
+    this.focusArea = FocusArea.ViewMode;
+    this.focus = 0;
+    document.getElementById(`${FocusAreaPrefix[FocusArea.ViewMode]}0`)?.focus();
+  }
+
+  private navToolbar(key: string) {
+    const index = this.toolbarIndex ?? 0;
+    switch (key) {
+      case "ShiftTab":
+      case "ArrowLeft":
+        this.focusToolbar(index - 1);
+        break;
+      case "Tab":
+      case "ArrowRight":
+        this.focusToolbar(index + 1);
+        break;
+      case "ArrowUp":
+        this.toolbarIndex = null;
+        this.search.nativeElement.focus();
+        break;
+      case "ArrowDown":
+        this.focusViewModes();
+        break;
+    }
+  }
+
+  /**
+   * Rows from top to bottom: search box, toolbar icons (reload, sort,
+   * keywords, bulk actions, settings), view modes, media filters, tiles.
+   */
   async nav(key: string) {
-    if (this.searchFocused()) return;
+    if (this.searchFocused()) {
+      // Left/right/up stay with the text cursor; down leaves the box.
+      if (key == "ArrowDown") this.focusViewModes();
+      return;
+    }
     if (this.memory.currentContextMenu?.menuOpen || this.memory.ModalRef) {
       return;
     }
-    // The view-mode and filter rows rely on a step of 3 to leave their row.
-    const rowStep = this.focusArea == FocusArea.Tiles ? this.tileColumns() : 3;
+    if (this.toolbarIndex !== null) {
+      this.navToolbar(key);
+      return;
+    }
+    if (this.focusArea != FocusArea.Tiles && (key == "ArrowUp" || key == "ArrowDown")) {
+      // The view-mode and filter rows are one row high: up/down leaves them.
+      if (key == "ArrowUp" && this.focusArea == FocusArea.ViewMode) this.focusToolbar(0);
+      else this.changeFocusArea(key == "ArrowDown");
+      return;
+    }
+    const rowStep = this.tileColumns();
     let tmpFocus = 0;
     switch (key) {
       case "ArrowUp":
@@ -688,6 +743,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   applyFocusArea(down: boolean) {
+    this.toolbarIndex = null;
     this.focus = down
       ? 0
       : this.focusArea == FocusArea.Filters
@@ -719,6 +775,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   selectFirstChannel() {
+    this.toolbarIndex = null;
     this.focusArea = FocusArea.Tiles;
     this.focus = 0;
     (document.getElementById("first")?.firstChild as HTMLElement)?.focus();
