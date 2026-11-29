@@ -120,8 +120,24 @@ fn get_and_create_sqlite_db_path() -> String {
 /// database in the OS temp dir, unique per test process.
 #[cfg(test)]
 fn get_and_create_sqlite_db_path() -> String {
-    let mut path = std::env::temp_dir();
-    path.push(format!("open-tv-test-{}", std::process::id()));
+    const PREFIX: &str = "open-tv-test-";
+    let tmp = std::env::temp_dir();
+    // Best-effort cleanup of databases left by test runs older than an hour.
+    if let Ok(entries) = std::fs::read_dir(&tmp) {
+        for entry in entries.flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(3600));
+            if stale && entry.file_name().to_string_lossy().starts_with(PREFIX) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let mut path = tmp;
+    path.push(format!("{PREFIX}{}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     path.push(DB_NAME);
     path.to_string_lossy().to_string()
@@ -380,7 +396,9 @@ pub fn insert_season(tx: &Transaction, season: Season) -> Result<i64> {
 }
 
 pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
-    tx.execute(
+    // Called once per channel during an import (hundreds of thousands of
+    // times in one transaction): reuse the compiled statement.
+    tx.prepare_cached(
         r#"
 INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -394,7 +412,8 @@ DO UPDATE SET
     tv_archive = excluded.tv_archive,
     season_id = excluded.season_id;
 "#,
-        params![
+    )?
+    .execute(params![
             channel.name,
             channel.group_id,
             channel.image,
@@ -407,8 +426,7 @@ DO UPDATE SET
             channel.tv_archive,
             channel.season_id,
             channel.episode_num
-        ],
-    )?;
+    ])?;
     Ok(())
 }
 
@@ -2031,5 +2049,55 @@ mod test_sql {
         )
         .unwrap();
         assert_eq!(filters.page, 300);
+    }
+
+    pub(super) fn test_channel(name: &str, url: &str, source_id: i64, media_type: u8) -> Channel {
+        Channel {
+            id: None,
+            name: name.to_string(),
+            url: Some(url.to_string()),
+            group: None,
+            image: None,
+            media_type,
+            source_id: Some(source_id),
+            series_id: None,
+            group_id: None,
+            favorite: false,
+            stream_id: None,
+            tv_archive: None,
+            season_id: None,
+            episode_num: None,
+            hidden: Some(false),
+        }
+    }
+
+    pub(super) fn test_source(name: &str) -> i64 {
+        do_tx(|tx| create_or_find_source_by_name(tx, &get_custom_source(name.to_string()))).unwrap()
+    }
+
+    /// Manual benchmark: `cargo test bench_insert_channels -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_insert_channels() {
+        init_test_db();
+        let source_id = test_source("bench-insert");
+        let started = std::time::Instant::now();
+        do_tx(|tx| {
+            for i in 0..100_000 {
+                insert_channel(
+                    tx,
+                    test_channel(
+                        &format!("US - BENCH CHANNEL {i} HD"),
+                        &format!("http://example.invalid/{i}.ts"),
+                        source_id,
+                        0,
+                    ),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        println!("inserted 100000 channels in {:?}", started.elapsed());
+        do_tx(|tx| delete_channels_by_source(tx, source_id)).unwrap();
     }
 }
