@@ -21,6 +21,7 @@ use {
 
 pub mod bulk_action_type;
 pub mod epg;
+pub mod history;
 pub mod log;
 pub mod m3u;
 pub mod media_type;
@@ -115,12 +116,15 @@ pub fn run() {
             hide_channel,
             hide_group,
             remove_from_history,
-            get_all_expiries
+            get_all_expiries,
+            get_home_rows,
+            get_category_counts
         ])
         .setup(|app| {
             app.manage(Mutex::new(AppState {
                 ..Default::default()
             }));
+            history::prune();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if *ENABLE_TRAY_ICON {
                 let _ = build_tray_icon(app);
@@ -219,9 +223,11 @@ async fn play(
     record_path: Option<String>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<(), String> {
-    mpv::play(channel, record, record_path, state)
-        .await
-        .map_err(map_err_frontend)
+    let event = history::start_event(channel.id);
+    let started = std::time::Instant::now();
+    let result = mpv::play(channel, record, record_path, state).await;
+    history::finish_event(event, started.elapsed().as_secs(), result.is_err());
+    result.map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -292,7 +298,9 @@ fn hide_group(id: i64, hidden: bool) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn remove_from_history(id: i64) -> Result<(), String> {
-    sql::remove_last_watched(id).map_err(map_err_frontend)
+    sql::remove_last_watched(id)
+        .and_then(|_| history::remove_channel_events(id))
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -312,7 +320,9 @@ fn get_enabled_sources() -> Result<Vec<Source>, String> {
 
 #[tauri::command(async)]
 fn delete_source(id: i64) -> Result<(), String> {
-    sql::delete_source(id).map_err(map_err_frontend)
+    sql::delete_source(id)
+        .and_then(|_| history::delete_source_events(id))
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -535,6 +545,16 @@ fn add_last_watched(id: i64) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+fn get_home_rows() -> Result<Vec<history::HomeRow>, String> {
+    history::get_home_rows().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_category_counts() -> Result<Vec<history::CategoryCount>, String> {
+    history::get_category_counts().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
 fn backup_favs(id: i64, path: String) -> Result<(), String> {
     utils::backup_favs(id, path).map_err(map_err_frontend)
 }
@@ -546,7 +566,9 @@ fn restore_favs(id: i64, path: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn clear_history() -> Result<(), String> {
-    sql::clear_history().map_err(map_err_frontend)
+    sql::clear_history()
+        .and_then(|_| history::clear_events())
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
