@@ -752,11 +752,13 @@ mod test_xtream {
     }
 
     fn cats() -> Vec<XtreamCategory> {
-        vec![serde_json::from_value(serde_json::json!({
-            "category_id": "1",
-            "category_name": "Group",
-        }))
-        .unwrap()]
+        vec![
+            serde_json::from_value(serde_json::json!({
+                "category_id": "1",
+                "category_name": "Group",
+            }))
+            .unwrap(),
+        ]
     }
 
     fn ok(media_type: u8, ids: &[u64], prefix: &str) -> XtreamBatch {
@@ -932,5 +934,83 @@ mod test_xtream {
         tx.commit().unwrap();
         assert_eq!(failed, 2);
         assert_eq!(names(&conn, media_type::LIVESTREAM), ["Live 1"]);
+    }
+
+    /// Serves one canned HTTP response on a loopback port and returns the
+    /// request it received.
+    async fn serve_once(response: Vec<u8>) -> (Url, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/player_api.php",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            socket.write_all(&response).await.unwrap();
+            socket.shutdown().await.unwrap();
+            String::from_utf8_lossy(&request).to_lowercase()
+        });
+        (url, handle)
+    }
+
+    #[tokio::test]
+    async fn requests_ask_for_and_decode_compressed_responses() {
+        // gzip of [{"category_id":"1","category_name":"Group"}]
+        const GZIP_BODY: [u8; 55] = [
+            31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 139, 174, 86, 74, 78, 44, 73, 77, 207, 47, 170, 140,
+            207, 76, 81, 178, 82, 50, 84, 210, 65, 136, 228, 37, 230, 166, 2, 197, 220, 139, 242,
+            75, 11, 148, 106, 99, 1, 53, 246, 169, 108, 45, 0, 0, 0,
+        ];
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            GZIP_BODY.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&GZIP_BODY);
+        let (url, server) = serve_once(response).await;
+        let cats: Vec<XtreamCategory> =
+            get_xtream_http_data(url, GET_LIVE_STREAM_CATEGORIES, "Test Agent")
+                .await
+                .unwrap();
+        assert_eq!(cats[0].category_name, "Group");
+        let request = server.await.unwrap();
+        let accept_encoding = request
+            .lines()
+            .find(|l| l.starts_with("accept-encoding:"))
+            .expect("no accept-encoding header");
+        for encoding in ["gzip", "br", "deflate"] {
+            assert!(accept_encoding.contains(encoding), "{accept_encoding}");
+        }
+        assert!(request.contains("user-agent: test agent"));
+        assert!(request.contains("action=get_live_categories"));
+    }
+
+    #[tokio::test]
+    async fn error_status_is_an_error_without_the_url() {
+        let response =
+            b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]"
+                .to_vec();
+        let (mut url, server) = serve_once(response).await;
+        url.query_pairs_mut()
+            .append_pair("username", "secret-user")
+            .append_pair("password", "secret-pass");
+        let result =
+            get_xtream_http_data::<Vec<XtreamCategory>>(url, GET_LIVE_STREAM_CATEGORIES, "Test")
+                .await;
+        server.await.unwrap();
+        let error = format!("{:?}", result.unwrap_err());
+        assert!(error.contains("503"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
     }
 }
