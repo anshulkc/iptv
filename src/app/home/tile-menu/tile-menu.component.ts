@@ -24,7 +24,6 @@ export interface TileMenuRequest {
 export class TileMenuComponent {
   @ViewChild(MatMenuTrigger, { static: true }) trigger!: MatMenuTrigger;
   @ViewChild("anchor", { static: true }) anchor!: ElementRef<HTMLElement>;
-  readonly mediaTypeEnum = MediaType;
   readonly viewModeEnum = ViewMode;
   tile?: ChannelTileComponent;
   isFavorite = false;
@@ -60,6 +59,11 @@ export class TileMenuComponent {
     style.top = `${request.y}px`;
     this.memory.currentContextMenu = this.trigger;
     this.trigger.openMenu();
+  }
+
+  isGroupOrSeason(tile: ChannelTileComponent): boolean {
+    const type = tile.channel?.media_type;
+    return type == MediaType.group || type == MediaType.season;
   }
 
   onClosed() {

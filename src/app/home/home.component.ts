@@ -5,7 +5,9 @@ import {
   HostListener,
   NgZone,
   OnDestroy,
+  QueryList,
   ViewChild,
+  ViewChildren,
 } from "@angular/core";
 import { Router } from "@angular/router";
 import { AllowIn, ShortcutInput } from "ng-keyboard-shortcuts";
@@ -36,6 +38,7 @@ import { Stack } from "../models/stack";
 
 import { BulkActionType } from '../models/bulkActionType';
 import { LatestGuard, searchDebounceMs } from "./search-pipeline";
+import { ChannelTileComponent } from "../channel-tile/channel-tile.component";
 
 @Component({
   selector: "app-home",
@@ -78,6 +81,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   @ViewChild("search") search!: ElementRef;
   @ViewChild("loadMoreSentinel") loadMoreSentinel!: ElementRef<HTMLElement>;
   @ViewChild("topMarker") topMarker!: ElementRef<HTMLElement>;
+  @ViewChildren(ChannelTileComponent) tiles!: QueryList<ChannelTileComponent>;
   @ViewChild("retryButton") retryButton?: ElementRef<HTMLButtonElement>;
   readonly skeletonTiles = Array.from({ length: 12 });
   /** Set when the last request failed; `more` tells which Retry applies. */
@@ -488,6 +492,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         },
       },
       {
+        key: ["m", "shift + f10"],
+        label: "Navigation",
+        description: "Open the menu of the selected channel",
+        preventDefault: true,
+        command: (_) => this.openFocusedTileMenu(),
+      },
+      {
         key: "left",
         label: "Navigation",
         description: "Go left",
@@ -612,6 +623,15 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   openSettings() {
     this.router.navigateByUrl("settings");
+  }
+
+  /** Opens the action menu of whichever tile currently has keyboard focus. */
+  openFocusedTileMenu() {
+    if (this.memory.currentContextMenu?.menuOpen || this.memory.ModalRef) return;
+    const match = /^tile-(\d+)$/.exec(document.activeElement?.id ?? "");
+    if (!match) return;
+    const index = parseInt(match[1]);
+    this.tiles.find((tile) => tile.id === index)?.openMenuFromKeyboard();
   }
 
   private focusToolbar(index: number) {

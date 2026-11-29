@@ -1,39 +1,33 @@
 <div #anchor style="visibility: hidden; position: fixed" [matMenuTriggerFor]="tileMenu" (menuClosed)="onClosed()">
 </div>
 
+<!-- Items that do not apply are left out (not just hidden) so that keyboard
+     focus always lands on a usable entry. -->
 <mat-menu #tileMenu="matMenu">
   <ng-template matMenuContent>
     <ng-container *ngIf="tile as t">
-      <button [hidden]="t.viewMode != viewModeEnum.History" mat-menu-item (click)="t.removeFromHistory()">
-        Remove
-      </button>
-      <button [hidden]="
-          t.channel?.media_type == mediaTypeEnum.group ||
-          t.channel?.media_type == mediaTypeEnum.season ||
-          t.viewMode == viewModeEnum.History
-        " mat-menu-item (click)="t.favorite()">
-        {{ isFavorite ? "Unfavorite" : "Favorite" }}
-      </button>
-      <button [hidden]="t.isCustom() || t.viewMode == viewModeEnum.History" mat-menu-item (click)="t.hide()">
-        {{ isHidden ? "Unhide" : "Hide" }}
-      </button>
-      <button [hidden]="!t.isLivestream()" mat-menu-item (click)="t.record()">Record</button>
-      <button [hidden]="!t.isMovie() || downloading" mat-menu-item (click)="t.downloadVod()">
-        Download
-      </button>
-      <button [hidden]="!t.isMovie() || !downloading" mat-menu-item (click)="t.cancelDownload()">
+      <ng-container *ngIf="t.viewMode == viewModeEnum.History; else notHistory">
+        <button mat-menu-item (click)="t.removeFromHistory()">Remove</button>
+      </ng-container>
+      <ng-template #notHistory>
+        <button *ngIf="!isGroupOrSeason(t)" mat-menu-item (click)="t.favorite()">
+          {{ isFavorite ? "Unfavorite" : "Favorite" }}
+        </button>
+        <button *ngIf="!t.isCustom()" mat-menu-item (click)="t.hide()">
+          {{ isHidden ? "Unhide" : "Hide" }}
+        </button>
+      </ng-template>
+      <button *ngIf="t.isLivestream()" mat-menu-item (click)="t.record()">Record</button>
+      <button *ngIf="t.isMovie() && !downloading" mat-menu-item (click)="t.downloadVod()">Download</button>
+      <button *ngIf="t.isMovie() && downloading" mat-menu-item (click)="t.cancelDownload()">
         Cancel download
       </button>
-      <button [hidden]="!t.showEPG()" mat-menu-item (click)="t.showEPGModal()">EPG</button>
-      <button [hidden]="!t.isCustom()" mat-menu-item (click)="t.edit()">Edit</button>
-      <button [hidden]="!t.isCustom()" mat-menu-item (click)="t.share()">Share</button>
-      <button [hidden]="!t.isLivestream()" mat-menu-item (click)="t.openRestreamModal()">
-        Re-stream
-      </button>
-      <button mat-menu-item
-        [hidden]="t.channel?.media_type == mediaTypeEnum.group || t.channel?.media_type == mediaTypeEnum.season"
-        (click)="t.copyURL()">Copy URL</button>
-      <button [hidden]="!t.isCustom()" mat-menu-item (click)="t.delete()">Delete</button>
+      <button *ngIf="t.showEPG()" mat-menu-item (click)="t.showEPGModal()">EPG</button>
+      <button *ngIf="t.isCustom()" mat-menu-item (click)="t.edit()">Edit</button>
+      <button *ngIf="t.isCustom()" mat-menu-item (click)="t.share()">Share</button>
+      <button *ngIf="t.isLivestream()" mat-menu-item (click)="t.openRestreamModal()">Re-stream</button>
+      <button *ngIf="!isGroupOrSeason(t)" mat-menu-item (click)="t.copyURL()">Copy URL</button>
+      <button *ngIf="t.isCustom()" mat-menu-item (click)="t.delete()">Delete</button>
     </ng-container>
   </ng-template>
 </mat-menu>

@@ -172,6 +172,31 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     this.changed();
   }
 
+  /**
+   * Enter plays on key-up, but only if the key went down on this tile. When
+   * Enter picks a menu entry or closes a dialog, focus returns here before
+   * the key is released, and that release must not start playback.
+   */
+  enterArmed = false;
+
+  onEnterDown(event: Event) {
+    // Auto-repeat of a key that went down elsewhere does not count.
+    this.enterArmed = !(event as KeyboardEvent).repeat;
+  }
+
+  onEnterUp() {
+    if (!this.enterArmed) return;
+    this.enterArmed = false;
+    this.click();
+  }
+
+  /** Opens the action menu next to the tile, for keyboard and remote use. */
+  openMenuFromKeyboard() {
+    if (this.channel?.media_type == MediaType.season) return;
+    const rect = this.tileElement.nativeElement.getBoundingClientRect();
+    this.openMenu.emit({ tile: this, x: rect.left + 24, y: rect.bottom - 8 });
+  }
+
   onRightClick(event: MouseEvent) {
     if (this.channel?.media_type == MediaType.season) return;
     event.preventDefault();
