@@ -46,12 +46,16 @@ fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     // WAL: a source refresh (one long write transaction) no longer locks out
     // searches. synchronous=NORMAL is the recommended pairing: a power loss can
     // drop the last commit but cannot corrupt the database.
+    // journal_size_limit: a source refresh grows the WAL to roughly the size
+    // of the database; truncate it back to 32 MB at the next checkpoint
+    // instead of leaving it on disk forever.
     conn.execute_batch(
         r#"
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA cache_size = -16000;
         PRAGMA temp_store = MEMORY;
+        PRAGMA journal_size_limit = 33554432;
         "#,
     )
 }
@@ -2270,6 +2274,10 @@ mod test_sql {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .unwrap();
         assert_eq!(busy, BUSY_TIMEOUT.as_millis() as i64);
+        let wal_limit: i64 = conn
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wal_limit, 32 * 1024 * 1024);
     }
 
     #[test]
