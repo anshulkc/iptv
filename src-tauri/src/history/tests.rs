@@ -62,12 +62,13 @@ fn migration_applies_and_is_idempotent() {
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
              ('index_watch_events_item', 'index_watch_events_channel',
-              'index_watch_events_started', 'index_channels_series_url')",
+              'index_watch_events_started', 'index_channels_series_url',
+              'index_channels_group_count')",
             params![],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(indexes, 4);
+    assert_eq!(indexes, 5);
 }
 
 /// 2026-11-29 12:00:00 UTC, a Sunday.
@@ -733,6 +734,64 @@ fn rows_come_in_display_order_and_serialize_for_the_frontend() {
     assert_eq!(json[4]["title"], "News");
 }
 
+// ---------------------------------------------------------------- category counts
+
+fn counts(conn: &Connection) -> Vec<(i64, u8, i64)> {
+    category_counts(conn)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.group_id, c.media_type, c.count))
+        .collect()
+}
+
+#[test]
+fn category_counts_are_per_group_and_media_type() {
+    let conn = library();
+    assert_eq!(
+        counts(&conn),
+        [(1, 0, 10), (2, 0, 10), (3, 0, 10), (4, 1, 5)]
+    );
+    // A group that mixes media types (an M3U playlist can) gets one entry per type.
+    add_channel(&conn, 901, "A film in News", 1, None, Some(1), false);
+    add_channel(&conn, 902, "Another", 1, None, Some(1), false);
+    assert_eq!(counts(&conn)[..2], [(1, 0, 10), (1, 1, 2)]);
+}
+
+#[test]
+fn category_counts_skip_hidden_unplayable_and_disabled() {
+    let conn = library();
+    conn.execute("UPDATE channels SET hidden = 1 WHERE id IN (101, 102)", [])
+        .unwrap();
+    conn.execute("UPDATE channels SET url = NULL WHERE id = 103", [])
+        .unwrap();
+    conn.execute("UPDATE channels SET hidden = 1 WHERE group_id = 3", [])
+        .unwrap();
+    conn.execute("UPDATE groups SET hidden = 1 WHERE id = 2", [])
+        .unwrap();
+    assert_eq!(counts(&conn), [(1, 0, 7), (4, 1, 5)]);
+    // Episodes belong to no group and are never counted.
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM channels WHERE series_id IS NOT NULL"
+        ),
+        6
+    );
+
+    conn.execute("UPDATE sources SET enabled = 0", []).unwrap();
+    assert_eq!(counts(&conn), []);
+}
+
+#[test]
+fn category_counts_serialize_for_the_frontend() {
+    let conn = library();
+    let json = serde_json::to_value(category_counts(&conn).unwrap()).unwrap();
+    assert_eq!(
+        json[3],
+        serde_json::json!({ "group_id": 4, "media_type": 1, "count": 5 })
+    );
+}
+
 // ---------------------------------------------------------------- timings
 
 /// Timings on a real-sized library. Ignored by default: point
@@ -960,6 +1019,10 @@ fn bench_on_a_database_copy() {
             )
             .unwrap()
         }),
+    );
+    report(
+        "category_counts",
+        median(&|| category_counts(&conn).unwrap().len()),
     );
     let kinds: Vec<&str> = home_rows(&conn, clock)
         .unwrap()

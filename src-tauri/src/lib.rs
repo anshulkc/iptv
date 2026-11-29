@@ -117,7 +117,8 @@ pub fn run() {
             hide_group,
             remove_from_history,
             get_all_expiries,
-            get_home_rows
+            get_home_rows,
+            get_category_counts
         ])
         .setup(|app| {
             app.manage(Mutex::new(AppState {
@@ -544,6 +545,11 @@ fn add_last_watched(id: i64) -> Result<(), String> {
 #[tauri::command(async)]
 fn get_home_rows() -> Result<Vec<history::HomeRow>, String> {
     history::get_home_rows().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_category_counts() -> Result<Vec<history::CategoryCount>, String> {
+    history::get_category_counts().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

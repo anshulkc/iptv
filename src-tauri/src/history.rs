@@ -89,6 +89,7 @@ CREATE INDEX IF NOT EXISTS index_watch_events_item ON watch_events(source_id, ki
 CREATE INDEX IF NOT EXISTS index_watch_events_channel ON watch_events(channel_id);
 CREATE INDEX IF NOT EXISTS index_watch_events_started ON watch_events(started_at);
 CREATE INDEX IF NOT EXISTS index_channels_series_url ON channels(url) WHERE media_type = 2;
+CREATE INDEX IF NOT EXISTS index_channels_group_count ON channels(group_id, media_type, hidden) WHERE url IS NOT NULL;
 "#;
 
 /// Weekday * 24 + hour of `time`, with 0 = Sunday.
@@ -714,6 +715,48 @@ pub fn get_home_rows() -> Result<Vec<HomeRow>> {
         clock.now - CONTINUE_DAYS * DAY,
     )?;
     home_rows(&conn, clock)
+}
+
+/// How many visible channels of one media type a category holds.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct CategoryCount {
+    pub group_id: i64,
+    /// 0 live, 1 movie, 2 series.
+    pub media_type: u8,
+    pub count: i64,
+}
+
+/// Counts for every visible category of the enabled sources. A category that
+/// mixes media types gets one entry per type; an empty or fully hidden one
+/// gets none. Ordered by group, then media type. Walks
+/// `index_channels_group_count` in order, so there is no sort and no pass
+/// over the channel rows.
+fn category_counts(conn: &Connection) -> Result<Vec<CategoryCount>> {
+    let mut statement = conn.prepare(
+        "SELECT c.group_id, c.media_type, COUNT(*)
+         FROM channels c INDEXED BY index_channels_group_count
+         WHERE c.group_id IN (
+                 SELECT g.id FROM groups g
+                 WHERE g.hidden = 0
+                   AND g.source_id IN (SELECT id FROM sources WHERE enabled = 1))
+           AND c.hidden = 0 AND c.url IS NOT NULL
+         GROUP BY c.group_id, c.media_type
+         ORDER BY c.group_id, c.media_type",
+    )?;
+    let counts = statement
+        .query_map([], |row| {
+            Ok(CategoryCount {
+                group_id: row.get(0)?,
+                media_type: row.get(1)?,
+                count: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(counts)
+}
+
+pub fn get_category_counts() -> Result<Vec<CategoryCount>> {
+    category_counts(&*sql::get_conn()?)
 }
 
 /// Applies [`MIGRATION`] to `conn`. Only tests need this; the app goes through
