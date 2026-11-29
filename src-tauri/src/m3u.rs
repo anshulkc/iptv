@@ -12,7 +12,6 @@ use rusqlite::Transaction;
 use types::{Channel, Source};
 use url::Url;
 
-use crate::types::ChannelPreserve;
 use crate::{
     log, media_type, source_type,
     sql::{self, set_channel_group_id},
@@ -91,10 +90,8 @@ fn import_m3u(tx: &Transaction, source: &mut Source, wipe: bool, path: &str) -> 
     let file = File::open(path).context("Failed to open m3u8 file")?;
     let reader = BufReader::new(file);
     let mut lines = reader.lines().enumerate();
-    let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
     if wipe {
-        channel_preserve =
-            sql::get_preserve(tx, source.id.context("no source id")?).unwrap_or_default();
+        sql::snapshot_preserve(tx, source.id.context("no source id")?)?;
     } else {
         source.id = Some(sql::create_or_find_source_by_name(tx, source)?);
     }
@@ -156,7 +153,7 @@ fn import_m3u(tx: &Transaction, source: &mut Source, wipe: bool, path: &str) -> 
     sql::recreate_indexes(tx, &dropped_indexes)?;
     if wipe {
         sql::delete_orphan_groups(tx, source_id)?;
-        sql::restore_preserve(tx, source_id, channel_preserve)?;
+        sql::restore_preserve_snapshot(tx, source_id)?;
     }
     sql::analyze(tx)?;
     Ok(())

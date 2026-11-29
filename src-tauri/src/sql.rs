@@ -2042,6 +2042,92 @@ pub fn restore_preserve(
     Ok(())
 }
 
+/// Remembers, for the duration of a refresh, which channels of a source are
+/// favorites, hidden or in the history, and which groups are hidden. The
+/// snapshot lives in temp tables on the connection of `tx`; apply it with
+/// `restore_preserve_snapshot` once the source has been re-imported.
+pub fn snapshot_preserve(tx: &Transaction, source_id: i64) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        DROP TABLE IF EXISTS temp.refresh_preserve_channels;
+        DROP TABLE IF EXISTS temp.refresh_preserve_groups;
+        "#,
+    )?;
+    tx.execute(
+        r#"
+        CREATE TEMP TABLE refresh_preserve_channels AS
+        SELECT name, media_type, stream_id, favorite, last_watched, hidden
+        FROM channels
+        WHERE (favorite = 1 OR last_watched IS NOT NULL OR hidden = 1)
+        AND series_id IS NULL
+        AND source_id = ?
+        "#,
+        params![source_id],
+    )?;
+    tx.execute(
+        r#"
+        CREATE TEMP TABLE refresh_preserve_groups AS
+        SELECT name
+        FROM groups
+        WHERE hidden = 1
+        AND source_id = ?
+        "#,
+        params![source_id],
+    )?;
+    Ok(())
+}
+
+/// Applies the snapshot taken by `snapshot_preserve` to the re-imported rows
+/// of the source, then discards it.
+///
+/// Channels are matched on their provider id (`stream_id`, within the same
+/// media type), which survives renames and does not confuse channels that
+/// share a name. Only rows without a `stream_id` on both sides (M3U
+/// playlists, Xtream series) fall back to matching by name.
+pub fn restore_preserve_snapshot(tx: &Transaction, source_id: i64) -> Result<()> {
+    tx.execute(
+        r#"
+        UPDATE channels
+        SET favorite = p.favorite, last_watched = p.last_watched, hidden = p.hidden
+        FROM temp.refresh_preserve_channels AS p
+        WHERE channels.source_id = ?
+        AND channels.series_id IS NULL
+        AND channels.stream_id = p.stream_id
+        AND channels.media_type = p.media_type
+        "#,
+        params![source_id],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE channels
+        SET favorite = p.favorite, last_watched = p.last_watched, hidden = p.hidden
+        FROM temp.refresh_preserve_channels AS p
+        WHERE channels.source_id = ?
+        AND channels.series_id IS NULL
+        AND channels.stream_id IS NULL
+        AND p.stream_id IS NULL
+        AND channels.name = p.name
+        "#,
+        params![source_id],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE groups
+        SET hidden = 1
+        WHERE source_id = ?
+        AND name IN (SELECT name FROM temp.refresh_preserve_groups)
+        "#,
+        params![source_id],
+    )?;
+    tx.execute_batch(
+        r#"
+        DROP TABLE temp.refresh_preserve_channels;
+        DROP TABLE temp.refresh_preserve_groups;
+        "#,
+    )?;
+    Ok(())
+}
+
 pub fn analyze(tx: &Transaction) -> Result<()> {
     tx.execute("ANALYZE;", params![])?;
     Ok(())
@@ -2204,5 +2290,151 @@ mod test_bulk_load {
         assert_eq!(cache_size(&conn), -BULK_CACHE_KIB);
         restore_after_bulk_load(&conn, previous);
         assert_eq!(cache_size(&conn), before);
+    }
+}
+
+#[cfg(test)]
+mod test_preserve {
+    use super::*;
+    use rusqlite::Connection;
+
+    const SOURCE: i64 = 1;
+
+    fn insert(conn: &Connection, name: &str, media_type: u8, stream_id: Option<u64>) {
+        conn.execute(
+            "INSERT INTO channels (name, source_id, media_type, stream_id, url, favorite, hidden) VALUES (?, ?, ?, ?, ?, 0, 0)",
+            params![name, SOURCE, media_type, stream_id, format!("{name}/{media_type}/{stream_id:?}")],
+        )
+        .unwrap();
+    }
+
+    fn db() -> Connection {
+        let conn = create_test_db();
+        conn.execute(
+            "INSERT INTO sources (id, name) VALUES (?, 'test')",
+            [SOURCE],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// (stream_id, name) of the favorite channels, in a stable order
+    fn favorites(conn: &Connection) -> Vec<(Option<u64>, String)> {
+        conn.prepare("SELECT stream_id, name FROM channels WHERE favorite = 1 ORDER BY media_type, stream_id, name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// Simulates a refresh: snapshot, delete everything, run `reimport`, restore.
+    fn refresh(conn: &mut Connection, reimport: impl FnOnce(&Connection)) {
+        let tx = conn.transaction().unwrap();
+        snapshot_preserve(&tx, SOURCE).unwrap();
+        delete_channels_by_source(&tx, SOURCE).unwrap();
+        delete_groups_by_source(&tx, SOURCE).unwrap();
+        reimport(&tx);
+        restore_preserve_snapshot(&tx, SOURCE).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn favorite_does_not_spread_to_channels_sharing_a_name() {
+        let mut conn = db();
+        insert(&conn, "News", media_type::LIVESTREAM, Some(1));
+        insert(&conn, "News", media_type::LIVESTREAM, Some(2));
+        conn.execute("UPDATE channels SET favorite = 1 WHERE stream_id = 2", [])
+            .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "News", media_type::LIVESTREAM, Some(1));
+            insert(tx, "News", media_type::LIVESTREAM, Some(2));
+        });
+        assert_eq!(favorites(&conn), [(Some(2), "News".to_string())]);
+    }
+
+    #[test]
+    fn state_follows_the_stream_id_through_a_rename() {
+        let mut conn = db();
+        insert(&conn, "Old name", media_type::LIVESTREAM, Some(7));
+        conn.execute(
+            "UPDATE channels SET favorite = 1, hidden = 1, last_watched = 123",
+            [],
+        )
+        .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "New name", media_type::LIVESTREAM, Some(7));
+            insert(tx, "Old name", media_type::LIVESTREAM, Some(8));
+        });
+        let rows: Vec<(u64, bool, bool, Option<i64>)> = conn
+            .prepare(
+                "SELECT stream_id, favorite, hidden, last_watched FROM channels ORDER BY stream_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows, [(7, true, true, Some(123)), (8, false, false, None)]);
+    }
+
+    #[test]
+    fn same_stream_id_in_another_media_type_is_not_matched() {
+        let mut conn = db();
+        insert(&conn, "Live", media_type::LIVESTREAM, Some(5));
+        insert(&conn, "Movie", media_type::MOVIE, Some(5));
+        conn.execute("UPDATE channels SET favorite = 1 WHERE name = 'Movie'", [])
+            .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "Live", media_type::LIVESTREAM, Some(5));
+            insert(tx, "Movie", media_type::MOVIE, Some(5));
+        });
+        assert_eq!(favorites(&conn), [(Some(5), "Movie".to_string())]);
+    }
+
+    #[test]
+    fn rows_without_stream_id_fall_back_to_name() {
+        let mut conn = db();
+        insert(&conn, "Playlist channel", media_type::LIVESTREAM, None);
+        insert(&conn, "Other", media_type::LIVESTREAM, None);
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE name = 'Playlist channel'",
+            [],
+        )
+        .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "Playlist channel", media_type::LIVESTREAM, None);
+            insert(tx, "Other", media_type::LIVESTREAM, None);
+            // a name match must not override the provider id
+            insert(tx, "Playlist channel", media_type::LIVESTREAM, Some(9));
+        });
+        assert_eq!(favorites(&conn), [(None, "Playlist channel".to_string())]);
+    }
+
+    #[test]
+    fn hidden_groups_stay_hidden_and_snapshot_is_discarded() {
+        let mut conn = db();
+        let add_groups = |conn: &Connection| {
+            conn.execute_batch(
+                "INSERT INTO groups (name, source_id) VALUES ('Hidden', 1), ('Shown', 1);",
+            )
+            .unwrap();
+        };
+        add_groups(&conn);
+        conn.execute("UPDATE groups SET hidden = 1 WHERE name = 'Hidden'", [])
+            .unwrap();
+        refresh(&mut conn, |tx| add_groups(tx));
+        let hidden: Vec<String> = conn
+            .prepare("SELECT name FROM groups WHERE hidden = 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(hidden, ["Hidden"]);
+        let leftovers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM temp.sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftovers, 0);
     }
 }
