@@ -54,3 +54,18 @@ winsplit = "0.1.0"
 tauri-plugin-single-instance = "2.3.6"
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tauri = { version = "2.9.3", features = ["tray-icon"] }
+
+# Dev builds: keep the app crate quick to rebuild, but optimise dependencies.
+# Without this the bundled SQLite C code, serde_json and reqwest are built at
+# -O0, which makes imports several times slower than they need to be.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
