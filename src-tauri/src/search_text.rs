@@ -221,6 +221,19 @@ impl SearchQuery {
         fts_match_for(&self.tokens)
     }
 
+    /// FTS5 MATCH expression for the trigram index: every word must occur
+    /// somewhere inside a name, not necessarily at the start of a word
+    /// (`flix` finds `NETFLIX`). `None` when the query is too short for a
+    /// meaningful substring search: a trigram needs 3 characters per word,
+    /// and 3-letter fragments match far too much.
+    pub fn substring_match(&self) -> Option<String> {
+        if self.char_len() < 4 || self.tokens.iter().any(|t| t.chars().count() < 3) {
+            return None;
+        }
+        let quoted: Vec<String> = self.tokens.iter().map(|t| format!("\"{t}\"")).collect();
+        Some(quoted.join(" "))
+    }
+
     /// The same query with some tokens replaced (typo correction).
     pub fn with_tokens(&self, tokens: Vec<String>) -> SearchQuery {
         SearchQuery {
@@ -454,6 +467,16 @@ mod test_search_text {
         // FTS syntax typed by the user is neutralized.
         let q = SearchQuery::parse(r#"bbc" OR NEAR(one) -two col:x*"#).unwrap();
         assert_eq!(q.fts_match(), r#""bbc" "or" "near" "one" "two" "col" "x"*"#);
+        assert_eq!(q.substring_match(), None); // "x" is too short
+        let q = SearchQuery::parse("flix").unwrap();
+        assert_eq!(q.substring_match().as_deref(), Some(r#""flix""#));
+        let q = SearchQuery::parse("Sky Sports").unwrap();
+        assert_eq!(q.substring_match().as_deref(), Some(r#""sky" "sports""#));
+        assert_eq!(SearchQuery::parse("bbc").unwrap().substring_match(), None);
+        assert_eq!(
+            SearchQuery::parse("espn 2").unwrap().substring_match(),
+            None
+        );
         let q = SearchQuery::parse("café").unwrap();
         assert_eq!(q.fts_match(), r#""cafe"*"#);
         assert_eq!(

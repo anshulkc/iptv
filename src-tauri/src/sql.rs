@@ -373,6 +373,25 @@ fn apply_migrations() -> Result<()> {
                 Ok(())
             },
         ),
+        // Substring tier of the search ("flix" finds NETFLIX): a trigram
+        // index over the same normalized name.
+        M::up_with_hook(
+            r#"
+              CREATE VIRTUAL TABLE IF NOT EXISTS channels_tri USING fts5(
+                search_name,
+                content='channels',
+                content_rowid='id',
+                tokenize="trigram"
+              );
+            "#,
+            |tx: &Transaction| {
+                tx.execute(
+                    "INSERT INTO channels_tri(channels_tri) VALUES('rebuild')",
+                    [],
+                )?;
+                Ok(())
+            },
+        ),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())
@@ -381,7 +400,7 @@ fn apply_migrations() -> Result<()> {
 pub fn drop_db() -> Result<()> {
     let sql = get_conn()?;
     sql.execute_batch(
-        "DROP TABLE IF EXISTS channels_fts_vocab; DROP TABLE IF EXISTS channels_fts; DROP TABLE channels; DROP TABLE groups; DROP TABLE sources; DROP TABLE settings;",
+        "DROP TABLE IF EXISTS channels_fts_vocab; DROP TABLE IF EXISTS channels_fts; DROP TABLE IF EXISTS channels_tri; DROP TABLE channels; DROP TABLE groups; DROP TABLE sources; DROP TABLE settings;",
     )?;
     Ok(())
 }
@@ -425,6 +444,21 @@ fn rebuild_search_index(conn: &Connection) -> rusqlite::Result<()> {
         "INSERT INTO channels_fts(channels_fts) VALUES('rebuild')",
         [],
     )?;
+    // The trigram index is created by a later migration than the word index.
+    let has_trigram_index = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channels_tri'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if has_trigram_index {
+        conn.execute(
+            "INSERT INTO channels_tri(channels_tri) VALUES('rebuild')",
+            [],
+        )?;
+    }
     conn.execute(
         "INSERT OR REPLACE INTO search_state (key, value) VALUES (?, 0)",
         params![SEARCH_INDEX_DIRTY_KEY],
@@ -491,6 +525,15 @@ fn token_is_known(conn: &Connection, token: &str, as_prefix: bool) -> rusqlite::
         .is_some())
 }
 
+/// Whether `token` occurs anywhere inside a channel name (substring tier).
+fn token_is_substring(conn: &Connection, token: &str) -> rusqlite::Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM channels_tri WHERE channels_tri MATCH ? LIMIT 1")?
+        .query_row(params![format!("\"{token}\"")], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
 /// Typo tolerance: a query word that occurs in no channel name at all can
 /// only produce an empty result, so it is replaced by the closest word of
 /// the catalog ("esnp" -> "espn", "netflx" -> "netflix"). Words that do
@@ -504,6 +547,7 @@ fn correct_typos(conn: &Connection, query: &SearchQuery) -> rusqlite::Result<Opt
     for (i, token) in query.tokens.iter().enumerate() {
         if search_text::max_typos(token.chars().count()) == 0
             || token_is_known(conn, token, i == last)?
+            || token_is_substring(conn, token)?
         {
             continue;
         }
@@ -806,10 +850,13 @@ enum ChannelMatch {
         upper_bound: String,
     },
     /// Three or more characters: every word present (any order, last word may
-    /// be a prefix), via the full-text index.
+    /// be a prefix), via the full-text index. With `substring_match`, names
+    /// that merely contain every word somewhere ("flix" in NETFLIX) are
+    /// included as the lowest-ranked tier.
     Words {
         query: SearchQuery,
         fts_match: String,
+        substring_match: Option<String>,
     },
 }
 
@@ -846,6 +893,7 @@ impl ChannelMatch {
         };
         ChannelMatch::Words {
             fts_match: parsed.fts_match(),
+            substring_match: parsed.substring_match(),
             query: parsed,
         }
     }
@@ -856,9 +904,16 @@ impl ChannelMatch {
             ChannelMatch::All => "1 = 1".to_string(),
             ChannelMatch::Like(keywords) => get_keywords_sql(keywords.len()),
             ChannelMatch::CorePrefix { .. } => "name_core >= ? AND name_core < ?".to_string(),
-            ChannelMatch::Words { .. } => {
-                "id IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?)".to_string()
-            }
+            ChannelMatch::Words {
+                substring_match: None,
+                ..
+            } => "id IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?)".to_string(),
+            ChannelMatch::Words {
+                substring_match: Some(_),
+                ..
+            } => "id IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ? \
+                  UNION SELECT rowid FROM channels_tri WHERE channels_tri MATCH ?)"
+                .to_string(),
         }
     }
 
@@ -867,46 +922,88 @@ impl ChannelMatch {
             ChannelMatch::All => Vec::new(),
             ChannelMatch::Like(keywords) => to_to_sql(keywords),
             ChannelMatch::CorePrefix { query, upper_bound } => vec![&query.folded, upper_bound],
-            ChannelMatch::Words { fts_match, .. } => vec![fts_match],
-        }
-    }
-
-    /// The folded query to rank against, when results are ranked by relevance.
-    fn ranked_query(&self) -> Option<&SearchQuery> {
-        match self {
-            ChannelMatch::CorePrefix { query, .. } | ChannelMatch::Words { query, .. } => {
-                Some(query)
+            ChannelMatch::Words {
+                fts_match,
+                substring_match,
+                ..
+            } => {
+                let mut params: Vec<&dyn rusqlite::ToSql> = vec![fts_match];
+                if let Some(substring_match) = substring_match {
+                    params.push(substring_match);
+                }
+                params
             }
-            _ => None,
         }
     }
-}
 
-/// Relevance ordering for a text search. Binds the folded query
-/// `RANK_QUERY_PARAMS` times.
-///
-/// 1. Provider separator rows (`##### X #####`) always last.
-/// 2. Match tier on the core name: exact (0), followed by more words (1),
-///    prefix of a longer word (2), phrase starting at any word of the full
-///    name (3), all words in any order (4). Favorites and recently watched
-///    channels get a boost that is deliberately smaller than one tier, so
-///    an exact match always outranks a boosted weaker match.
-/// 3. Empty event slots after real channels, live before movies before
-///    series, shorter names first.
-const RANK_ORDER_SQL: &str = r#"(row_kind = 2),
+    /// ORDER BY terms ranking the matched rows by relevance (see
+    /// `rank_order_params` for the values to bind), or `None` when the rows
+    /// are not ranked.
+    ///
+    /// 1. Provider separator rows (`##### X #####`) always last.
+    /// 2. Match tier on the core name: exact (0), followed by more words (1),
+    ///    prefix of a longer word (2), phrase starting at any word of the
+    ///    full name (3), all words in any order (4), words only found inside
+    ///    other words (5). Favorites and recently watched channels get a
+    ///    boost that is deliberately smaller than one tier, so an exact match
+    ///    always outranks a boosted weaker match.
+    /// 3. Empty event slots after real channels, live before movies before
+    ///    series, shorter names first.
+    fn rank_order_sql(&self) -> Option<String> {
+        let last_tier = match self {
+            ChannelMatch::CorePrefix { .. }
+            | ChannelMatch::Words {
+                substring_match: None,
+                ..
+            } => "ELSE 4",
+            ChannelMatch::Words {
+                substring_match: Some(_),
+                ..
+            } => {
+                "WHEN id IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?) THEN 4
+            ELSE 5"
+            }
+            ChannelMatch::All | ChannelMatch::Like(_) => return None,
+        };
+        Some(format!(
+            r#"(row_kind = 2),
         CASE
             WHEN name_core = ? THEN 0
             WHEN name_core LIKE ? || ' %' THEN 1
             WHEN name_core LIKE ? || '%' THEN 2
             WHEN (' ' || search_name) LIKE '% ' || ? || '%' THEN 3
-            ELSE 4
+            {last_tier}
         END
         - (CASE WHEN favorite = 1 THEN 0.5 ELSE 0 END)
         - (CASE WHEN last_watched IS NOT NULL THEN 0.3 ELSE 0 END),
         (row_kind = 1),
         media_type,
-        length(name_core)"#;
-const RANK_QUERY_PARAMS: usize = 4;
+        length(name_core)"#
+        ))
+    }
+
+    fn rank_order_params(&self) -> Vec<&dyn rusqlite::ToSql> {
+        let (query, fts_match) = match self {
+            ChannelMatch::CorePrefix { query, .. }
+            | ChannelMatch::Words {
+                query,
+                substring_match: None,
+                ..
+            } => (query, None),
+            ChannelMatch::Words {
+                query,
+                fts_match,
+                substring_match: Some(_),
+            } => (query, Some(fts_match)),
+            ChannelMatch::All | ChannelMatch::Like(_) => return Vec::new(),
+        };
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&query.folded; 4];
+        if let Some(fts_match) = fts_match {
+            params.push(fts_match);
+        }
+        params
+    }
+}
 
 pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     if filters.view_type == view_type::CATEGORIES
@@ -966,12 +1063,12 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     };
     // Every branch ends on the primary key so that LIMIT/OFFSET paging is
     // deterministic; "provider" order is the insertion (id) order.
-    let ranked_query = matcher.ranked_query();
-    if ranked_query.is_some() {
+    let rank_order = matcher.rank_order_sql();
+    if let Some(ref rank_order) = rank_order {
         // A text search is ordered by relevance; the chosen sort only breaks
         // ties between equally relevant rows.
         sql_query += "\nORDER BY ";
-        sql_query += RANK_ORDER_SQL;
+        sql_query += rank_order;
         if filters.sort != sort_type::PROVIDER {
             sql_query += &format!(", name {order}");
         }
@@ -997,12 +1094,7 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     if let Some(ref season) = filters.season {
         params.push(season);
     }
-    if let Some(query) = ranked_query {
-        params.extend(std::iter::repeat_n(
-            &query.folded as &dyn rusqlite::ToSql,
-            RANK_QUERY_PARAMS,
-        ));
-    }
+    params.extend(matcher.rank_order_params());
     params.push(&offset);
     params.push(&PAGE_SIZE);
     let mut stmt = sql.prepare_cached(&sql_query)?;
@@ -2884,7 +2976,7 @@ mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })
@@ -3025,5 +3117,47 @@ mod test_sql {
             names(filters(source_id, "xylophne")),
             vec!["US - XYLOPHONE TV"]
         );
+    }
+
+    #[test]
+    fn substring_matches_rank_below_word_matches() {
+        let _guard = db_test();
+        let source_id = seed_catalog("substring");
+        do_tx(|tx| {
+            for (i, name) in ["HINDI - B-FLIX MOVIES", "US - PUREFLIX TV FHD"]
+                .iter()
+                .enumerate()
+            {
+                let url = format!("http://example.invalid/substring/extra/{i}.ts");
+                insert_channel(tx, test_channel(name, &url, source_id, 0))?;
+            }
+            analyze(tx)
+        })
+        .unwrap();
+        assert_eq!(
+            names(filters(source_id, "flix")),
+            vec![
+                "HINDI - B-FLIX MOVIES", // a word of the name
+                "US - NETFLIX 4K",       // inside a word, shorter name first
+                "US - PUREFLIX TV FHD",
+            ]
+        );
+        // "sport" starts a word of one name and sits inside EUROSPORT.
+        assert_eq!(
+            names(filters(source_id, "sport")),
+            vec!["US - ESPNU COLLEGE SPORTS HD", "DE - EUROSPORT 1 HD"]
+        );
+        // Every word must be found; short words are not substring-searched.
+        assert_eq!(
+            names(filters(source_id, "flix pure")),
+            vec!["US - PUREFLIX TV FHD"]
+        );
+        assert!(names(filters(source_id, "flix zzqx")).is_empty());
+        assert!(names(filters(source_id, "spn")).is_empty());
+        // A fragment that exists is not treated as a typo of another word.
+        assert_eq!(names(filters(source_id, "etflix")), vec!["US - NETFLIX 4K"]);
+        // Bulk actions include the substring tier.
+        bulk_update(filters(source_id, "flix"), bulk_action_type::HIDE).unwrap();
+        assert!(names(filters(source_id, "flix")).is_empty());
     }
 }
