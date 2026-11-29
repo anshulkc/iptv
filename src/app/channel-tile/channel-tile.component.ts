@@ -159,15 +159,18 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     this.starting = true;
     this.changed();
     this.memory.SetFocus.next(this.id);
+    // Recorded as playback starts, not after `play` resolves: that only
+    // happens when the player closes, and the entry was lost if the app quit
+    // first.
+    invoke("add_last_watched", { id: this.channel?.id }).catch((e) => {
+      console.error(e);
+      this.error.handleError(e);
+    });
     try {
       await invoke("play", { channel: this.channel, record: record, recordPath: file });
     } catch (e) {
       this.error.handleError(e);
     }
-    invoke("add_last_watched", { id: this.channel?.id }).catch((e) => {
-      console.error(e);
-      this.error.handleError(e);
-    });
     this.starting = false;
     this.changed();
   }
