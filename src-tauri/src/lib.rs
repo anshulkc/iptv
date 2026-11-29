@@ -26,6 +26,7 @@ pub mod m3u;
 pub mod media_type;
 pub mod mpv;
 pub mod restream;
+pub mod search_text;
 pub mod settings;
 pub mod share;
 pub mod sort_type;

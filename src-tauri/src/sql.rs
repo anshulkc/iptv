@@ -4,6 +4,7 @@ use std::vec;
 use std::{collections::HashMap, sync::LazyLock};
 
 use crate::log::log;
+use crate::search_text::{self, SearchQuery};
 use crate::sort_type;
 use crate::types::{
     ChannelPreserve, CustomChannel, CustomChannelExtraData, EPGNotify, ExportedGroup, Group,
@@ -19,7 +20,9 @@ use anyhow::{Context, Result, anyhow};
 use directories::ProjectDirs;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use rusqlite_migration::{M, Migrations};
 
 const PAGE_SIZE: u8 = 36;
@@ -120,6 +123,11 @@ fn get_and_create_sqlite_db_path() -> String {
 /// database in the OS temp dir, unique per test process.
 #[cfg(test)]
 fn get_and_create_sqlite_db_path() -> String {
+    // Manual verification against a COPY of a real database (never the
+    // original: the tests migrate and modify it).
+    if let Ok(path) = std::env::var("OPEN_TV_TEST_DB") {
+        return path;
+    }
     const PREFIX: &str = "open-tv-test-";
     let tmp = std::env::temp_dir();
     // Best-effort cleanup of databases left by test runs older than an hour.
@@ -333,6 +341,33 @@ fn apply_migrations() -> Result<()> {
               ANALYZE;
             "#,
         ),
+        // Ranked full-text search: normalized name columns (filled by the
+        // hook, see search_text.rs), an FTS5 word index over search_name and
+        // its vocabulary (used for typo correction).
+        M::up_with_hook(
+            r#"
+              ALTER TABLE channels ADD COLUMN search_name TEXT;
+              ALTER TABLE channels ADD COLUMN name_core TEXT;
+              ALTER TABLE channels ADD COLUMN row_kind INTEGER NOT NULL DEFAULT 0;
+              CREATE TABLE IF NOT EXISTS "search_state" (
+                "key" TEXT PRIMARY KEY,
+                "value" INTEGER NOT NULL
+              );
+              CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts5(
+                search_name,
+                content='channels',
+                content_rowid='id',
+                tokenize="unicode61 remove_diacritics 2",
+                prefix='1 2 3'
+              );
+              CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts_vocab
+                USING fts5vocab(channels_fts, 'row');
+            "#,
+            |tx: &Transaction| {
+                backfill_search_columns(tx)?;
+                Ok(())
+            },
+        ),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())
@@ -341,9 +376,109 @@ fn apply_migrations() -> Result<()> {
 pub fn drop_db() -> Result<()> {
     let sql = get_conn()?;
     sql.execute_batch(
-        "DROP TABLE channels; DROP TABLE groups; DROP TABLE sources; DROP TABLE settings;",
+        "DROP TABLE IF EXISTS channels_fts_vocab; DROP TABLE IF EXISTS channels_fts; DROP TABLE channels; DROP TABLE groups; DROP TABLE sources; DROP TABLE settings;",
     )?;
     Ok(())
+}
+
+/// Fills search_name / name_core / row_kind for every existing channel, then
+/// builds the name_core index and the full-text index. Runs inside the
+/// migration transaction.
+fn backfill_search_columns(tx: &Transaction) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, Option<String>)> = tx
+        .prepare("SELECT id, name FROM channels")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    {
+        let mut update = tx.prepare(
+            "UPDATE channels SET search_name = ?, name_core = ?, row_kind = ? WHERE id = ?",
+        )?;
+        for (id, name) in rows {
+            let name = name.unwrap_or_default();
+            update.execute(params![
+                search_text::search_name(&name),
+                search_text::name_core(&name),
+                search_text::row_kind(&name),
+                id
+            ])?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS index_channels_name_core ON channels(name_core);",
+    )?;
+    rebuild_search_index(tx)
+}
+
+const SEARCH_INDEX_DIRTY_KEY: &str = "fts_dirty";
+
+/// Rebuilds the full-text index from the channels table and marks it as up
+/// to date. ~0.8 s for 250k channels; run it once per bulk change rather than
+/// once per row.
+fn rebuild_search_index(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO channels_fts(channels_fts) VALUES('rebuild')",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO search_state (key, value) VALUES (?, 0)",
+        params![SEARCH_INDEX_DIRTY_KEY],
+    )?;
+    Ok(())
+}
+
+/// Records, in the caller's transaction, that channels were added, renamed or
+/// removed without the full-text index being updated. The next search (or
+/// `analyze`) rebuilds it; until then searches fall back to LIKE.
+fn mark_search_index_dirty(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO search_state (key, value) VALUES (?, 1)",
+        params![SEARCH_INDEX_DIRTY_KEY],
+    )?;
+    Ok(())
+}
+
+fn search_index_is_dirty(conn: &Connection) -> rusqlite::Result<bool> {
+    let clean = conn
+        .query_row(
+            "SELECT value FROM search_state WHERE key = ?",
+            params![SEARCH_INDEX_DIRTY_KEY],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        == Some(0);
+    Ok(!clean)
+}
+
+/// Makes sure the full-text index reflects the channels table, rebuilding it
+/// if a single-row change left it stale. Returns false when it cannot be used
+/// right now (e.g. an import holds the write lock): callers then search with
+/// LIKE instead of waiting.
+fn ensure_search_index(conn: &mut Connection) -> bool {
+    match search_index_is_dirty(conn) {
+        Ok(false) => return true,
+        Ok(true) => {}
+        Err(e) => {
+            log(format!("search index state unavailable: {e:?}"));
+            return false;
+        }
+    }
+    // Do not make the user wait on a long-running writer.
+    let _ = conn.busy_timeout(Duration::from_millis(250));
+    let rebuilt = (|| -> rusqlite::Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if search_index_is_dirty(&tx)? {
+            rebuild_search_index(&tx)?;
+        }
+        tx.commit()
+    })();
+    let _ = conn.busy_timeout(BUSY_TIMEOUT);
+    match rebuilt {
+        Ok(()) => true,
+        Err(e) => {
+            log(format!("search index rebuild postponed: {e:?}"));
+            false
+        }
+    }
 }
 
 pub fn create_or_find_source_by_name(tx: &Transaction, source: &Source) -> Result<i64> {
@@ -398,10 +533,13 @@ pub fn insert_season(tx: &Transaction, season: Season) -> Result<i64> {
 pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
     // Called once per channel during an import (hundreds of thousands of
     // times in one transaction): reuse the compiled statement.
+    // The full-text index is NOT updated here (per-row FTS writes make a bulk
+    // import several times slower): bulk imports end with `analyze`, which
+    // rebuilds it, and single-row callers mark it dirty.
     tx.prepare_cached(
         r#"
-INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name, source_id, url, series_id, season_id)
 DO UPDATE SET
     url = excluded.url,
@@ -410,22 +548,28 @@ DO UPDATE SET
     image = excluded.image,
     series_id = excluded.series_id,
     tv_archive = excluded.tv_archive,
-    season_id = excluded.season_id;
+    season_id = excluded.season_id,
+    search_name = excluded.search_name,
+    name_core = excluded.name_core,
+    row_kind = excluded.row_kind;
 "#,
     )?
     .execute(params![
-            channel.name,
-            channel.group_id,
-            channel.image,
-            channel.url,
-            channel.source_id,
-            channel.media_type as u8,
-            channel.series_id,
-            channel.favorite,
-            channel.stream_id,
-            channel.tv_archive,
-            channel.season_id,
-            channel.episode_num
+        channel.name,
+        channel.group_id,
+        channel.image,
+        channel.url,
+        channel.source_id,
+        channel.media_type as u8,
+        channel.series_id,
+        channel.favorite,
+        channel.stream_id,
+        channel.tv_archive,
+        channel.season_id,
+        channel.episode_num,
+        search_text::search_name(&channel.name),
+        search_text::name_core(&channel.name),
+        search_text::row_kind(&channel.name),
     ])?;
     Ok(())
 }
@@ -552,6 +696,116 @@ pub fn update_settings(map: HashMap<String, Option<String>>) -> Result<()> {
     Ok(())
 }
 
+/// How the text typed in the search box selects channels. `search` and
+/// `bulk_update` build the same matcher, so a bulk action always applies to
+/// exactly the rows the search shows.
+#[derive(Debug, PartialEq)]
+enum ChannelMatch {
+    /// No text: every channel of the current view.
+    All,
+    /// Literal substring match on the raw name. Used inside a series (a few
+    /// dozen episodes), for queries without any letter or digit, and as the
+    /// fallback while the full-text index is unavailable.
+    Like(Vec<String>),
+    /// One or two characters: channels whose core name starts with them.
+    CorePrefix {
+        query: SearchQuery,
+        upper_bound: String,
+    },
+    /// Three or more characters: every word present (any order, last word may
+    /// be a prefix), via the full-text index.
+    Words {
+        query: SearchQuery,
+        fts_match: String,
+    },
+}
+
+impl ChannelMatch {
+    fn new(conn: &mut Connection, query: &str, use_keywords: bool, in_series: bool) -> Self {
+        let query = query.trim();
+        if query.is_empty() {
+            return ChannelMatch::All;
+        }
+        let like = || ChannelMatch::Like(like_keywords(query, use_keywords));
+        if in_series {
+            return like();
+        }
+        let Some(parsed) = SearchQuery::parse(query) else {
+            return like();
+        };
+        if !ensure_search_index(conn) {
+            return like();
+        }
+        if parsed.char_len() <= 2 {
+            return ChannelMatch::CorePrefix {
+                upper_bound: search_text::prefix_upper_bound(&parsed.folded),
+                query: parsed,
+            };
+        }
+        ChannelMatch::Words {
+            fts_match: parsed.fts_match(),
+            query: parsed,
+        }
+    }
+
+    /// The WHERE fragment (bind `params()` to it, in order).
+    fn where_sql(&self) -> String {
+        match self {
+            ChannelMatch::All => "1 = 1".to_string(),
+            ChannelMatch::Like(keywords) => get_keywords_sql(keywords.len()),
+            ChannelMatch::CorePrefix { .. } => "name_core >= ? AND name_core < ?".to_string(),
+            ChannelMatch::Words { .. } => {
+                "id IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?)".to_string()
+            }
+        }
+    }
+
+    fn params(&self) -> Vec<&dyn rusqlite::ToSql> {
+        match self {
+            ChannelMatch::All => Vec::new(),
+            ChannelMatch::Like(keywords) => to_to_sql(keywords),
+            ChannelMatch::CorePrefix { query, upper_bound } => vec![&query.folded, upper_bound],
+            ChannelMatch::Words { fts_match, .. } => vec![fts_match],
+        }
+    }
+
+    /// The folded query to rank against, when results are ranked by relevance.
+    fn ranked_query(&self) -> Option<&SearchQuery> {
+        match self {
+            ChannelMatch::CorePrefix { query, .. } | ChannelMatch::Words { query, .. } => {
+                Some(query)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Relevance ordering for a text search. Binds the folded query
+/// `RANK_QUERY_PARAMS` times.
+///
+/// 1. Provider separator rows (`##### X #####`) always last.
+/// 2. Match tier on the core name: exact (0), followed by more words (1),
+///    prefix of a longer word (2), phrase starting at any word of the full
+///    name (3), all words in any order (4). Favorites and recently watched
+///    channels get a boost that is deliberately smaller than one tier, so
+///    an exact match always outranks a boosted weaker match.
+/// 3. Empty event slots after real channels, live before movies before
+///    series, shorter names first.
+const RANK_ORDER_SQL: &str = r#"(row_kind = 2),
+        CASE
+            WHEN name_core = ? THEN 0
+            WHEN name_core LIKE ? || ' %' THEN 1
+            WHEN name_core LIKE ? || '%' THEN 2
+            WHEN (' ' || search_name) LIKE '% ' || ? || '%' THEN 3
+            ELSE 4
+        END
+        - (CASE WHEN favorite = 1 THEN 0.5 ELSE 0 END)
+        - (CASE WHEN last_watched IS NOT NULL THEN 0.3 ELSE 0 END),
+        (row_kind = 1),
+        media_type,
+        length(name_core)"#;
+const RANK_QUERY_PARAMS: usize = 4;
+
 pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     if filters.view_type == view_type::CATEGORIES
         && filters.group_id.is_none()
@@ -565,14 +819,18 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     if filters.series_id.is_some() && filters.season.is_none() {
         return search_series(filters);
     }
-    let sql = get_conn()?;
+    let mut sql = get_conn()?;
     let offset = page_offset(filters.page);
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
         false => filters.media_types.clone().context("no media types")?,
     };
-    let query = filters.query.unwrap_or_default();
-    let keywords = like_keywords(&query, filters.use_keywords);
+    let matcher = ChannelMatch::new(
+        &mut sql,
+        filters.query.as_deref().unwrap_or_default(),
+        filters.use_keywords,
+        filters.series_id.is_some(),
+    );
     let mut sql_query = format!(
         r#"
         SELECT * FROM CHANNELS
@@ -581,25 +839,24 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         AND source_id IN ({})
         AND url IS NOT NULL
         AND hidden = 0"#,
-        get_keywords_sql(keywords.len()),
+        matcher.where_sql(),
         generate_placeholders(media_types.len()),
         generate_placeholders(filters.source_ids.len()),
     );
-    let mut baked_params = 2;
     if filters.view_type == view_type::FAVORITES && filters.series_id.is_none() {
         sql_query += "\nAND favorite = 1";
     }
 
     if filters.series_id.is_some() {
-        sql_query += &format!("\nAND series_id = ?");
-        baked_params += 1;
+        sql_query += "\nAND series_id = ?";
     } else if filters.group_id.is_some() {
-        sql_query += &format!("\nAND group_id = ?");
-        baked_params += 1;
+        sql_query += "\nAND group_id = ?";
     }
     if filters.season.is_some() {
-        sql_query += &format!("\nAND season_id = ?");
-        baked_params += 1;
+        sql_query += "\nAND season_id = ?";
+    }
+    if filters.view_type == view_type::HISTORY {
+        sql_query += "\nAND last_watched IS NOT NULL";
     }
     let order = match filters.sort {
         sort_type::ALPHABETICAL_DESC => "DESC",
@@ -607,8 +864,17 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     };
     // Every branch ends on the primary key so that LIMIT/OFFSET paging is
     // deterministic; "provider" order is the insertion (id) order.
-    if filters.view_type == view_type::HISTORY {
-        sql_query += "\nAND last_watched IS NOT NULL";
+    let ranked_query = matcher.ranked_query();
+    if ranked_query.is_some() {
+        // A text search is ordered by relevance; the chosen sort only breaks
+        // ties between equally relevant rows.
+        sql_query += "\nORDER BY ";
+        sql_query += RANK_ORDER_SQL;
+        if filters.sort != sort_type::PROVIDER {
+            sql_query += &format!(", name {order}");
+        }
+        sql_query += ", id ASC";
+    } else if filters.view_type == view_type::HISTORY {
         sql_query += "\nORDER BY last_watched DESC, id DESC";
     } else if filters.season.is_some() {
         sql_query += &format!("\nORDER BY episode_num {0}, name {0}, id {0}", order)
@@ -618,10 +884,7 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         sql_query += "\nORDER BY id ASC";
     }
     sql_query += "\nLIMIT ?, ?";
-    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
-        baked_params + media_types.len() + filters.source_ids.len() + keywords.len(),
-    );
-    params.extend(to_to_sql(&keywords));
+    let mut params: Vec<&dyn rusqlite::ToSql> = matcher.params();
     params.extend(to_to_sql(&media_types));
     params.extend(to_to_sql(&filters.source_ids));
     if let Some(ref series_id) = filters.series_id {
@@ -632,9 +895,15 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     if let Some(ref season) = filters.season {
         params.push(season);
     }
+    if let Some(query) = ranked_query {
+        params.extend(std::iter::repeat_n(
+            &query.folded as &dyn rusqlite::ToSql,
+            RANK_QUERY_PARAMS,
+        ));
+    }
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let mut stmt = sql.prepare(&sql_query)?;
+    let mut stmt = sql.prepare_cached(&sql_query)?;
     let rows = stmt.query_map(params_from_iter(params), row_to_channel)?;
     collect_rows(rows)
 }
@@ -725,7 +994,7 @@ pub fn bulk_update(filters: Filters, action: u8) -> Result<()> {
         return apply_bulk_hidden(&filters, field, value, &keywords);
     }
 
-    apply_bulk_channels(&filters, field, value, &keywords)
+    apply_bulk_channels(&filters, field, value, query)
 }
 
 fn apply_bulk_categories(
@@ -830,13 +1099,8 @@ fn apply_bulk_hidden(filters: &Filters, field: &str, value: u8, keywords: &[Stri
     Ok(())
 }
 
-fn apply_bulk_channels(
-    filters: &Filters,
-    field: &str,
-    value: u8,
-    keywords: &[String],
-) -> Result<()> {
-    let sql = get_conn()?;
+fn apply_bulk_channels(filters: &Filters, field: &str, value: u8, query: &str) -> Result<()> {
+    let mut sql = get_conn()?;
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
         false => filters
@@ -844,6 +1108,14 @@ fn apply_bulk_channels(
             .clone()
             .context("media types not found")?,
     };
+
+    // Same matcher as `search`, so the action hits exactly the listed rows.
+    let matcher = ChannelMatch::new(
+        &mut sql,
+        query,
+        filters.use_keywords,
+        filters.series_id.is_some(),
+    );
 
     let mut sql_query = format!(
         r#"
@@ -856,7 +1128,7 @@ fn apply_bulk_channels(
         AND hidden = 0"#,
         field,
         value,
-        get_keywords_sql(keywords.len()),
+        matcher.where_sql(),
         generate_placeholders(media_types.len()),
         generate_placeholders(filters.source_ids.len()),
     );
@@ -878,9 +1150,7 @@ fn apply_bulk_channels(
         sql_query += "\nAND last_watched IS NOT NULL";
     }
 
-    let mut params: Vec<&dyn rusqlite::ToSql> =
-        Vec::with_capacity(media_types.len() + filters.source_ids.len() + keywords.len() + 3);
-    params.extend(to_to_sql(keywords));
+    let mut params: Vec<&dyn rusqlite::ToSql> = matcher.params();
     params.extend(to_to_sql(&media_types));
     params.extend(to_to_sql(&filters.source_ids));
     if let Some(ref series_id) = filters.series_id {
@@ -1129,6 +1399,7 @@ fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
 }
 
 pub fn delete_channels_by_source(tx: &Transaction, source_id: i64) -> Result<()> {
+    mark_search_index_dirty(tx)?;
     tx.execute(
         r#"
         DELETE FROM channels
@@ -1163,6 +1434,7 @@ pub fn delete_groups_by_source(tx: &Transaction, source_id: i64) -> Result<()> {
 
 pub fn delete_source(id: i64) -> Result<()> {
     let sql = get_conn()?;
+    mark_search_index_dirty(&sql)?;
     sql.execute(
         r#"
         DELETE FROM channels
@@ -1194,6 +1466,7 @@ pub fn delete_source(id: i64) -> Result<()> {
     if count != 1 {
         return Err(anyhow!("No sources were deleted"));
     }
+    rebuild_search_index(&sql)?;
     sql.execute("ANALYZE;", params![])?;
     Ok(())
 }
@@ -1349,6 +1622,7 @@ pub fn set_source_enabled(value: bool, source_id: i64) -> Result<()> {
 
 pub fn add_custom_channel(tx: &Transaction, channel: CustomChannel) -> Result<()> {
     insert_channel(tx, channel.data)?;
+    mark_search_index_dirty(tx)?;
     if let Some(mut headers) = channel.headers {
         if channel_headers_empty(&headers) {
             return Ok(());
@@ -1403,7 +1677,8 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
     tx.execute(
         r#"
         UPDATE channels
-        SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?
+        SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?,
+            search_name = ?, name_core = ?, row_kind = ?
         WHERE id = ?
     "#,
         params![
@@ -1412,9 +1687,13 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
             channel.data.url,
             channel.data.media_type,
             channel.data.group_id,
+            search_text::search_name(&channel.data.name),
+            search_text::name_core(&channel.data.name),
+            search_text::row_kind(&channel.data.name),
             channel.data.id
         ],
     )?;
+    mark_search_index_dirty(tx)?;
     if let Some(mut headers) = channel.headers {
         headers.channel_id = channel.data.id;
         tx.execute(
@@ -1445,9 +1724,11 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
 }
 
 pub fn delete_custom_channel(id: i64) -> Result<()> {
-    let sql = get_conn()?;
-    sql.execute("DELETE FROM channels WHERE id = ?", params![id])?;
-    Ok(())
+    do_tx(|tx| {
+        tx.execute("DELETE FROM channels WHERE id = ?", params![id])?;
+        mark_search_index_dirty(tx)?;
+        Ok(())
+    })
 }
 
 pub fn group_exists(name: &str, source_id: i64) -> Result<bool> {
@@ -1696,7 +1977,11 @@ where
     F: FnOnce(&Transaction) -> Result<T>,
 {
     let mut sql = get_conn()?;
-    let tx = sql.transaction()?;
+    // IMMEDIATE: take the write lock up front (waiting up to the busy
+    // timeout). A deferred transaction that reads first and writes later
+    // fails at once with "database is locked" if another connection
+    // committed in between.
+    let tx = sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = f(&tx)?;
     tx.commit()?;
     Ok(result)
@@ -1874,7 +2159,10 @@ pub fn restore_preserve(
     Ok(())
 }
 
+/// Called at the end of every bulk import: brings the full-text index in line
+/// with the freshly written channels, then refreshes the planner statistics.
 pub fn analyze(tx: &Transaction) -> Result<()> {
+    rebuild_search_index(tx)?;
     tx.execute("ANALYZE;", params![])?;
     Ok(())
 }
@@ -1950,18 +2238,25 @@ pub fn update_source_last_updated(source_id: i64) -> Result<()> {
 #[cfg(test)]
 mod test_sql {
     use super::*;
-    use std::sync::Once;
+    use std::sync::{Mutex, MutexGuard, Once};
 
     static INIT: Once = Once::new();
+    static DB_LOCK: Mutex<()> = Mutex::new(());
 
     /// Creates the schema of the throwaway test database exactly once.
     pub(super) fn init_test_db() {
         INIT.call_once(|| create_or_initialize_db().unwrap());
     }
 
+    /// Tests that write share one database file: run them one at a time.
+    fn db_test() -> MutexGuard<'static, ()> {
+        init_test_db();
+        DB_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn connections_use_wal_and_normal_sync() {
-        init_test_db();
+        let _guard = db_test();
         let conn = get_conn().unwrap();
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -1979,7 +2274,7 @@ mod test_sql {
 
     #[test]
     fn readers_are_not_blocked_by_an_open_write_transaction() {
-        init_test_db();
+        let _guard = db_test();
         let mut writer = get_conn().unwrap();
         let tx = writer.transaction().unwrap();
         tx.execute(
@@ -2079,7 +2374,7 @@ mod test_sql {
     #[test]
     #[ignore]
     fn bench_insert_channels() {
-        init_test_db();
+        let _guard = db_test();
         let source_id = test_source("bench-insert");
         let started = std::time::Instant::now();
         do_tx(|tx| {
@@ -2099,5 +2394,468 @@ mod test_sql {
         .unwrap();
         println!("inserted 100000 channels in {:?}", started.elapsed());
         do_tx(|tx| delete_channels_by_source(tx, source_id)).unwrap();
+    }
+
+    fn filters(source_id: i64, query: &str) -> Filters {
+        Filters {
+            query: Some(query.to_string()),
+            source_ids: vec![source_id],
+            media_types: Some(vec![0, 1, 2]),
+            view_type: view_type::ALL,
+            page: 1,
+            series_id: None,
+            group_id: None,
+            use_keywords: false,
+            sort: sort_type::PROVIDER,
+            season: None,
+        }
+    }
+
+    fn names(filters: Filters) -> Vec<String> {
+        search(filters)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    }
+
+    /// A small catalog with the shapes found in real provider lists.
+    fn seed_catalog(source_name: &str) -> i64 {
+        let source_id = test_source(source_name);
+        let live = [
+            "##### ESPN PLUS #####",
+            "US - NCAAF 01 : ESPN",
+            "US - ESPN NEWS HD ◉",
+            "US - ESPN 2 HD ◉",
+            "SAF - ESPN2 HD",
+            "US - ESPN HD ◉",
+            "VIP - ESPN 4K",
+            "US - ESPN+ 345 : NO EVENT",
+            "US - ESPNU COLLEGE SPORTS HD",
+            "FR - CANAL+ GRAND ECRAN HEVC",
+            "FR - CANAL+ FHD ◉",
+            "UK - BBC ONE LONDON FHD",
+            "UK - BBC TWO FHD",
+            "US - NETFLIX 4K",
+            "GR - Κρήτη TV [Kriti TV] FHD",
+            "US - DISCOVERY CHANNEL HD",
+            "DE - EUROSPORT 1 HD",
+            "ES - 100% NEWS",
+        ];
+        let movies = [
+            "EN - Pokémon Detective Pikachu - 2019",
+            "EAR - John Wick - 2014 [4K]",
+            "EN - John Wick: Chapter 4 - 2023 [4K]",
+            "DE - Ballerina - From the World of John Wick - 2025",
+            "DE - Es - 2017",
+        ];
+        do_tx(|tx| {
+            for (i, name) in live.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/live/{i}.ts");
+                insert_channel(tx, test_channel(name, &url, source_id, 0))?;
+            }
+            for (i, name) in movies.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/movie/{i}.mkv");
+                insert_channel(tx, test_channel(name, &url, source_id, 1))?;
+            }
+            analyze(tx)
+        })
+        .unwrap();
+        source_id
+    }
+
+    #[test]
+    fn insert_fills_normalized_columns() {
+        let _guard = db_test();
+        let source_id = seed_catalog("norm-cols");
+        let conn = get_conn().unwrap();
+        let (search_name, core, kind): (String, String, u8) = conn
+            .query_row(
+                "SELECT search_name, name_core, row_kind FROM channels WHERE source_id = ? AND name = 'SAF - ESPN2 HD'",
+                params![source_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(search_name, "saf espn 2 hd");
+        assert_eq!(core, "espn 2");
+        assert_eq!(kind, search_text::ROW_KIND_NORMAL);
+        let separators: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM channels WHERE source_id = ? AND row_kind = 2",
+                params![source_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(separators, 1);
+    }
+
+    #[test]
+    fn search_ranks_exact_then_prefix_then_words_and_separators_last() {
+        let _guard = db_test();
+        let source_id = seed_catalog("ranking");
+        let results = names(filters(source_id, "espn"));
+        assert_eq!(
+            results,
+            vec![
+                "US - ESPN HD ◉",   // exact core, provider order
+                "VIP - ESPN 4K",    // exact core
+                "US - ESPN 2 HD ◉", // core starts with "espn "
+                "SAF - ESPN2 HD",   // same after normalization
+                "US - ESPN NEWS HD ◉",
+                "US - ESPN+ 345 : NO EVENT", // tier 1 but an empty event slot
+                "US - ESPNU COLLEGE SPORTS HD", // prefix of a longer word
+                "US - NCAAF 01 : ESPN",      // word somewhere in the name
+                "##### ESPN PLUS #####",     // separator: always last
+            ]
+        );
+    }
+
+    #[test]
+    fn favorite_boost_never_outranks_an_exact_match() {
+        let _guard = db_test();
+        let source_id = seed_catalog("boost");
+        let conn = get_conn().unwrap();
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name = 'US - ESPN NEWS HD ◉'",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE channels SET last_watched = 1 WHERE source_id = ? AND name = 'US - NCAAF 01 : ESPN'",
+            params![source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let results = names(filters(source_id, "espn"));
+        assert_eq!(
+            &results[..4],
+            [
+                "US - ESPN HD ◉",      // exact, not favorite
+                "VIP - ESPN 4K",       // exact, not favorite
+                "US - ESPN NEWS HD ◉", // favorite: first of its tier
+                "US - ESPN 2 HD ◉",
+            ]
+        );
+        // Recently watched: ahead of its own tier, behind every better tier.
+        let ncaaf = results.iter().position(|n| n == "US - NCAAF 01 : ESPN");
+        let espnu = results
+            .iter()
+            .position(|n| n == "US - ESPNU COLLEGE SPORTS HD");
+        assert!(ncaaf > espnu);
+    }
+
+    #[test]
+    fn search_matches_spelling_variants() {
+        let _guard = db_test();
+        let source_id = seed_catalog("variants");
+        let espn2 = names(filters(source_id, "espn2"));
+        assert_eq!(espn2, names(filters(source_id, " ESPN 2 ")));
+        assert_eq!(&espn2[..2], ["US - ESPN 2 HD ◉", "SAF - ESPN2 HD"]);
+        assert_eq!(
+            names(filters(source_id, "canal plus")),
+            vec!["FR - CANAL+ FHD ◉", "FR - CANAL+ GRAND ECRAN HEVC"]
+        );
+        assert_eq!(
+            names(filters(source_id, "canal+")),
+            names(filters(source_id, "canal plus"))
+        );
+        assert_eq!(
+            names(filters(source_id, "pokemon")),
+            vec!["EN - Pokémon Detective Pikachu - 2019"]
+        );
+        assert_eq!(
+            names(filters(source_id, "ΚΡΗΤΗ")),
+            vec!["GR - Κρήτη TV [Kriti TV] FHD"]
+        );
+        // Words in any order, last one may be incomplete.
+        assert_eq!(
+            names(filters(source_id, "london bbc o")),
+            vec!["UK - BBC ONE LONDON FHD"]
+        );
+        // Live before movies inside a tier; the title itself before sequels.
+        assert_eq!(
+            names(filters(source_id, "john wick")),
+            vec![
+                "EAR - John Wick - 2014 [4K]",
+                "EN - John Wick: Chapter 4 - 2023 [4K]",
+                "DE - Ballerina - From the World of John Wick - 2025",
+            ]
+        );
+        assert!(names(filters(source_id, "zzqx")).is_empty());
+        // FTS syntax in the query is plain text.
+        assert!(names(filters(source_id, "\"espn\" OR bbc*")).is_empty());
+    }
+
+    #[test]
+    fn short_queries_match_the_start_of_the_core_name() {
+        let _guard = db_test();
+        let source_id = seed_catalog("short");
+        let results = names(filters(source_id, "es"));
+        assert_eq!(results[0], "DE - Es - 2017"); // exact
+        assert!(results.contains(&"US - ESPN HD ◉".to_string()));
+        assert!(!results.contains(&"DE - EUROSPORT 1 HD".to_string()));
+        assert!(!results.contains(&"ES - 100% NEWS".to_string())); // prefix tag is not the name
+        assert_eq!(results.last().unwrap(), "##### ESPN PLUS #####");
+        assert_eq!(
+            names(filters(source_id, "n")),
+            vec!["US - NETFLIX 4K", "US - NCAAF 01 : ESPN"]
+        );
+    }
+
+    #[test]
+    fn queries_without_letters_or_digits_match_literally() {
+        let _guard = db_test();
+        let source_id = seed_catalog("literal");
+        assert_eq!(names(filters(source_id, "%")), vec!["ES - 100% NEWS"]);
+        assert!(names(filters(source_id, "_")).is_empty());
+        assert_eq!(names(filters(source_id, "   ")).len(), 23);
+    }
+
+    #[test]
+    fn search_respects_view_filters_sort_and_paging() {
+        let _guard = db_test();
+        let source_id = seed_catalog("views");
+        let mut live_only = filters(source_id, "john wick");
+        live_only.media_types = Some(vec![0]);
+        assert!(names(live_only).is_empty());
+
+        let conn = get_conn().unwrap();
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name = 'SAF - ESPN2 HD'",
+            params![source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let mut favorites = filters(source_id, "espn");
+        favorites.view_type = view_type::FAVORITES;
+        assert_eq!(names(favorites), vec!["SAF - ESPN2 HD"]);
+
+        // No text: plain provider order, deterministic pages.
+        let page1 = names(filters(source_id, ""));
+        assert_eq!(page1.len(), 23);
+        assert_eq!(page1[0], "##### ESPN PLUS #####");
+        let mut page2 = filters(source_id, "");
+        page2.page = 2;
+        assert!(names(page2).is_empty());
+        let mut by_name = filters(source_id, "");
+        by_name.sort = sort_type::ALPHABETICAL_DESC;
+        assert_eq!(names(by_name)[0], "VIP - ESPN 4K");
+    }
+
+    #[test]
+    fn ranked_pages_do_not_overlap() {
+        let _guard = db_test();
+        let source_id = test_source("paging");
+        do_tx(|tx| {
+            for i in 0..100 {
+                insert_channel(
+                    tx,
+                    test_channel(
+                        &format!("US - PAGED CHANNEL {i} HD"),
+                        &format!("http://example.invalid/paging/{i}.ts"),
+                        source_id,
+                        0,
+                    ),
+                )?;
+            }
+            analyze(tx)
+        })
+        .unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for page in 1..=4 {
+            let mut f = filters(source_id, "paged channel");
+            f.page = page;
+            let rows = names(f);
+            assert_eq!(
+                rows.len(),
+                if page < 3 {
+                    36
+                } else if page == 3 {
+                    28
+                } else {
+                    0
+                }
+            );
+            for name in rows {
+                assert!(seen.insert(name), "row returned on two pages");
+            }
+        }
+        assert_eq!(seen.len(), 100);
+    }
+
+    #[test]
+    fn bulk_update_targets_the_rows_the_search_shows() {
+        let _guard = db_test();
+        let source_id = seed_catalog("bulk");
+        let shown = names(filters(source_id, "espn2"));
+        assert!(!shown.is_empty());
+        bulk_update(filters(source_id, "espn2"), bulk_action_type::HIDE).unwrap();
+        let conn = get_conn().unwrap();
+        let mut hidden: Vec<String> = conn
+            .prepare("SELECT name FROM channels WHERE source_id = ? AND hidden = 1")
+            .unwrap()
+            .query_map(params![source_id], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let mut expected = shown;
+        hidden.sort();
+        expected.sort();
+        assert_eq!(hidden, expected);
+        drop(conn);
+        assert!(names(filters(source_id, "espn2")).is_empty());
+    }
+
+    #[test]
+    fn custom_channel_changes_reach_the_search_index() {
+        let _guard = db_test();
+        let source_id = seed_catalog("custom");
+        let custom = |name: &str, id: Option<i64>| CustomChannel {
+            data: Channel {
+                id,
+                ..test_channel(name, "http://example.invalid/custom/1.ts", source_id, 0)
+            },
+            headers: None,
+        };
+        do_tx(|tx| add_custom_channel(tx, custom("My Garden Webcam", None))).unwrap();
+        assert!(search_index_is_dirty(&get_conn().unwrap()).unwrap());
+        let found = search(filters(source_id, "garden webcam")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(!search_index_is_dirty(&get_conn().unwrap()).unwrap());
+        let id = found[0].id;
+
+        edit_custom_channel(custom("Backyard Stream", id)).unwrap();
+        assert!(names(filters(source_id, "garden webcam")).is_empty());
+        assert_eq!(
+            names(filters(source_id, "backyard")),
+            vec!["Backyard Stream"]
+        );
+
+        delete_custom_channel(id.unwrap()).unwrap();
+        assert!(names(filters(source_id, "backyard")).is_empty());
+    }
+
+    #[test]
+    fn stale_index_falls_back_to_like_when_it_cannot_be_rebuilt() {
+        let _guard = db_test();
+        let source_id = seed_catalog("fallback");
+        let mut writer = get_conn().unwrap();
+        // An "import" holds the write lock and has left the index dirty.
+        mark_search_index_dirty(&writer).unwrap();
+        let tx = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let results = names(filters(source_id, "ESPN2"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        // LIKE semantics: literal substring of the raw name, provider order.
+        assert_eq!(results, vec!["SAF - ESPN2 HD"]);
+        tx.rollback().unwrap();
+        drop(writer);
+        // Lock released: the index is rebuilt and ranked search is back.
+        assert_eq!(names(filters(source_id, "ESPN2")).len(), 2);
+    }
+
+    #[test]
+    fn migration_backfills_existing_rows() {
+        let _guard = db_test();
+        let source_id = test_source("backfill");
+        do_tx(|tx| {
+            // A row as written by an older version: no derived columns.
+            tx.execute(
+                "INSERT INTO channels (name, url, media_type, source_id, favorite, hidden) VALUES ('US - LEGACY ROW² HD', 'http://example.invalid/legacy.ts', 0, ?, 0, 0)",
+                params![source_id],
+            )?;
+            backfill_search_columns(tx)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            names(filters(source_id, "legacy row 2")),
+            vec!["US - LEGACY ROW² HD"]
+        );
+        let conn = get_conn().unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
+        conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    }
+
+    /// Manual check against a copy of a real database:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_real_copy() {
+        if std::env::var("OPEN_TV_TEST_DB").is_err() {
+            println!("OPEN_TV_TEST_DB not set, nothing to verify");
+            return;
+        }
+        let started = std::time::Instant::now();
+        create_or_initialize_db().unwrap();
+        println!("open + migrate: {:?}", started.elapsed());
+        let conn = get_conn().unwrap();
+        let (channels, indexed, missing): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM channels), (SELECT COUNT(*) FROM channels_fts), (SELECT COUNT(*) FROM channels WHERE search_name IS NULL OR name_core IS NULL)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        println!("channels {channels}, indexed {indexed}, rows without derived columns {missing}");
+        assert_eq!(channels, indexed);
+        assert_eq!(missing, 0);
+        conn.execute(
+            "INSERT INTO channels_fts(channels_fts) VALUES('integrity-check')",
+            [],
+        )
+        .unwrap();
+        let source_ids: Vec<i64> = conn
+            .prepare("SELECT id FROM sources")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        drop(conn);
+        for query in [
+            "",
+            "e",
+            "es",
+            "th",
+            "esp",
+            "espn",
+            "espn 2",
+            "espn2",
+            "bbc one",
+            "john wick",
+            "the matrix",
+            "café",
+            "canal plus",
+            "flix",
+            "sport",
+            "esnp",
+            "zzqx",
+        ] {
+            let mut f = filters(0, query);
+            f.source_ids = source_ids.clone();
+            let mut timings = Vec::new();
+            let mut rows = Vec::new();
+            for _ in 0..9 {
+                let t = std::time::Instant::now();
+                rows = search(f.clone()).unwrap();
+                timings.push(t.elapsed());
+            }
+            timings.sort();
+            let top: Vec<&str> = rows.iter().take(5).map(|c| c.name.as_str()).collect();
+            println!(
+                "{query:?}: median {:?}, {} rows, top {top:?}",
+                timings[4],
+                rows.len()
+            );
+        }
     }
 }
