@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::vec;
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -13,25 +15,95 @@ use crate::{
     view_type,
 };
 use anyhow::{Context, Result, anyhow};
+#[cfg(not(test))]
 use directories::ProjectDirs;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use rusqlite_migration::{M, Migrations};
 
 const PAGE_SIZE: u8 = 36;
 pub const DB_NAME: &str = "db.sqlite";
-static CONN: LazyLock<Pool<SqliteConnectionManager>> = LazyLock::new(|| create_connection_pool());
+/// Readers never block on the single writer in WAL mode, so a handful of
+/// connections is plenty for the UI + one import.
+const POOL_SIZE: u32 = 8;
+/// How long a caller waits for a free pooled connection before giving up.
+const POOL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a statement waits on a lock held by another connection.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+static CONN: LazyLock<Pool<SqliteConnectionManager>> = LazyLock::new(create_connection_pool);
 
 pub fn get_conn() -> Result<PooledConnection<SqliteConnectionManager>> {
-    CONN.try_get().context("No sqlite conns available")
+    CONN.get_timeout(POOL_TIMEOUT)
+        .context("No sqlite conns available")
+}
+
+fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    // WAL: a source refresh (one long write transaction) no longer locks out
+    // searches. synchronous=NORMAL is the recommended pairing: a power loss can
+    // drop the last commit but cannot corrupt the database.
+    conn.execute_batch(
+        r#"
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA cache_size = -16000;
+        PRAGMA temp_store = MEMORY;
+        "#,
+    )
 }
 
 fn create_connection_pool() -> Pool<SqliteConnectionManager> {
-    let manager = SqliteConnectionManager::file(get_and_create_sqlite_db_path());
-    r2d2::Pool::builder().max_size(20).build(manager).unwrap()
+    let path = get_and_create_sqlite_db_path();
+    remove_orphaned_sidecars(Path::new(&path));
+    let manager = SqliteConnectionManager::file(path).with_init(init_connection);
+    r2d2::Pool::builder()
+        .max_size(POOL_SIZE)
+        .min_idle(Some(1))
+        .build(manager)
+        .unwrap()
 }
 
+fn sidecar_paths(db_path: &Path) -> Vec<PathBuf> {
+    ["-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut name = db_path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        })
+        .collect()
+}
+
+/// A WAL file left behind by a database that was deleted (e.g. the "nuke"
+/// request removes only `db.sqlite`) must never be replayed into a fresh
+/// database, so drop the sidecars whenever the main file is gone.
+fn remove_orphaned_sidecars(db_path: &Path) {
+    if db_path.exists() {
+        return;
+    }
+    for sidecar in sidecar_paths(db_path) {
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+}
+
+/// Deletes the database together with its WAL/SHM/journal sidecar files.
+/// Must only be called while no connection is open (i.e. before the pool is
+/// first used).
+pub fn remove_db_files() -> Result<()> {
+    let path = PathBuf::from(get_and_create_sqlite_db_path());
+    for file in std::iter::once(path.clone()).chain(sidecar_paths(&path)) {
+        if file.exists() {
+            std::fs::remove_file(&file)
+                .with_context(|| format!("Failed to delete {}", file.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
 fn get_and_create_sqlite_db_path() -> String {
     let mut path = ProjectDirs::from("dev", "fredol", "open-tv")
         .unwrap()
@@ -42,6 +114,17 @@ fn get_and_create_sqlite_db_path() -> String {
     }
     path.push(DB_NAME);
     return path.to_string_lossy().to_string();
+}
+
+/// Unit tests never touch the user's real database: they get a throwaway
+/// database in the OS temp dir, unique per test process.
+#[cfg(test)]
+fn get_and_create_sqlite_db_path() -> String {
+    let mut path = std::env::temp_dir();
+    path.push(format!("open-tv-test-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    path.push(DB_NAME);
+    path.to_string_lossy().to_string()
 }
 
 fn create_structure() -> Result<()> {
@@ -1834,4 +1917,74 @@ pub fn update_source_last_updated(source_id: i64) -> Result<()> {
         params![chrono::Utc::now().timestamp(), source_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod test_sql {
+    use super::*;
+    use std::sync::Once;
+
+    static INIT: Once = Once::new();
+
+    /// Creates the schema of the throwaway test database exactly once.
+    pub(super) fn init_test_db() {
+        INIT.call_once(|| create_or_initialize_db().unwrap());
+    }
+
+    #[test]
+    fn connections_use_wal_and_normal_sync() {
+        init_test_db();
+        let conn = get_conn().unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+        let sync: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync, 1);
+        let busy: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, BUSY_TIMEOUT.as_millis() as i64);
+    }
+
+    #[test]
+    fn readers_are_not_blocked_by_an_open_write_transaction() {
+        init_test_db();
+        let mut writer = get_conn().unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('wal_test', '1')",
+            [],
+        )
+        .unwrap();
+        let reader = get_conn().unwrap();
+        let count: i64 = reader
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'wal_test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "uncommitted row must be invisible, not blocking");
+        tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn orphaned_sidecars_are_removed_only_when_db_is_missing() {
+        let dir = std::env::temp_dir().join(format!("open-tv-sidecar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("x.sqlite");
+        let wal = dir.join("x.sqlite-wal");
+        std::fs::write(&wal, b"stale").unwrap();
+        remove_orphaned_sidecars(&db);
+        assert!(!wal.exists());
+
+        std::fs::write(&db, b"").unwrap();
+        std::fs::write(&wal, b"live").unwrap();
+        remove_orphaned_sidecars(&db);
+        assert!(wal.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
