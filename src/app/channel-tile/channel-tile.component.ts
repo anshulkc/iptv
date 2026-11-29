@@ -1,15 +1,18 @@
 import {
   AfterViewInit,
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   ElementRef,
+  EventEmitter,
   Input,
   OnChanges,
   OnDestroy,
+  Output,
   Renderer2,
   SimpleChanges,
   ViewChild,
 } from "@angular/core";
-import { MatMenuTrigger } from "@angular/material/menu";
 import { Channel } from "../models/channel";
 import { MemoryService } from "../memory.service";
 import { MediaType } from "../models/mediaType";
@@ -34,11 +37,15 @@ import { NodeType, fromMediaType } from "../models/nodeType";
 import { ViewMode } from "../models/viewMode";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { nameInitials, tileImageUrl } from "./tile-image";
+import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
 
 @Component({
   selector: "app-channel-tile",
   templateUrl: "./channel-tile.component.html",
   styleUrl: "./channel-tile.component.css",
+  // Every state change that does not come from an @Input or from an event in
+  // this component's own template must call changed().
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
   constructor(
@@ -49,21 +56,19 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     private el: ElementRef,
     private renderer: Renderer2,
     private download: DownloadService,
+    private cdr: ChangeDetectorRef,
   ) { }
   @Input() channel?: Channel;
   @Input() id!: number;
   @Input() viewMode: number = 0;
-  @ViewChild(MatMenuTrigger, { static: true }) matMenuTrigger!: MatMenuTrigger;
-  menuTopLeftPosition = { x: 0, y: 0 };
+  /** Asks the grid to open the shared action menu for this tile. */
+  @Output() openMenu = new EventEmitter<TileMenuRequest>();
+  @ViewChild("tile", { static: true }) tileElement!: ElementRef<HTMLElement>;
+  sourceName = "";
   /** What the tile image loads right now; undefined shows the initials. */
   imageUrl?: string;
   initials = "";
   starting: boolean = false;
-  alreadyExistsInFav = false;
-  alreadyHidden = false;
-  downloading = false;
-  mediaTypeEnum = MediaType;
-  viewModeEnum = ViewMode;
   subscriptions: Subscription[] = [];
   fade = false;
 
@@ -71,7 +76,22 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     if (changes["channel"]) {
       this.imageUrl = tileImageUrl(this.channel?.image);
       this.initials = nameInitials(this.channel?.name);
+      this.sourceName = this.channel?.source_id
+        ? this.memory.Sources.get(this.channel.source_id)?.name || ""
+        : "";
+      // A fresh row from the backend already reflects favourite/hidden state.
+      if (!changes["channel"].firstChange) this.fade = false;
     }
+  }
+
+  /** Schedules a re-render after state changed outside the template. */
+  private changed() {
+    this.cdr.markForCheck();
+  }
+
+  focusTile() {
+    const element = this.tileElement?.nativeElement;
+    if (element?.isConnected) element.focus({ preventScroll: true });
   }
 
   ngAfterViewInit(): void {
@@ -137,6 +157,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       if (!file) return;
     }
     this.starting = true;
+    this.changed();
     this.memory.SetFocus.next(this.id);
     try {
       await invoke("play", { channel: this.channel, record: record, recordPath: file });
@@ -148,19 +169,13 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       this.error.handleError(e);
     });
     this.starting = false;
+    this.changed();
   }
 
   onRightClick(event: MouseEvent) {
     if (this.channel?.media_type == MediaType.season) return;
-    this.alreadyExistsInFav = this.channel!.favorite!;
-    this.alreadyHidden = this.channel!.hidden!;
-    this.downloading = this.isDownloading();
     event.preventDefault();
-    this.menuTopLeftPosition.x = event.clientX;
-    this.menuTopLeftPosition.y = event.clientY;
-    if (this.memory.currentContextMenu?.menuOpen) this.memory.currentContextMenu.closeMenu();
-    this.memory.currentContextMenu = this.matMenuTrigger;
-    this.matMenuTrigger.openMenu();
+    this.openMenu.emit({ tile: this, x: event.clientX, y: event.clientY });
   }
 
   onImageError() {
@@ -181,6 +196,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     try {
       await invoke(call, { channelId: this.channel!.id });
       this.channel!.favorite = !wasFavorite;
+      this.changed();
       if (wasFavorite) {
         if (this.viewMode == ViewMode.Favorites)
           this.fade = true;
@@ -220,6 +236,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       await invoke(command, args);
       this.channel!.hidden = hide;
       this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
+      this.changed();
       this.toastr.success(`${msg} (updates on reload)`);
     } catch (e) {
       this.error.handleError(e, `Failed to hide/unhide "${this.channel?.name}"`);
@@ -248,11 +265,6 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       !this.isCustom() &&
       this.memory.XtreamSourceIds.has(this.channel.source_id!)
     );
-  }
-
-  getSourceName(): string {
-    if (!this.channel?.source_id) return "";
-    return this.memory.Sources.get(this.channel.source_id)?.name || "";
   }
 
   async showEPGModal() {

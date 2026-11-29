@@ -94,6 +94,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   nodeStack: Stack = new Stack();
   showScrollTop = false;
 
+  /** Keeps a tile alive when a reload returns the same item again. */
+  trackChannel(_index: number, channel: Channel) {
+    return `${channel.media_type}:${channel.id}`;
+  }
+
   scrollToTop() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -201,6 +206,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.subscriptions.push(
       this.memory.SetFocus.subscribe((focus) => {
         this.focus = focus;
+        this.focusArea = FocusArea.Tiles;
       }),
     );
     this.subscriptions.push(

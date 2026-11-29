@@ -103,9 +103,11 @@
       </h4>
     </div>
     <div class="row gy-3" [@fade]="channelsVisible ? 'visible' : 'hidden'">
-      <app-channel-tile [attr.id]="i == 0 ? 'first' : null" *ngFor="let channel of channels; let i = index"
-        class="col-lg-4 col-md-4" [id]="i" [channel]="channel" [viewMode]="viewType"></app-channel-tile>
+      <app-channel-tile [attr.id]="i == 0 ? 'first' : null"
+        *ngFor="let channel of channels; let i = index; trackBy: trackChannel" class="col-lg-4 col-md-4" [id]="i"
+        [channel]="channel" [viewMode]="viewType" (openMenu)="tileMenu.open($event)"></app-channel-tile>
     </div>
+    <app-tile-menu #tileMenu></app-tile-menu>
   </div>
 
   <button [@fade]="channelsVisible ? 'visible' : 'hidden'" *ngIf="reachedMax === false" (click)="loadMore()"
