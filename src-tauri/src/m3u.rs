@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use regex::{Captures, Regex};
 use rusqlite::Transaction;
 use types::{Channel, Source};
+use url::Url;
 
 use crate::types::ChannelPreserve;
 use crate::{
@@ -17,6 +18,7 @@ use crate::{
     sql::{self, set_channel_group_id},
     types::{self, ChannelHttpHeaders},
     utils::get_user_agent_from_source,
+    xtream::http_get,
 };
 
 static NAME_REGEX: LazyLock<Regex> =
@@ -172,19 +174,11 @@ fn commit_channel(
 
 pub async fn get_m3u8_from_link(source: Source, wipe: bool) -> Result<()> {
     let user_agent = get_user_agent_from_source(&source)?;
-    let client = reqwest::Client::builder().user_agent(user_agent).build()?;
-    let url = source.url.clone().context("Invalid source")?;
-    let mut response = client.get(&url).send().await?;
-    if !response.status().is_success() {
-        log::log(format!(
-            "Failed to get m3u8 from link, status: {}",
-            response.status()
-        ));
-        bail!(
-            "Failed to get m3u8 from link, status: {}",
-            response.status()
-        );
-    }
+    let url = Url::parse(&source.url.clone().context("Invalid source")?)?;
+    let mut response = http_get(url, &user_agent)
+        .await
+        .context("Failed to get m3u8 from link")
+        .inspect_err(|e| log::log(format!("{:?}", e)))?;
     let mut file = std::fs::File::create(get_tmp_path())?;
     while let Some(chunk) = response.chunk().await? {
         file.write(&chunk)?;

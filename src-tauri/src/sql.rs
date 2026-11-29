@@ -1730,6 +1730,169 @@ pub fn wipe(tx: &Transaction, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Deletes one category (live, movies or series) of a source, leaving the
+/// others untouched. Used by refresh so that a category whose request failed
+/// keeps its existing rows.
+///
+/// Episodes are stored as movies with a `series_id`, so they belong to the
+/// series category together with the seasons.
+pub fn wipe_media_type(tx: &Transaction, source_id: i64, media_type: u8) -> Result<()> {
+    if media_type == media_type::SERIE {
+        delete_seasons_by_source(tx, source_id)?;
+        tx.execute(
+            r#"
+            DELETE FROM channels
+            WHERE source_id = ?
+            AND (media_type = ? OR series_id IS NOT NULL)
+        "#,
+            params![source_id, media_type],
+        )?;
+    } else {
+        tx.execute(
+            r#"
+            DELETE FROM channels
+            WHERE source_id = ?
+            AND media_type = ?
+            AND series_id IS NULL
+        "#,
+            params![source_id, media_type],
+        )?;
+    }
+    Ok(())
+}
+
+/// Number of top-level rows (episodes excluded) a source has in one category.
+pub fn count_channels_by_media_type(
+    tx: &Transaction,
+    source_id: i64,
+    media_type: u8,
+) -> Result<u64> {
+    Ok(tx.query_row(
+        r#"
+        SELECT COUNT(*)
+        FROM channels
+        WHERE source_id = ?
+        AND media_type = ?
+        AND series_id IS NULL
+    "#,
+        params![source_id, media_type],
+        |r| r.get(0),
+    )?)
+}
+
+/// Removes the groups of a source that no channel points to any more.
+pub fn delete_orphan_groups(tx: &Transaction, source_id: i64) -> Result<()> {
+    tx.execute(
+        r#"
+        DELETE FROM groups
+        WHERE source_id = ?1
+        AND id NOT IN (
+            SELECT group_id
+            FROM channels
+            WHERE source_id = ?1
+            AND group_id IS NOT NULL
+        )
+    "#,
+        params![source_id],
+    )?;
+    Ok(())
+}
+
+/// Final schema (all migrations applied) for tests that need a database but
+/// must never touch the user's real one.
+#[cfg(test)]
+pub(crate) fn create_test_db() -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(TEST_SCHEMA).unwrap();
+    conn
+}
+
+#[cfg(test)]
+const TEST_SCHEMA: &str = r#"
+CREATE TABLE "sources" (
+  "id"          INTEGER PRIMARY KEY,
+  "name"        varchar(100),
+  "source_type" integer,
+  "url"         varchar(500),
+  "username"    varchar(100),
+  "password"    varchar(100),
+  "enabled"     integer DEFAULT 1
+, use_tvg_id integer, user_agent varchar(500), max_streams integer, stream_user_agent varchar(500), last_updated integer);
+CREATE TABLE "channels" (
+  "id" INTEGER PRIMARY KEY,
+  "name" varchar(100),
+  "image" varchar(500),
+  "url" varchar(500),
+  "media_type" integer,
+  "source_id" integer,
+  "favorite" integer,
+  "series_id" integer,
+  "group_id" integer, stream_id integer, last_watched integer, tv_archive integer, season_id INTEGER, episode_num INTEGER, hidden integer DEFAULT 0,
+  FOREIGN KEY (source_id) REFERENCES sources(id)
+  FOREIGN KEY (group_id) REFERENCES groups(id)
+);
+CREATE TABLE "settings" (
+  "key" VARCHAR(50) PRIMARY KEY,
+  "value" VARCHAR(100)
+);
+CREATE TABLE "groups" (
+  "id" INTEGER PRIMARY KEY,
+  "name" varchar(100),
+  "image" varchar(500),
+  "source_id" integer, media_type INTEGER, hidden integer DEFAULT 0,
+  FOREIGN KEY (source_id) REFERENCES sources(id)
+);
+CREATE TABLE "channel_http_headers" (
+                    "id" INTEGER PRIMARY KEY,
+                    "channel_id" integer,
+                    "referrer" varchar(500),
+                    "user_agent" varchar(500),
+                    "http_origin" varchar(500),
+                    "ignore_ssl" integer DEFAULT 0,
+                    FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
+                );
+CREATE TABLE "epg" (
+                  "id" INTEGER PRIMARY KEY,
+                  "epg_id" varchar(25),
+                  "channel_name" varchar(100),
+                  "title" varchar(100),
+                  "start_timestamp" INTEGER
+                );
+CREATE TABLE "seasons" (
+                "id" INTEGER PRIMARY KEY,
+                "name" VARCHAR(50),
+                "season_number" INTEGER,
+                "series_id" INTEGER,
+                "source_id" INTEGER,
+                "image" varchar(200),
+                FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE
+              );
+CREATE INDEX index_channel_name ON channels(name);
+CREATE UNIQUE INDEX index_source_name ON sources(name);
+CREATE INDEX index_source_enabled ON sources(enabled);
+CREATE UNIQUE INDEX index_group_unique ON groups(name, source_id);
+CREATE INDEX index_group_name ON groups(name);
+CREATE INDEX index_channel_source_id ON channels(source_id);
+CREATE INDEX index_channel_favorite ON channels(favorite);
+CREATE INDEX index_channel_series_id ON channels(series_id);
+CREATE INDEX index_channel_group_id ON channels(group_id);
+CREATE INDEX index_channel_media_type ON channels(media_type);
+CREATE INDEX index_group_source_id ON groups(source_id);
+CREATE UNIQUE INDEX index_channel_http_headers_channel_id ON channel_http_headers(channel_id);
+CREATE INDEX index_channels_stream_id on channels(stream_id);
+CREATE UNIQUE INDEX index_epg_epg_id on epg(epg_id);
+CREATE INDEX index_channels_last_watched on channels(last_watched);
+CREATE INDEX index_channels_tv_archive on channels(tv_archive);
+CREATE INDEX index_groups_media_type ON groups(media_type);
+CREATE INDEX index_channels_season_id ON channels(season_id);
+CREATE INDEX index_channels_episode_num on channels(episode_num);
+CREATE INDEX index_seasons_name ON seasons(name);
+CREATE UNIQUE INDEX unique_seasons ON seasons(season_number, series_id, source_id);
+CREATE UNIQUE INDEX channels_unique ON channels(name, source_id, url, series_id, season_id);
+CREATE INDEX index_channels_hidden ON channels(hidden);
+CREATE INDEX index_groups_hidden ON groups(hidden);
+"#;
+
 pub fn clean_epgs() -> Result<()> {
     let sql = get_conn()?;
     sql.execute_batch(
