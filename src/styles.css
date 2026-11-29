@@ -58,3 +58,77 @@ body {
   margin: 0;
   font-family: "Roboto", sans-serif;
 }
+
+/* List states of the home grid: failed, empty, loading */
+.load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background-color: #3b2326;
+  border: 1px solid #842029;
+}
+
+.empty-state {
+  text-align: center;
+  padding: 3rem 1rem;
+}
+
+.empty-title {
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+.empty-hint {
+  margin-top: 0.5rem;
+  color: #adb5bd;
+}
+
+.skeleton-tile {
+  height: 4.5em;
+  border-radius: 0.25rem;
+  background: #343a40;
+  display: flex;
+  align-items: center;
+  padding: 0.5rem;
+  animation: skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+.skeleton-image {
+  width: 42px;
+  height: 42px;
+  margin: 0 12px 0 4px;
+  border-radius: 0.5rem;
+  background: #495057;
+  flex: none;
+}
+
+.skeleton-lines {
+  flex: 1;
+}
+
+.skeleton-line {
+  height: 0.7rem;
+  width: 70%;
+  border-radius: 0.35rem;
+  background: #495057;
+}
+
+.skeleton-line.short {
+  width: 35%;
+  margin-top: 0.5rem;
+}
+
+@keyframes skeleton-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-tile {
+    animation: none;
+  }
+}

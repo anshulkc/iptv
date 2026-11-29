@@ -103,10 +103,35 @@
         {{ this.nodeStack.get()?.toString() }}
       </h4>
     </div>
+    <div *ngIf="loadError && !loadError.more" class="load-error mb-3" role="alert">
+      <span>Could not load this list.</span>
+      <button #retryButton type="button" class="btn btn-sm btn-primary" (click)="reload()">Retry</button>
+      <button type="button" class="btn btn-sm btn-outline-light" (click)="showLoadErrorDetails()">Details</button>
+    </div>
+    <div class="row gy-3" *ngIf="loading && channels.length == 0" aria-hidden="true">
+      <div class="col-lg-4 col-md-4" *ngFor="let _ of skeletonTiles">
+        <div class="skeleton-tile">
+          <div class="skeleton-image"></div>
+          <div class="skeleton-lines">
+            <div class="skeleton-line"></div>
+            <div class="skeleton-line short"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div *ngIf="!loading && !loadError && channels.length == 0 && emptyMessage" class="empty-state" role="status">
+      <div class="empty-title">{{ emptyMessage.title }}</div>
+      <div class="empty-hint" *ngIf="emptyMessage.hint">{{ emptyMessage.hint }}</div>
+    </div>
     <div class="row gy-3" [@fade]="channelsVisible ? 'visible' : 'hidden'">
       <app-channel-tile [attr.id]="i == 0 ? 'first' : null"
         *ngFor="let channel of channels; let i = index; trackBy: trackChannel" class="col-lg-4 col-md-4" [id]="i"
         [channel]="channel" [viewMode]="viewType" (openMenu)="tileMenu.open($event)"></app-channel-tile>
+    </div>
+    <div *ngIf="loadError?.more" class="load-error mt-3" role="alert">
+      <span>Could not load more.</span>
+      <button type="button" class="btn btn-sm btn-primary" (click)="loadMore()">Retry</button>
+      <button type="button" class="btn btn-sm btn-outline-light" (click)="showLoadErrorDetails()">Details</button>
     </div>
     <app-tile-menu #tileMenu></app-tile-menu>
   </div>

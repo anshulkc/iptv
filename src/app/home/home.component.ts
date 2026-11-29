@@ -78,6 +78,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   @ViewChild("search") search!: ElementRef;
   @ViewChild("loadMoreSentinel") loadMoreSentinel!: ElementRef<HTMLElement>;
   @ViewChild("topMarker") topMarker!: ElementRef<HTMLElement>;
+  @ViewChild("retryButton") retryButton?: ElementRef<HTMLButtonElement>;
+  readonly skeletonTiles = Array.from({ length: 12 });
+  /** Set when the last request failed; `more` tells which Retry applies. */
+  loadError?: { more: boolean; error: unknown };
+  emptyMessage?: { title: string; hint?: string };
   private loadMoreObserver?: IntersectionObserver;
   private topObserver?: IntersectionObserver;
   shortcuts: ShortcutInput[] = [];
@@ -93,7 +98,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   reachedMax = false;
   readonly PAGE_SIZE = 36;
   channelsVisible = true;
-  loading = false;
+  // True from the start so the first paint shows placeholders, not a blank page.
+  loading = true;
   private loadGuard = new LatestGuard();
   private lastQueryMs?: number;
   nodeStack: Stack = new Stack();
@@ -286,6 +292,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       page: page,
     };
     this.loading = true;
+    this.loadError = undefined;
     const started = performance.now();
     try {
       let channels: Channel[] = await invoke("search", { filters: request });
@@ -300,14 +307,46 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.channels = this.channels.concat(channels);
       }
       this.reachedMax = channels.length < this.PAGE_SIZE;
+      this.emptyMessage = this.channels.length == 0 ? this.describeEmpty(request) : undefined;
       this.recheckLoadMore();
     } catch (e) {
       if (!this.loadGuard.isCurrent(token)) return;
-      this.error.handleError(e);
+      console.error(e);
+      this.loadError = { more: more, error: e };
+      // With no tiles there is nothing else for a remote to land on. Never
+      // take focus away from someone who is typing.
+      if (!more && this.channels.length == 0 && !this.searchFocused())
+        setTimeout(() => this.retryButton?.nativeElement.focus());
     }
     // Whatever was on screen stays on screen, including after a failure.
     this.channelsVisible = true;
     this.loading = false;
+  }
+
+  showLoadErrorDetails() {
+    if (this.loadError) this.error.showDetails(this.loadError.error);
+  }
+
+  private describeEmpty(request: Filters): { title: string; hint?: string } {
+    if (request.media_types.length == 0)
+      return { title: "Nothing to show", hint: "Turn on at least one media type above." };
+    if (request.query)
+      return {
+        title: `No results for "${request.query}"`,
+        hint: request.use_keywords
+          ? "Keyword search is on. Try fewer words, or turn it off."
+          : "Check the spelling, or try a shorter search.",
+      };
+    switch (request.view_type) {
+      case ViewMode.Favorites:
+        return { title: "No favorites yet", hint: "Open a channel's menu and choose Favorite." };
+      case ViewMode.History:
+        return { title: "Nothing watched yet" };
+      case ViewMode.Hidden:
+        return { title: "Nothing is hidden" };
+      default:
+        return { title: "Nothing to show here" };
+    }
   }
 
   /**
