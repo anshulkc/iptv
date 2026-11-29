@@ -12,9 +12,10 @@ import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-del
 import { SORT_TYPES, SortType, getSortTypeText } from "../models/sortType";
 
 @Component({
-  selector: "app-settings",
-  templateUrl: "./settings.component.html",
-  styleUrl: "./settings.component.css",
+    selector: "app-settings",
+    templateUrl: "./settings.component.html",
+    styleUrl: "./settings.component.css",
+    standalone: false
 })
 export class SettingsComponent {
   subscriptions: Subscription[] = [];

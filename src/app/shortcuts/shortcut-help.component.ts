@@ -3,8 +3,8 @@ import { Shortcut } from "./shortcuts";
 
 /** The F1 overlay listing every shortcut of the current screen. */
 @Component({
-  selector: "app-shortcut-help",
-  template: `
+    selector: "app-shortcut-help",
+    template: `
     <div class="shortcut-help-backdrop" (click)="close.emit()">
       <div class="shortcut-help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" (click)="$event.stopPropagation()">
         <h4 class="mb-3">Help</h4>
@@ -20,6 +20,7 @@ import { Shortcut } from "./shortcuts";
       </div>
     </div>
   `,
+    standalone: false
 })
 export class ShortcutHelpComponent {
   @Input() shortcuts: Shortcut[] = [];

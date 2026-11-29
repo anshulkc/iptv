@@ -18,8 +18,9 @@ export interface TileMenuRequest {
  * with a TileMenuRequest; the actions themselves still live on the tile.
  */
 @Component({
-  selector: "app-tile-menu",
-  templateUrl: "./tile-menu.component.html",
+    selector: "app-tile-menu",
+    templateUrl: "./tile-menu.component.html",
+    standalone: false
 })
 export class TileMenuComponent {
   @ViewChild(MatMenuTrigger, { static: true }) trigger!: MatMenuTrigger;

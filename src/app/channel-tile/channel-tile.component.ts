@@ -40,12 +40,13 @@ import { nameInitials, tileImageUrl } from "./tile-image";
 import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
 
 @Component({
-  selector: "app-channel-tile",
-  templateUrl: "./channel-tile.component.html",
-  styleUrl: "./channel-tile.component.css",
-  // Every state change that does not come from an @Input or from an event in
-  // this component's own template must call changed().
-  changeDetection: ChangeDetectionStrategy.OnPush,
+    selector: "app-channel-tile",
+    templateUrl: "./channel-tile.component.html",
+    styleUrl: "./channel-tile.component.css",
+    // Every state change that does not come from an @Input or from an event in
+    // this component's own template must call changed().
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    standalone: false
 })
 export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
   constructor(

@@ -2,8 +2,8 @@ import { Component } from "@angular/core";
 import { ToastService } from "./toast.service";
 
 @Component({
-  selector: "app-toasts",
-  template: `
+    selector: "app-toasts",
+    template: `
     <div class="app-toast-container" aria-live="polite">
       <div
         *ngFor="let toast of toasts.toasts(); trackBy: trackToast"
@@ -15,6 +15,7 @@ import { ToastService } from "./toast.service";
       </div>
     </div>
   `,
+    standalone: false
 })
 export class ToastContainerComponent {
   constructor(public toasts: ToastService) {}
