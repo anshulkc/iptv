@@ -69,3 +69,130 @@ fn migration_applies_and_is_idempotent() {
         .unwrap();
     assert_eq!(indexes, 4);
 }
+
+/// 2026-11-29 12:00:00 UTC, a Sunday.
+const NOW: i64 = 1_796_040_000;
+
+#[allow(clippy::too_many_arguments)]
+fn add_channel(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    media_type: u8,
+    stream_id: Option<i64>,
+    group_id: Option<i64>,
+    favorite: bool,
+) {
+    conn.execute(
+        "INSERT INTO channels (id, name, url, media_type, source_id, favorite, group_id, stream_id, hidden)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, 0)",
+        params![id, name, format!("test://{id}"), media_type, favorite, group_id, stream_id],
+    )
+    .unwrap();
+}
+
+/// Adds season `season_number` of `series_id` with `episodes` episodes, ids
+/// starting at `first_id`. Episodes have no stream id, as the importer stores them.
+fn add_season(conn: &Connection, series_id: i64, season_number: i64, first_id: i64, episodes: i64) {
+    conn.execute(
+        "INSERT INTO seasons (name, season_number, series_id, source_id) VALUES ('s', ?1, ?2, 1)",
+        params![season_number, series_id],
+    )
+    .unwrap();
+    let season_id = conn.last_insert_rowid();
+    for ep in 1..=episodes {
+        conn.execute(
+            "INSERT INTO channels (id, name, url, media_type, source_id, favorite, series_id, season_id, episode_num, hidden)
+             VALUES (?1, ?2, ?3, 1, 1, 0, ?4, ?5, ?6, 0)",
+            params![
+                first_id + ep - 1,
+                format!("Show {series_id} S{season_number:02}E{ep:02}"),
+                format!("test://ep/{series_id}/{season_number}/{ep}"),
+                series_id,
+                season_id,
+                ep
+            ],
+        )
+        .unwrap();
+    }
+}
+
+/// Records one finished play of `channel_id` and returns the event id.
+fn watch(conn: &Connection, channel_id: i64, started_at: i64, slot: i64, secs: i64) -> i64 {
+    let id = insert_event(conn, channel_id, started_at, slot)
+        .unwrap()
+        .expect("channel exists");
+    close_event(conn, id, secs, false).unwrap();
+    id
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, params![], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn event_uses_stream_id_then_name_as_key() {
+    let conn = db();
+    add_channel(&conn, 10, "US - ESPN HD", 0, Some(555), None, false);
+    add_channel(&conn, 11, "Local file", 1, None, None, false);
+    add_season(&conn, 77, 2, 20, 3);
+    watch(&conn, 10, NOW, 12, 600);
+    watch(&conn, 11, NOW, 12, 600);
+    watch(&conn, 21, NOW, 12, 600);
+    let keys: Vec<String> = conn
+        .prepare(
+            "SELECT kind || '|' || item_key || '|' || COALESCE(series_id, '-') || '|' ||
+                    COALESCE(season_number, '-') || '|' || COALESCE(episode_num, '-')
+             FROM watch_events ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        keys,
+        ["0|555|-|-|-", "1|Local file|-|-|-", "3|Show 77 S02E02|77|2|2"]
+    );
+}
+
+#[test]
+fn unknown_channel_records_nothing() {
+    let conn = db();
+    assert_eq!(insert_event(&conn, 999, NOW, 0).unwrap(), None);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM watch_events"), 0);
+}
+
+#[test]
+fn quick_failure_is_dropped_but_long_failure_is_kept() {
+    let conn = db();
+    add_channel(&conn, 10, "A", 0, Some(1), None, false);
+    let quick = insert_event(&conn, 10, NOW, 0).unwrap().unwrap();
+    close_event(&conn, quick, 3, true).unwrap();
+    let long = insert_event(&conn, 10, NOW, 0).unwrap().unwrap();
+    close_event(&conn, long, 3_000, true).unwrap();
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM watch_events"), 1);
+    assert_eq!(count(&conn, "SELECT watched_secs FROM watch_events"), 3_000);
+}
+
+#[test]
+fn prune_and_source_delete_remove_the_right_events() {
+    let conn = db();
+    add_channel(&conn, 10, "A", 0, Some(1), None, false);
+    watch(&conn, 10, NOW - 400 * DAY, 0, 600);
+    watch(&conn, 10, NOW - 10 * DAY, 0, 600);
+    assert_eq!(prune_events(&conn, NOW).unwrap(), 1);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM watch_events"), 1);
+    assert_eq!(delete_events_of_source(&conn, 2).unwrap(), 0);
+    assert_eq!(delete_events_of_source(&conn, 1).unwrap(), 1);
+}
+
+#[test]
+fn local_slot_is_weekday_times_24_plus_hour() {
+    use chrono::TimeZone;
+    // 2026-11-29 is a Sunday, 2026-12-05 a Saturday.
+    let sunday = Local.with_ymd_and_hms(2026, 11, 29, 0, 30, 0).unwrap();
+    let saturday = Local.with_ymd_and_hms(2026, 12, 5, 23, 59, 0).unwrap();
+    assert_eq!(local_slot(&sunday), 0);
+    assert_eq!(local_slot(&saturday), 167);
+}
