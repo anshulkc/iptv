@@ -6,10 +6,11 @@ use crate::{media_type, settings::get_settings, source_type, types::Channel};
 use anyhow::{Context, Result};
 use chrono::Local;
 
+use directories::UserDirs;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex as StdMutex};
-use directories::UserDirs;
+use std::time::Duration;
 use std::{
     env::consts::OS,
     path::{Path, PathBuf},
@@ -17,36 +18,60 @@ use std::{
 };
 use tauri::State;
 use tokio::sync::{Mutex, watch};
-use std::time::Duration;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
 };
 use tokio_util::sync::CancellationToken;
 
-const ARG_SAVE_POSITION_ON_QUIT: &str = "--save-position-on-quit";
 const ARG_CACHE: &str = "--cache=";
 const ARG_NO: &str = "no";
-const ARG_RECORD: &str = "--stream-record=";
-const ARG_TITLE: &str = "--title=";
+const ARG_YES: &str = "yes";
 const ARG_MSG_LEVEL: &str = "--msg-level=all=error";
 const ARG_YTDLP_PATH: &str = "--script-opts-append=ytdl_hook-ytdl_path=";
 const ARG_VOLUME: &str = "--volume=";
-const ARG_HTTP_HEADERS: &str = "--http-header-fields=";
-const ARG_USER_AGENT: &str = "--user-agent=";
-const ARG_IGNORE_SSL: &str = "--ytdl-raw-options=no-check-certificates=True";
-const ARG_PREFETCH_PLAYLIST: &str = "--prefetch-playlist=yes";
-const ARG_LOOP_PLAYLIST: &str = "--loop-playlist=inf";
 const ARG_HWDEC: &str = "--hwdec=auto";
 const ARG_GPU_NEXT: &str = "--vo=gpu-next";
 const ARG_GPU_PROFILE_HIGH_QUALITY: &str = "--profile=high-quality";
-const ARG_NO_RESUME_PLAYBACK: &str = "--no-resume-playback";
-const ARG_FORCE_WINDOW: &str = "--force-window=immediate";
-const ARG_LIVE_ANALYZE_DURATION: &str = "--demuxer-lavf-analyzeduration=0.1";
-const ARG_LIVE_RECONNECT: &str = "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4";
 const ARG_NO_YTDL: &str = "--ytdl=no";
-const ARG_FORCE_MEDIA_TITLE: &str = "--force-media-title=";
 const ARG_SCRIPT_OPTS_APPEND: &str = "--script-opts-append=";
+
+// Options that belong to one channel rather than to the mpv process.
+const OPT_SAVE_POSITION_ON_QUIT: &str = "save-position-on-quit";
+const OPT_RESUME_PLAYBACK: &str = "resume-playback";
+const OPT_RECORD: &str = "stream-record";
+const OPT_TITLE: &str = "title";
+const OPT_FORCE_MEDIA_TITLE: &str = "force-media-title";
+const OPT_FORCE_WINDOW: &str = "force-window";
+const OPT_PREFETCH_PLAYLIST: &str = "prefetch-playlist";
+const OPT_LOOP_PLAYLIST: &str = "loop-playlist";
+const OPT_ANALYZE_DURATION: &str = "demuxer-lavf-analyzeduration";
+const OPT_STREAM_LAVF_O: &str = "stream-lavf-o";
+const OPT_USER_AGENT: &str = "user-agent";
+const OPT_HTTP_HEADERS: &str = "http-header-fields";
+const OPT_YTDL_RAW_OPTIONS: &str = "ytdl-raw-options";
+/// Every option `build_play_plan` may put in `PlayPlan::file_opts`.
+#[cfg_attr(not(test), allow(dead_code))]
+const FILE_OPTIONS: [&str; 13] = [
+    OPT_SAVE_POSITION_ON_QUIT,
+    OPT_RESUME_PLAYBACK,
+    OPT_RECORD,
+    OPT_TITLE,
+    OPT_FORCE_MEDIA_TITLE,
+    OPT_FORCE_WINDOW,
+    OPT_PREFETCH_PLAYLIST,
+    OPT_LOOP_PLAYLIST,
+    OPT_ANALYZE_DURATION,
+    OPT_STREAM_LAVF_O,
+    OPT_USER_AGENT,
+    OPT_HTTP_HEADERS,
+    OPT_YTDL_RAW_OPTIONS,
+];
+const FORCE_WINDOW_IMMEDIATE: &str = "immediate";
+const LIVE_ANALYZE_DURATION: &str = "0.1";
+const LIVE_RECONNECT: &str =
+    "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4";
+const IGNORE_SSL: &str = "no-check-certificates=True";
 /// Window and on-screen-display defaults used when the player UI setting is on.
 const PLAYER_UI_ARGS: [&str; 6] = [
     "--autofit=65%x65%",
@@ -87,7 +112,7 @@ pub async fn play(
                 .ok()
         })
         .or(None);
-    let args = get_play_args(&channel, record, record_path, &source)?;
+    let plan = get_play_plan(&channel, record, record_path, &source)?;
     let key = channel.id.context("no channel id")?.to_string();
     let token = CancellationToken::new();
     let source_id = source.as_ref().and_then(|s| s.id);
@@ -111,7 +136,7 @@ pub async fn play(
     let result = if token.is_cancelled() {
         Ok(())
     } else {
-        run_player(args, &token).await
+        run_player(plan.cli_args(), &token).await
     };
 
     // Whoever cancels a token removes it from the map first (and may already
@@ -338,12 +363,12 @@ struct PlayArgsInput<'a> {
     extra_params: Vec<String>,
 }
 
-fn get_play_args(
+fn get_play_plan(
     channel: &Channel,
     record: bool,
     record_path: Option<String>,
     source: &Option<Source>,
-) -> Result<Vec<String>> {
+) -> Result<PlayPlan> {
     let settings = get_settings()?;
     let headers = sql::get_channel_headers_by_id(channel.id.context("no channel id?")?)?;
     let next_episodes = if channel.episode_num.is_some() {
@@ -370,7 +395,7 @@ fn get_play_args(
         Some(mpv_params) => winsplit::split(mpv_params),
         None => Vec::new(),
     };
-    build_play_args(PlayArgsInput {
+    build_play_plan(PlayArgsInput {
         channel,
         settings: &settings,
         headers,
@@ -383,7 +408,50 @@ fn get_play_args(
     })
 }
 
+/// What to play and how, split by when each part can be applied:
+/// `file_opts` and `file_script_opts` belong to one channel and can be set on
+/// a running mpv, `process_args` and `user_args` are fixed once mpv has started.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct PlayPlan {
+    /// The stream, followed by any queued episodes.
+    urls: Vec<String>,
+    /// Per-channel mpv options as (name, value). Names come from `FILE_OPTIONS`.
+    file_opts: Vec<(&'static str, String)>,
+    /// Per-channel `script-opts` entries.
+    file_script_opts: Vec<&'static str>,
+    process_args: Vec<String>,
+    /// The user's own mpv parameters. Always last so they override the rest.
+    user_args: Vec<String>,
+}
+
+impl PlayPlan {
+    /// The full command line for a freshly spawned mpv.
+    fn cli_args(&self) -> Vec<String> {
+        let file_opts = self
+            .file_opts
+            .iter()
+            .map(|(name, value)| format!("--{name}={value}"));
+        let file_script_opts = self
+            .file_script_opts
+            .iter()
+            .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}"));
+        self.urls
+            .iter()
+            .cloned()
+            .chain(file_opts)
+            .chain(self.process_args.iter().cloned())
+            .chain(file_script_opts)
+            .chain(self.user_args.iter().cloned())
+            .collect()
+    }
+}
+
+#[cfg(test)]
 fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
+    Ok(build_play_plan(input)?.cli_args())
+}
+
+fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
     let PlayArgsInput {
         channel,
         settings,
@@ -393,17 +461,22 @@ fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
         record_path,
         ytdlp_path,
         has_user_osc_conf,
-        mut extra_params,
+        extra_params,
     } = input;
     let is_live = channel.media_type == media_type::LIVESTREAM;
-    let mut args = Vec::new();
-    args.push(channel.url.clone().context("no url")?);
+    let mut plan = PlayPlan {
+        urls: vec![channel.url.clone().context("no url")?],
+        user_args: extra_params,
+        ..Default::default()
+    };
+    let file_opts = &mut plan.file_opts;
+    let args = &mut plan.process_args;
     if channel.episode_num.is_some() {
-        args.extend(next_episodes);
-        args.push(ARG_NO_RESUME_PLAYBACK.to_string());
+        plan.urls.extend(next_episodes);
+        file_opts.push((OPT_RESUME_PLAYBACK, ARG_NO.to_string()));
     }
     if !is_live {
-        args.push(ARG_SAVE_POSITION_ON_QUIT.to_string());
+        file_opts.push((OPT_SAVE_POSITION_ON_QUIT, ARG_YES.to_string()));
     }
     if settings.use_stream_caching == Some(false) {
         let stream_caching_arg = format!("{ARG_CACHE}{ARG_NO}",);
@@ -417,22 +490,22 @@ fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
         args.push(ARG_GPU_PROFILE_HIGH_QUALITY.to_string());
     }
     if let Some(path) = record_path {
-        args.push(format!("{ARG_RECORD}{path}"));
+        file_opts.push((OPT_RECORD, path));
     }
     if let Some(ytdlp_path) = ytdlp_path {
         args.push(format!("{ARG_YTDLP_PATH}{ytdlp_path}"));
     }
-    args.push(format!("{}{}", ARG_TITLE, channel.name));
+    file_opts.push((OPT_TITLE, channel.name.clone()));
     args.push(ARG_MSG_LEVEL.to_string());
     // Show the window at once instead of only after the first decoded frame.
-    args.push(ARG_FORCE_WINDOW.to_string());
+    file_opts.push((OPT_FORCE_WINDOW, FORCE_WINDOW_IMMEDIATE.to_string()));
     if is_live {
-        args.push(ARG_PREFETCH_PLAYLIST.to_string());
-        args.push(ARG_LOOP_PLAYLIST.to_string());
+        file_opts.push((OPT_PREFETCH_PLAYLIST, ARG_YES.to_string()));
+        file_opts.push((OPT_LOOP_PLAYLIST, "inf".to_string()));
         // Bound stream analysis: up to ~0.6s faster to first frame on
         // providers that do not burst data at connect.
-        args.push(ARG_LIVE_ANALYZE_DURATION.to_string());
-        args.push(ARG_LIVE_RECONNECT.to_string());
+        file_opts.push((OPT_ANALYZE_DURATION, LIVE_ANALYZE_DURATION.to_string()));
+        file_opts.push((OPT_STREAM_LAVF_O, LIVE_RECONNECT.to_string()));
     }
     if source.is_some_and(|s| s.source_type == source_type::XTREAM) {
         // Xtream URLs are direct media. Without this a failed stream is retried
@@ -443,36 +516,38 @@ fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
         args.push(format!("{ARG_VOLUME}{volume}"));
     }
     if headers.is_some() || source.is_some() {
-        set_headers(headers, &mut args, source);
+        set_headers(headers, file_opts, source);
     }
     if settings.enable_player_ui.unwrap_or(true) {
         // For a series mpv plays a playlist, so one fixed title would be wrong
         // for every episode after the first.
         if channel.episode_num.is_none() {
-            args.push(format!("{ARG_FORCE_MEDIA_TITLE}{}", channel.name));
+            file_opts.push((OPT_FORCE_MEDIA_TITLE, channel.name.clone()));
         }
         args.extend(PLAYER_UI_ARGS.iter().map(|a| a.to_string()));
         if !has_user_osc_conf {
-            let live_opt = is_live.then_some(PLAYER_UI_OSC_LIVE_OPT);
             args.extend(
                 PLAYER_UI_OSC_OPTS
                     .iter()
-                    .copied()
-                    .chain(live_opt)
                     .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}")),
             );
+            if is_live {
+                plan.file_script_opts.push(PLAYER_UI_OSC_LIVE_OPT);
+            }
         }
     }
-    // User parameters stay last so they override everything above.
-    args.append(&mut extra_params);
-    Ok(args)
+    Ok(plan)
 }
 
 /// mpv's config directory, following mpv's own lookup order closely enough to
 /// find a user osc.conf: $MPV_HOME, then %APPDATA%/mpv on Windows, otherwise
 /// $XDG_CONFIG_HOME/mpv or ~/.config/mpv.
 fn mpv_config_dir() -> Option<PathBuf> {
-    let env_dir = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let env_dir = |key: &str| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     if let Some(home) = env_dir("MPV_HOME") {
         return Some(home);
     }
@@ -490,7 +565,7 @@ fn user_has_osc_conf() -> bool {
 
 fn set_headers(
     headers: Option<ChannelHttpHeaders>,
-    args: &mut Vec<String>,
+    file_opts: &mut Vec<(&'static str, String)>,
     source: Option<&Source>,
 ) {
     let headers = headers.unwrap_or_default();
@@ -505,16 +580,13 @@ fn set_headers(
         .user_agent
         .or_else(|| source.and_then(|f| f.stream_user_agent.clone()))
     {
-        args.push(format!("{ARG_USER_AGENT}{user_agent}"));
+        file_opts.push((OPT_USER_AGENT, user_agent));
     }
-    if let Some(ignore_ssl) = headers.ignore_ssl {
-        if ignore_ssl == true {
-            args.push(ARG_IGNORE_SSL.to_string());
-        }
+    if headers.ignore_ssl == Some(true) {
+        file_opts.push((OPT_YTDL_RAW_OPTIONS, IGNORE_SSL.to_string()));
     }
-    if headers_vec.len() > 0 {
-        let headers = headers_vec.join(",");
-        args.push(format!("{ARG_HTTP_HEADERS}{headers}"));
+    if !headers_vec.is_empty() {
+        file_opts.push((OPT_HTTP_HEADERS, headers_vec.join(",")));
     }
 }
 
@@ -533,6 +605,16 @@ fn get_file_name() -> String {
 #[cfg(test)]
 mod test_mpv {
     use super::*;
+
+    const ARG_FORCE_WINDOW: &str = "--force-window=immediate";
+    const ARG_SAVE_POSITION_ON_QUIT: &str = "--save-position-on-quit=yes";
+    const ARG_NO_RESUME_PLAYBACK: &str = "--resume-playback=no";
+    const ARG_PREFETCH_PLAYLIST: &str = "--prefetch-playlist=yes";
+    const ARG_LOOP_PLAYLIST: &str = "--loop-playlist=inf";
+    const ARG_LIVE_ANALYZE_DURATION: &str = "--demuxer-lavf-analyzeduration=0.1";
+    const ARG_LIVE_RECONNECT: &str = "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4";
+    const ARG_FORCE_MEDIA_TITLE: &str = "--force-media-title=";
+    const ARG_RECORD: &str = "--stream-record=";
 
     fn channel(media_type: u8) -> Channel {
         Channel {
@@ -619,7 +701,11 @@ mod test_mpv {
 
     #[test]
     fn url_is_first_and_user_params_are_last() {
-        let (c, s, src) = (channel(media_type::LIVESTREAM), settings(), source(source_type::XTREAM));
+        let (c, s, src) = (
+            channel(media_type::LIVESTREAM),
+            settings(),
+            source(source_type::XTREAM),
+        );
         let mut i = input(&c, &s, Some(&src));
         i.extra_params = vec!["--force-window=no".to_string(), "--volume=5".to_string()];
         i.headers = Some(ChannelHttpHeaders {
@@ -659,7 +745,11 @@ mod test_mpv {
         let args = build_play_args(input(&c, &s, None)).unwrap();
         assert!(has(&args, ARG_FORCE_WINDOW));
         assert!(has(&args, ARG_SAVE_POSITION_ON_QUIT));
-        for arg in [ARG_LIVE_ANALYZE_DURATION, ARG_LIVE_RECONNECT, ARG_LOOP_PLAYLIST] {
+        for arg in [
+            ARG_LIVE_ANALYZE_DURATION,
+            ARG_LIVE_RECONNECT,
+            ARG_LOOP_PLAYLIST,
+        ] {
             assert!(!has(&args, arg), "unexpected {arg}");
         }
     }
@@ -670,10 +760,22 @@ mod test_mpv {
         let xtream = source(source_type::XTREAM);
         let m3u = source(source_type::M3U);
         let custom = source(source_type::CUSTOM);
-        assert!(has(&build_play_args(input(&c, &s, Some(&xtream))).unwrap(), ARG_NO_YTDL));
-        assert!(!has(&build_play_args(input(&c, &s, Some(&m3u))).unwrap(), ARG_NO_YTDL));
-        assert!(!has(&build_play_args(input(&c, &s, Some(&custom))).unwrap(), ARG_NO_YTDL));
-        assert!(!has(&build_play_args(input(&c, &s, None)).unwrap(), ARG_NO_YTDL));
+        assert!(has(
+            &build_play_args(input(&c, &s, Some(&xtream))).unwrap(),
+            ARG_NO_YTDL
+        ));
+        assert!(!has(
+            &build_play_args(input(&c, &s, Some(&m3u))).unwrap(),
+            ARG_NO_YTDL
+        ));
+        assert!(!has(
+            &build_play_args(input(&c, &s, Some(&custom))).unwrap(),
+            ARG_NO_YTDL
+        ));
+        assert!(!has(
+            &build_play_args(input(&c, &s, None)).unwrap(),
+            ARG_NO_YTDL
+        ));
     }
 
     #[test]
@@ -683,7 +785,10 @@ mod test_mpv {
         let mut i = input(&c, &s, None);
         i.next_episodes = vec!["http://e/3.mkv".to_string(), "http://e/4.mkv".to_string()];
         let args = build_play_args(i).unwrap();
-        assert_eq!(&args[1..4], ["http://e/3.mkv", "http://e/4.mkv", ARG_NO_RESUME_PLAYBACK]);
+        assert_eq!(
+            &args[1..4],
+            ["http://e/3.mkv", "http://e/4.mkv", ARG_NO_RESUME_PLAYBACK]
+        );
     }
 
     #[test]
@@ -715,7 +820,10 @@ mod test_mpv {
             assert!(has(&args, arg), "missing {arg}");
         }
         for opt in PLAYER_UI_OSC_OPTS {
-            assert!(has(&args, &format!("--script-opts-append={opt}")), "missing {opt}");
+            assert!(
+                has(&args, &format!("--script-opts-append={opt}")),
+                "missing {opt}"
+            );
         }
         assert!(has(&args, "--script-opts-append=osc-seekrangestyle=none"));
         assert_eq!(args.last().unwrap(), "--osd-font-size=55");
@@ -765,7 +873,10 @@ mod test_mpv {
         let mut i = input(&c, &s, None);
         i.ytdlp_path = Some("/opt/homebrew/bin/yt-dlp".to_string());
         let args = build_play_args(i).unwrap();
-        assert!(has(&args, "--script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/bin/yt-dlp"));
+        assert!(has(
+            &args,
+            "--script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/bin/yt-dlp"
+        ));
         assert!(!has_prefix(&args, "--script-opts="));
     }
 
@@ -801,12 +912,17 @@ mod test_mpv {
 
     #[tokio::test]
     async fn output_tail_keeps_only_the_last_lines() {
-        let text: String = (0..OUTPUT_TAIL_LINES + 25).map(|i| format!("line {i}\n")).collect();
+        let text: String = (0..OUTPUT_TAIL_LINES + 25)
+            .map(|i| format!("line {i}\n"))
+            .collect();
         let tail = collect_output_tail(text.as_bytes()).await;
         let lines: Vec<&str> = tail.lines().collect();
         assert_eq!(lines.len(), OUTPUT_TAIL_LINES);
         assert_eq!(lines[0], "line 25");
-        assert_eq!(*lines.last().unwrap(), format!("line {}", OUTPUT_TAIL_LINES + 24));
+        assert_eq!(
+            *lines.last().unwrap(),
+            format!("line {}", OUTPUT_TAIL_LINES + 24)
+        );
         assert_eq!(collect_output_tail(&b""[..]).await, "");
         assert_eq!(collect_output_tail(&b"only error"[..]).await, "only error");
     }
@@ -846,7 +962,11 @@ mod test_mpv {
         // `run_player` with a stand-in binary is not possible (MPV_PATH is
         // fixed), so exercise the same select on a plain child.
         let token = CancellationToken::new();
-        let mut child = Command::new("sleep").arg("30").kill_on_drop(true).spawn().unwrap();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
         let canceller = token.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -887,7 +1007,10 @@ mod test_mpv {
         let recorded = std::fs::read(&record).unwrap();
         let _ = std::fs::remove_file(&record);
         // an mp4 that was not finalized has no moov box
-        assert!(recorded.windows(4).any(|w| w == b"moov"), "recording has no index");
+        assert!(
+            recorded.windows(4).any(|w| w == b"moov"),
+            "recording has no index"
+        );
     }
 
     #[tokio::test]
@@ -900,7 +1023,77 @@ mod test_mpv {
             "--ao=null".to_string(),
             ARG_MSG_LEVEL.to_string(),
         ];
-        let error = run_player(args, &CancellationToken::new()).await.unwrap_err();
+        let error = run_player(args, &CancellationToken::new())
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("open-tv-test.ts"), "{error}");
+    }
+
+    #[test]
+    fn plan_separates_channel_options_from_process_options() {
+        let (c, s, src) = (
+            channel(media_type::LIVESTREAM),
+            settings(),
+            source(source_type::XTREAM),
+        );
+        let mut i = input(&c, &s, Some(&src));
+        i.extra_params = vec!["--volume=5".to_string()];
+        i.headers = Some(ChannelHttpHeaders {
+            user_agent: Some("UA".to_string()),
+            ignore_ssl: Some(true),
+            ..Default::default()
+        });
+        let plan = build_play_plan(i).unwrap();
+        assert_eq!(plan.urls, ["http://example.invalid/live/1.ts"]);
+        assert_eq!(plan.user_args, ["--volume=5"]);
+        assert_eq!(plan.file_script_opts, ["osc-seekrangestyle=none"]);
+        // every per-channel option is one the warm player knows how to reset
+        for (name, _) in &plan.file_opts {
+            assert!(
+                FILE_OPTIONS.contains(name),
+                "{name} missing from FILE_OPTIONS"
+            );
+        }
+        let file_opt = |name: &str| {
+            plan.file_opts
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(file_opt("title"), Some("News, 24/7: HD"));
+        assert_eq!(file_opt("user-agent"), Some("UA"));
+        assert_eq!(
+            file_opt("ytdl-raw-options"),
+            Some("no-check-certificates=True")
+        );
+        assert_eq!(file_opt("force-window"), Some("immediate"));
+        // nothing about the channel leaks into what identifies a reusable process
+        let process = plan.process_args.join(" ");
+        assert!(!process.contains("News") && !process.contains("UA"));
+        assert!(has(&plan.process_args, ARG_NO_YTDL));
+        assert!(has(
+            &plan.process_args,
+            "--script-opts-append=osc-layout=floating"
+        ));
+    }
+
+    #[test]
+    fn two_channels_of_one_source_share_process_args() {
+        let (a, s, src) = (
+            channel(media_type::LIVESTREAM),
+            settings(),
+            source(source_type::XTREAM),
+        );
+        let mut b = channel(media_type::LIVESTREAM);
+        b.name = "Other".to_string();
+        b.url = Some("http://example.invalid/live/2.ts".to_string());
+        let plan_a = build_play_plan(input(&a, &s, Some(&src))).unwrap();
+        let plan_b = build_play_plan(input(&b, &s, Some(&src))).unwrap();
+        assert_eq!(plan_a.process_args, plan_b.process_args);
+        assert_ne!(plan_a.file_opts, plan_b.file_opts);
+        // a movie differs only in per-channel options too
+        let movie = channel(media_type::MOVIE);
+        let plan_movie = build_play_plan(input(&movie, &s, Some(&src))).unwrap();
+        assert_eq!(plan_a.process_args, plan_movie.process_args);
     }
 }
