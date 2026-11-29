@@ -298,7 +298,9 @@ fn hide_group(id: i64, hidden: bool) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn remove_from_history(id: i64) -> Result<(), String> {
-    sql::remove_last_watched(id).map_err(map_err_frontend)
+    sql::remove_last_watched(id)
+        .and_then(|_| history::remove_channel_events(id))
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -564,7 +566,9 @@ fn restore_favs(id: i64, path: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn clear_history() -> Result<(), String> {
-    sql::clear_history().map_err(map_err_frontend)
+    sql::clear_history()
+        .and_then(|_| history::clear_events())
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

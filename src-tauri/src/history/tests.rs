@@ -792,6 +792,62 @@ fn category_counts_serialize_for_the_frontend() {
     );
 }
 
+// ---------------------------------------------------------------- privacy
+
+#[test]
+fn clearing_history_removes_every_event() {
+    let conn = library();
+    watch_daily(&conn, 101, 5, 20, 1_800);
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    assert_eq!(delete_all_events(&conn).unwrap(), 6);
+    assert_eq!(home_rows(&conn, SUNDAY_20).unwrap(), vec![]);
+}
+
+#[test]
+fn removing_a_channel_removes_only_its_events() {
+    let conn = library();
+    for id in [101, 102, 103, 104] {
+        watch_daily(&conn, id, 6, 20, 1_800);
+    }
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    watch(&conn, 402, NOW - 2 * HOUR, 0, 900);
+    assert_eq!(delete_events_of_channel(&conn, 101).unwrap(), 6);
+    assert_eq!(delete_events_of_channel(&conn, 401).unwrap(), 1);
+    assert_eq!(delete_events_of_channel(&conn, 999).unwrap(), 0);
+
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    assert_eq!(ids(&row(&rows, "most_watched").unwrap().channels).len(), 3);
+    assert!(!ids(&row(&rows, "most_watched").unwrap().channels).contains(&101));
+    assert_eq!(continue_row(&conn), [(402, "resume")]);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM watch_events"), 19);
+}
+
+#[test]
+fn removing_works_after_a_refresh_without_relink() {
+    let conn = library();
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    refresh(&conn, 50, |name| name.to_string());
+    // The event's cached pointer is stale; the stable key still finds it.
+    assert_eq!(delete_events_of_channel(&conn, 451).unwrap(), 1);
+}
+
+#[test]
+fn removing_an_episode_or_its_series_forgets_the_whole_series() {
+    let conn = library();
+    watch(&conn, 510, NOW - 2 * DAY, 0, 2_600);
+    watch(&conn, 511, NOW - DAY, 0, 2_600);
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    // Continue watching shows episode 3, which was never played itself.
+    assert_eq!(continue_row(&conn), [(401, "resume"), (512, "next")]);
+    assert_eq!(delete_events_of_channel(&conn, 512).unwrap(), 2);
+    assert_eq!(continue_row(&conn), [(401, "resume")]);
+
+    watch(&conn, 510, NOW - DAY, 0, 2_600);
+    // Through the series tile, as shown when the episodes are not loaded.
+    assert_eq!(delete_events_of_channel(&conn, 500).unwrap(), 1);
+    assert_eq!(continue_row(&conn), [(401, "resume")]);
+}
+
 // ---------------------------------------------------------------- timings
 
 /// Timings on a real-sized library. Ignored by default: point

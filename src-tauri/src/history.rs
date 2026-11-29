@@ -759,6 +759,47 @@ pub fn get_category_counts() -> Result<Vec<CategoryCount>> {
     category_counts(&*sql::get_conn()?)
 }
 
+fn delete_all_events(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute("DELETE FROM watch_events", [])?)
+}
+
+/// Forgets everything watched of `channel_id`'s item. For an episode, or for
+/// a series, that is every episode of the series: Continue watching tracks a
+/// series as a whole, and its tile may show an episode not watched yet.
+fn delete_events_of_channel(conn: &Connection, channel_id: i64) -> Result<usize> {
+    let item = conn.execute(
+        &format!(
+            "DELETE FROM watch_events
+             WHERE (source_id, kind, item_key) IN (
+               SELECT c.source_id, {ITEM_KIND}, {ITEM_KEY} FROM channels c WHERE c.id = ?1)"
+        ),
+        params![channel_id],
+    )?;
+    let series = conn.execute(
+        "DELETE FROM watch_events
+         WHERE kind = 3 AND (source_id, series_id) IN (
+           SELECT c.source_id,
+                  CASE WHEN c.media_type = 2 THEN CAST(c.url AS INTEGER) ELSE c.series_id END
+           FROM channels c
+           WHERE c.id = ?1 AND (c.media_type = 2 OR c.series_id IS NOT NULL))",
+        params![channel_id],
+    )?;
+    Ok(item + series)
+}
+
+/// Deletes the whole watch history, resume positions included.
+pub fn clear_events() -> Result<()> {
+    delete_all_events(&*sql::get_conn()?)?;
+    Ok(())
+}
+
+/// Deletes the watch history of one channel (of its whole series, for an
+/// episode or a series).
+pub fn remove_channel_events(channel_id: i64) -> Result<()> {
+    delete_events_of_channel(&*sql::get_conn()?, channel_id)?;
+    Ok(())
+}
+
 /// Applies [`MIGRATION`] to `conn`. Only tests need this; the app goes through
 /// the migration list in `sql.rs`.
 #[cfg(test)]
