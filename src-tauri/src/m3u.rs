@@ -12,7 +12,6 @@ use rusqlite::Transaction;
 use types::{Channel, Source};
 use url::Url;
 
-use crate::types::ChannelPreserve;
 use crate::{
     log, media_type, source_type,
     sql::{self, set_channel_group_id},
@@ -48,6 +47,7 @@ struct M3UProcessing {
     source_id: i64,
     use_tvg_id: Option<bool>,
     line_count: usize,
+    inserted: usize,
 }
 
 pub fn read_m3u8(mut source: Source, wipe: bool) -> Result<()> {
@@ -55,18 +55,55 @@ pub fn read_m3u8(mut source: Source, wipe: bool) -> Result<()> {
         source_type::M3U_LINK => get_tmp_path(),
         _ => source.url.clone().context("no file path found")?,
     };
+    sql::with_bulk_conn(|conn| {
+        let tx = conn.transaction()?;
+        // On error the transaction is dropped, which rolls everything back,
+        // including any index that was dropped for the bulk load.
+        import_m3u(&tx, &mut source, wipe, &path)?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Number of channel entries in a playlist, used to decide how to load it.
+fn count_entries(path: &str) -> Result<u64> {
+    let file = File::open(path).context("Failed to open m3u8 file")?;
+    let mut count = 0;
+    for line in BufReader::new(file).lines() {
+        // Unreadable lines are skipped, as the import itself does
+        let Ok(line) = line else { continue };
+        if line
+            .get(..7)
+            .is_some_and(|start| start.eq_ignore_ascii_case("#EXTINF"))
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Imports the playlist at `path` inside `tx`. A refresh (`wipe`) fails, and
+/// must be rolled back by the caller, when the playlist yields no channel:
+/// an empty or unparsable download must not replace existing channels.
+fn import_m3u(tx: &Transaction, source: &mut Source, wipe: bool, path: &str) -> Result<()> {
+    let incoming = count_entries(path)?;
     let file = File::open(path).context("Failed to open m3u8 file")?;
     let reader = BufReader::new(file);
     let mut lines = reader.lines().enumerate();
-    let mut sql = sql::get_conn()?;
-    let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
-    let tx = sql.transaction()?;
     if wipe {
-        channel_preserve =
-            sql::get_preserve(&tx, source.id.context("no source id")?).unwrap_or_default();
-        sql::wipe(&tx, source.id.context("no source id")?)?;
+        sql::snapshot_preserve(tx, source.id.context("no source id")?)?;
     } else {
-        source.id = Some(sql::create_or_find_source_by_name(&tx, &source)?);
+        source.id = Some(sql::create_or_find_source_by_name(tx, source)?);
+    }
+    let source_id = source.id.context("no source id")?;
+    let dropped_indexes = if sql::should_bulk_load(tx, source_id, incoming)? {
+        sql::drop_secondary_channel_indexes(tx)?
+    } else {
+        Vec::new()
+    };
+    if wipe {
+        sql::delete_seasons_by_source(tx, source_id)?;
+        sql::delete_channels_by_source(tx, source_id)?;
     }
     let mut processing = M3UProcessing {
         channel_headers: None,
@@ -74,9 +111,10 @@ pub fn read_m3u8(mut source: Source, wipe: bool) -> Result<()> {
         channel_line: None,
         groups: HashMap::new(),
         last_non_empty_line: None,
-        source_id: source.id.context("no source id")?,
+        source_id,
         use_tvg_id: source.use_tvg_id,
         line_count: 0,
+        inserted: 0,
     };
     while let Some((c1, l1)) = lines.next() {
         processing.line_count = c1;
@@ -89,7 +127,7 @@ pub fn read_m3u8(mut source: Source, wipe: bool) -> Result<()> {
         };
         let l1_upper = l1.to_uppercase();
         if l1_upper.starts_with("#EXTINF") {
-            try_commit_channel(&mut processing, &tx);
+            try_commit_channel(&mut processing, tx);
             processing.channel_line = Some(l1);
             processing.channel_headers_set = false;
         } else if l1_upper.starts_with("#EXTVLCOPT") {
@@ -108,12 +146,16 @@ pub fn read_m3u8(mut source: Source, wipe: bool) -> Result<()> {
             processing.last_non_empty_line = Some(l1);
         }
     }
-    try_commit_channel(&mut processing, &tx);
-    if wipe {
-        sql::restore_preserve(&tx, source.id.context("no source id")?, channel_preserve)?;
+    try_commit_channel(&mut processing, tx);
+    if wipe && processing.inserted == 0 {
+        bail!("No channel found in the playlist, keeping the existing ones");
     }
-    sql::analyze(&tx)?;
-    tx.commit()?;
+    sql::recreate_indexes(tx, &dropped_indexes)?;
+    if wipe {
+        sql::delete_orphan_groups(tx, source_id)?;
+        sql::restore_preserve_snapshot(tx, source_id)?;
+    }
+    sql::analyze(tx)?;
     Ok(())
 }
 
@@ -122,25 +164,34 @@ fn try_commit_channel(processing: &mut M3UProcessing, tx: &Transaction) {
         if !processing.channel_headers_set {
             processing.channel_headers = None;
         }
-        commit_channel(
+        match commit_channel(
             channel,
             processing.last_non_empty_line.take(),
             &mut processing.groups,
             processing.channel_headers.take(),
             processing.source_id,
             processing.use_tvg_id,
-            &tx,
+            tx,
         )
         .with_context(|| {
             format!(
                 "Failed to process channel ending at line {}",
                 processing.line_count
             )
-        })
-        .unwrap_or_else(|e| {
-            log::log(format!("{:?}", e));
-        });
+        }) {
+            Ok(_) => processing.inserted += 1,
+            Err(e) => log_import(format!("{:?}", e)),
+        }
     }
+}
+
+/// Logs an import problem. Tests print instead, so that they never write into
+/// the real application log.
+fn log_import(message: String) {
+    #[cfg(not(test))]
+    log::log(message);
+    #[cfg(test)]
+    eprintln!("{message}");
 }
 
 fn commit_channel(
@@ -181,7 +232,7 @@ pub async fn get_m3u8_from_link(source: Source, wipe: bool) -> Result<()> {
         .inspect_err(|e| log::log(format!("{:?}", e)))?;
     let mut file = std::fs::File::create(get_tmp_path())?;
     while let Some(chunk) = response.chunk().await? {
-        file.write(&chunk)?;
+        file.write_all(&chunk)?;
     }
     read_m3u8(source, wipe)
 }
@@ -295,14 +346,9 @@ fn get_media_type(url: String) -> u8 {
 
 #[cfg(test)]
 mod test_m3u {
-    use std::{env, time::Instant};
+    use std::env;
 
-    use crate::{
-        m3u::{get_channel_from_lines, get_m3u8_from_link},
-        types::Source,
-    };
-
-    use super::read_m3u8;
+    use crate::{m3u::get_channel_from_lines, types::Source};
 
     #[test]
     fn test_get_channel_from_lines() {
@@ -317,5 +363,91 @@ mod test_m3u {
         assert!(get_channel_from_lines(r#"#EXTINF:-1 tvg-id="Id Of Channel" tvg-name="Name Of Channel" tvg-logo="http://myurl.local/amazing/stuff.png" group-title="|EU| FRANCE HEVC",Alt Name Of Channel"#.to_string(), "http://myurl.local/1111/1111.ts".to_string(), 0, Some(true)).unwrap().name == "Name Of Channel");
         assert!(get_channel_from_lines(r#"#EXTINF:-1 tvg-id="Id Of Channel" tvg-name="" tvg-logo="http://myurl.local/amazing/stuff.png" group-title="|EU| FRANCE HEVC",Alt Name Of Channel"#.to_string(), "http://myurl.local/1111/1111.ts".to_string(), 0, Some(true)).unwrap().name == "Id Of Channel");
         assert!(get_channel_from_lines(r#"#EXTINF:-1 tvg-id="Id Of Channel" tvg-name="" tvg-logo="http://myurl.local/amazing/stuff.png" group-title="|EU| FRANCE HEVC",Alt Name Of Channel"#.to_string(), "http://myurl.local/1111/1111.ts".to_string(), 0, Some(false)).unwrap().name == "Alt Name Of Channel");
+    }
+
+    use super::import_m3u;
+    use crate::{source_type, sql};
+    use rusqlite::Connection;
+    use std::io::Write;
+
+    fn source() -> Source {
+        Source {
+            id: None,
+            name: "test".to_string(),
+            url: None,
+            url_origin: None,
+            username: None,
+            password: None,
+            source_type: source_type::M3U,
+            use_tvg_id: Some(true),
+            enabled: true,
+            user_agent: None,
+            max_streams: None,
+            stream_user_agent: None,
+            last_updated: None,
+        }
+    }
+
+    /// Writes a playlist with the given channel names to a temp file.
+    fn playlist(file_name: &str, names: &[&str]) -> String {
+        let mut path = env::temp_dir();
+        path.push(format!("open-tv-test-{}-{file_name}", std::process::id()));
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(file, "#EXTM3U").unwrap();
+        for name in names {
+            writeln!(
+                file,
+                "#EXTINF:-1 tvg-id=\"{name}\" tvg-name=\"{name}\" group-title=\"Group\",{name}"
+            )
+            .unwrap();
+            writeln!(file, "http://media.invalid/{name}.ts").unwrap();
+        }
+        path.to_string_lossy().to_string()
+    }
+
+    fn names(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT name FROM channels ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn refresh_replaces_channels() {
+        let mut conn = sql::create_test_db();
+        let mut source = source();
+        let first = playlist("first.m3u", &["A", "B"]);
+        let second = playlist("second.m3u", &["B", "C"]);
+        let tx = conn.transaction().unwrap();
+        import_m3u(&tx, &mut source, false, &first).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(names(&conn), ["A", "B"]);
+        let tx = conn.transaction().unwrap();
+        import_m3u(&tx, &mut source, true, &second).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(names(&conn), ["B", "C"]);
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn refresh_with_an_empty_playlist_keeps_channels() {
+        let mut conn = sql::create_test_db();
+        let mut source = source();
+        let first = playlist("full.m3u", &["A", "B"]);
+        let empty = playlist("empty.m3u", &[]);
+        let tx = conn.transaction().unwrap();
+        import_m3u(&tx, &mut source, false, &first).unwrap();
+        tx.commit().unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(import_m3u(&tx, &mut source, true, &empty).is_err());
+            // dropped without commit, as read_m3u8 does on error
+        }
+        assert_eq!(names(&conn), ["A", "B"]);
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(empty).unwrap();
     }
 }

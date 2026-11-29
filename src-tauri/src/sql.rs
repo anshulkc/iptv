@@ -1162,29 +1162,21 @@ pub fn delete_groups_by_source(tx: &Transaction, source_id: i64) -> Result<()> {
 }
 
 pub fn delete_source(id: i64) -> Result<()> {
-    let sql = get_conn()?;
-    sql.execute(
-        r#"
-        DELETE FROM channels
-        WHERE source_id = ?;
-    "#,
-        params![id],
-    )?;
-    sql.execute(
-        r#"
-        DELETE FROM groups
-        WHERE source_id = ?;
-    "#,
-        params![id],
-    )?;
-    sql.execute(
-        r#"
-        DELETE FROM seasons
-        WHERE source_id = ?;
-    "#,
-        params![id],
-    )?;
-    let count = sql.execute(
+    with_bulk_conn(|conn| {
+        let tx = conn.transaction()?;
+        delete_source_tx(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Deletes a source and everything that belongs to it. Runs inside one
+/// transaction so that a failure cannot leave a half-deleted source behind.
+fn delete_source_tx(tx: &Transaction, id: i64) -> Result<()> {
+    delete_channels_by_source(tx, id)?;
+    delete_groups_by_source(tx, id)?;
+    delete_seasons_by_source(tx, id)?;
+    let count = tx.execute(
         r#"
         DELETE FROM sources
         WHERE id = ?;
@@ -1194,7 +1186,7 @@ pub fn delete_source(id: i64) -> Result<()> {
     if count != 1 {
         return Err(anyhow!("No sources were deleted"));
     }
-    sql.execute("ANALYZE;", params![])?;
+    analyze(tx)?;
     Ok(())
 }
 
@@ -1798,6 +1790,122 @@ pub fn delete_orphan_groups(tx: &Transaction, source_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Page cache given to a connection while it bulk loads, in KiB.
+const BULK_CACHE_KIB: i64 = 256 * 1024;
+/// Below this many rows an import is not worth rebuilding indexes for.
+const BULK_MIN_ROWS: u64 = 5_000;
+
+/// Connection settings that were in place before `tune_for_bulk_load`.
+pub struct BulkLoadSettings {
+    cache_size: i64,
+    temp_store: i64,
+}
+
+/// Gives the connection a large page cache and in-memory temp storage.
+/// Must be called outside of a transaction. Undo with `restore_after_bulk_load`.
+pub fn tune_for_bulk_load(conn: &rusqlite::Connection) -> Result<BulkLoadSettings> {
+    let previous = BulkLoadSettings {
+        cache_size: conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?,
+        temp_store: conn.query_row("PRAGMA temp_store", [], |r| r.get(0))?,
+    };
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size = -{BULK_CACHE_KIB}; PRAGMA temp_store = MEMORY;"
+    ))?;
+    Ok(previous)
+}
+
+/// Puts back the settings saved by `tune_for_bulk_load` and releases the
+/// memory the large cache was holding, so the pooled connection goes back to
+/// its normal footprint.
+pub fn restore_after_bulk_load(conn: &rusqlite::Connection, previous: BulkLoadSettings) {
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size = {}; PRAGMA temp_store = {}; PRAGMA shrink_memory;",
+        previous.cache_size, previous.temp_store
+    ))
+    .unwrap_or_else(|e| log(format!("Failed to restore connection settings: {:?}", e)));
+}
+
+/// Runs `f` on a pooled connection tuned for a bulk load. The connection
+/// settings are restored whether `f` succeeds or not.
+pub fn with_bulk_conn<F, T>(f: F) -> Result<T>
+where
+    F: FnOnce(&mut rusqlite::Connection) -> Result<T>,
+{
+    let mut conn = get_conn()?;
+    let previous = tune_for_bulk_load(&conn)?;
+    let result = f(&mut conn);
+    restore_after_bulk_load(&conn, previous);
+    result
+}
+
+/// Whether an import of `incoming` rows into `source_id` should drop the
+/// secondary channel indexes and rebuild them afterwards.
+///
+/// Rebuilding costs time proportional to the whole table, so it only pays off
+/// when the importing source accounts for most of the rows, and when there
+/// are enough rows for it to matter.
+pub fn should_bulk_load(tx: &Transaction, source_id: i64, incoming: u64) -> Result<bool> {
+    let (own, others): (u64, u64) = tx.query_row(
+        r#"
+        SELECT
+            COALESCE(SUM(source_id IS ?1), 0),
+            COALESCE(SUM(source_id IS NOT ?1), 0)
+        FROM channels
+    "#,
+        params![source_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let rewritten = incoming.max(own);
+    Ok(rewritten >= BULK_MIN_ROWS && rewritten >= others)
+}
+
+/// Drops every non-unique index on `channels` and returns the statements that
+/// recreate them. Unique indexes stay, the upsert in `insert_channel` needs
+/// its conflict target.
+///
+/// The definitions are read from the database rather than listed here, so
+/// this keeps working when migrations add or remove indexes.
+///
+/// Index changes are transactional: if the import fails and `tx` is rolled
+/// back, the indexes come back with it. On the success path the caller must
+/// call `recreate_indexes` before committing.
+pub fn drop_secondary_channel_indexes(tx: &Transaction) -> Result<Vec<String>> {
+    let indexes: Vec<(String, String)> = tx
+        .prepare(
+            r#"
+            SELECT name, sql
+            FROM sqlite_master
+            WHERE type = 'index'
+            AND tbl_name = 'channels'
+            AND sql IS NOT NULL
+        "#,
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut dropped = Vec::new();
+    for (name, sql) in indexes {
+        let is_unique = sql
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|word| word.eq_ignore_ascii_case("UNIQUE"));
+        if is_unique {
+            continue;
+        }
+        tx.execute_batch(&format!("DROP INDEX \"{}\";", name.replace('"', "\"\"")))?;
+        dropped.push(sql);
+    }
+    Ok(dropped)
+}
+
+/// Recreates the indexes dropped by `drop_secondary_channel_indexes`.
+pub fn recreate_indexes(tx: &Transaction, definitions: &[String]) -> Result<()> {
+    for sql in definitions {
+        tx.execute_batch(sql)
+            .with_context(|| format!("Failed to recreate index: {sql}"))?;
+    }
+    Ok(())
+}
+
 /// Final schema (all migrations applied) for tests that need a database but
 /// must never touch the user's real one.
 #[cfg(test)]
@@ -2037,6 +2145,92 @@ pub fn restore_preserve(
     Ok(())
 }
 
+/// Remembers, for the duration of a refresh, which channels of a source are
+/// favorites, hidden or in the history, and which groups are hidden. The
+/// snapshot lives in temp tables on the connection of `tx`; apply it with
+/// `restore_preserve_snapshot` once the source has been re-imported.
+pub fn snapshot_preserve(tx: &Transaction, source_id: i64) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        DROP TABLE IF EXISTS temp.refresh_preserve_channels;
+        DROP TABLE IF EXISTS temp.refresh_preserve_groups;
+        "#,
+    )?;
+    tx.execute(
+        r#"
+        CREATE TEMP TABLE refresh_preserve_channels AS
+        SELECT name, media_type, stream_id, favorite, last_watched, hidden
+        FROM channels
+        WHERE (favorite = 1 OR last_watched IS NOT NULL OR hidden = 1)
+        AND series_id IS NULL
+        AND source_id = ?
+        "#,
+        params![source_id],
+    )?;
+    tx.execute(
+        r#"
+        CREATE TEMP TABLE refresh_preserve_groups AS
+        SELECT name
+        FROM groups
+        WHERE hidden = 1
+        AND source_id = ?
+        "#,
+        params![source_id],
+    )?;
+    Ok(())
+}
+
+/// Applies the snapshot taken by `snapshot_preserve` to the re-imported rows
+/// of the source, then discards it.
+///
+/// Channels are matched on their provider id (`stream_id`, within the same
+/// media type), which survives renames and does not confuse channels that
+/// share a name. Only rows without a `stream_id` on both sides (M3U
+/// playlists, Xtream series) fall back to matching by name.
+pub fn restore_preserve_snapshot(tx: &Transaction, source_id: i64) -> Result<()> {
+    tx.execute(
+        r#"
+        UPDATE channels
+        SET favorite = p.favorite, last_watched = p.last_watched, hidden = p.hidden
+        FROM temp.refresh_preserve_channels AS p
+        WHERE channels.source_id = ?
+        AND channels.series_id IS NULL
+        AND channels.stream_id = p.stream_id
+        AND channels.media_type = p.media_type
+        "#,
+        params![source_id],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE channels
+        SET favorite = p.favorite, last_watched = p.last_watched, hidden = p.hidden
+        FROM temp.refresh_preserve_channels AS p
+        WHERE channels.source_id = ?
+        AND channels.series_id IS NULL
+        AND channels.stream_id IS NULL
+        AND p.stream_id IS NULL
+        AND channels.name = p.name
+        "#,
+        params![source_id],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE groups
+        SET hidden = 1
+        WHERE source_id = ?
+        AND name IN (SELECT name FROM temp.refresh_preserve_groups)
+        "#,
+        params![source_id],
+    )?;
+    tx.execute_batch(
+        r#"
+        DROP TABLE temp.refresh_preserve_channels;
+        DROP TABLE temp.refresh_preserve_groups;
+        "#,
+    )?;
+    Ok(())
+}
+
 pub fn analyze(tx: &Transaction) -> Result<()> {
     tx.execute("ANALYZE;", params![])?;
     Ok(())
@@ -2262,5 +2456,291 @@ mod test_sql {
         .unwrap();
         println!("inserted 100000 channels in {:?}", started.elapsed());
         do_tx(|tx| delete_channels_by_source(tx, source_id)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod test_bulk_load {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn channel_indexes(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'channels' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+
+    fn add_channels(conn: &Connection, source_id: i64, count: u64) {
+        conn.execute(
+            "INSERT OR IGNORE INTO sources (id, name) VALUES (?1, 'source ' || ?1)",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            r#"
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+            INSERT INTO channels (name, source_id, media_type, url)
+            SELECT 'channel ' || i, ?1, 0, 'u' || i FROM n
+            "#,
+            params![source_id, count],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn indexes_are_dropped_and_recreated_identically() {
+        let mut conn = create_test_db();
+        let before = channel_indexes(&conn);
+        let tx = conn.transaction().unwrap();
+        let dropped = drop_secondary_channel_indexes(&tx).unwrap();
+        assert!(!dropped.is_empty());
+        let remaining = channel_indexes(&tx);
+        assert!(!remaining.is_empty(), "unique indexes must stay");
+        assert!(remaining.iter().all(|(_, sql)| sql.contains("UNIQUE")));
+        assert_eq!(remaining.len() + dropped.len(), before.len());
+        recreate_indexes(&tx, &dropped).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(channel_indexes(&conn), before);
+    }
+
+    #[test]
+    fn rollback_restores_dropped_indexes() {
+        let mut conn = create_test_db();
+        let before = channel_indexes(&conn);
+        {
+            let tx = conn.transaction().unwrap();
+            drop_secondary_channel_indexes(&tx).unwrap();
+            // dropped without commit, as a failed import does
+        }
+        assert_eq!(channel_indexes(&conn), before);
+    }
+
+    #[test]
+    fn bulk_load_only_when_the_source_owns_most_rows() {
+        let mut conn = create_test_db();
+        add_channels(&conn, 1, BULK_MIN_ROWS);
+        add_channels(&conn, 2, 10);
+        let tx = conn.transaction().unwrap();
+        // refresh of the big source, and first import of a big one
+        assert!(should_bulk_load(&tx, 1, BULK_MIN_ROWS).unwrap());
+        assert!(should_bulk_load(&tx, 3, 2 * BULK_MIN_ROWS).unwrap());
+        // the small source must not trigger a rebuild of everybody's indexes
+        assert!(!should_bulk_load(&tx, 2, 20).unwrap());
+        assert!(!should_bulk_load(&tx, 3, BULK_MIN_ROWS - 1).unwrap());
+        // too small to matter, even when alone
+        assert!(!should_bulk_load(&tx, 2, 0).unwrap());
+    }
+
+    #[test]
+    fn connection_settings_are_restored() {
+        let conn = create_test_db();
+        let cache_size = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = cache_size(&conn);
+        let previous = tune_for_bulk_load(&conn).unwrap();
+        assert_eq!(cache_size(&conn), -BULK_CACHE_KIB);
+        restore_after_bulk_load(&conn, previous);
+        assert_eq!(cache_size(&conn), before);
+    }
+}
+
+#[cfg(test)]
+mod test_preserve {
+    use super::*;
+    use rusqlite::Connection;
+
+    const SOURCE: i64 = 1;
+
+    fn insert(conn: &Connection, name: &str, media_type: u8, stream_id: Option<u64>) {
+        conn.execute(
+            "INSERT INTO channels (name, source_id, media_type, stream_id, url, favorite, hidden) VALUES (?, ?, ?, ?, ?, 0, 0)",
+            params![name, SOURCE, media_type, stream_id, format!("{name}/{media_type}/{stream_id:?}")],
+        )
+        .unwrap();
+    }
+
+    fn db() -> Connection {
+        let conn = create_test_db();
+        conn.execute(
+            "INSERT INTO sources (id, name) VALUES (?, 'test')",
+            [SOURCE],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// (stream_id, name) of the favorite channels, in a stable order
+    fn favorites(conn: &Connection) -> Vec<(Option<u64>, String)> {
+        conn.prepare("SELECT stream_id, name FROM channels WHERE favorite = 1 ORDER BY media_type, stream_id, name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// Simulates a refresh: snapshot, delete everything, run `reimport`, restore.
+    fn refresh(conn: &mut Connection, reimport: impl FnOnce(&Connection)) {
+        let tx = conn.transaction().unwrap();
+        snapshot_preserve(&tx, SOURCE).unwrap();
+        delete_channels_by_source(&tx, SOURCE).unwrap();
+        delete_groups_by_source(&tx, SOURCE).unwrap();
+        reimport(&tx);
+        restore_preserve_snapshot(&tx, SOURCE).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn favorite_does_not_spread_to_channels_sharing_a_name() {
+        let mut conn = db();
+        insert(&conn, "News", media_type::LIVESTREAM, Some(1));
+        insert(&conn, "News", media_type::LIVESTREAM, Some(2));
+        conn.execute("UPDATE channels SET favorite = 1 WHERE stream_id = 2", [])
+            .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "News", media_type::LIVESTREAM, Some(1));
+            insert(tx, "News", media_type::LIVESTREAM, Some(2));
+        });
+        assert_eq!(favorites(&conn), [(Some(2), "News".to_string())]);
+    }
+
+    #[test]
+    fn state_follows_the_stream_id_through_a_rename() {
+        let mut conn = db();
+        insert(&conn, "Old name", media_type::LIVESTREAM, Some(7));
+        conn.execute(
+            "UPDATE channels SET favorite = 1, hidden = 1, last_watched = 123",
+            [],
+        )
+        .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "New name", media_type::LIVESTREAM, Some(7));
+            insert(tx, "Old name", media_type::LIVESTREAM, Some(8));
+        });
+        let rows: Vec<(u64, bool, bool, Option<i64>)> = conn
+            .prepare(
+                "SELECT stream_id, favorite, hidden, last_watched FROM channels ORDER BY stream_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows, [(7, true, true, Some(123)), (8, false, false, None)]);
+    }
+
+    #[test]
+    fn same_stream_id_in_another_media_type_is_not_matched() {
+        let mut conn = db();
+        insert(&conn, "Live", media_type::LIVESTREAM, Some(5));
+        insert(&conn, "Movie", media_type::MOVIE, Some(5));
+        conn.execute("UPDATE channels SET favorite = 1 WHERE name = 'Movie'", [])
+            .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "Live", media_type::LIVESTREAM, Some(5));
+            insert(tx, "Movie", media_type::MOVIE, Some(5));
+        });
+        assert_eq!(favorites(&conn), [(Some(5), "Movie".to_string())]);
+    }
+
+    #[test]
+    fn rows_without_stream_id_fall_back_to_name() {
+        let mut conn = db();
+        insert(&conn, "Playlist channel", media_type::LIVESTREAM, None);
+        insert(&conn, "Other", media_type::LIVESTREAM, None);
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE name = 'Playlist channel'",
+            [],
+        )
+        .unwrap();
+        refresh(&mut conn, |tx| {
+            insert(tx, "Playlist channel", media_type::LIVESTREAM, None);
+            insert(tx, "Other", media_type::LIVESTREAM, None);
+            // a name match must not override the provider id
+            insert(tx, "Playlist channel", media_type::LIVESTREAM, Some(9));
+        });
+        assert_eq!(favorites(&conn), [(None, "Playlist channel".to_string())]);
+    }
+
+    #[test]
+    fn hidden_groups_stay_hidden_and_snapshot_is_discarded() {
+        let mut conn = db();
+        let add_groups = |conn: &Connection| {
+            conn.execute_batch(
+                "INSERT INTO groups (name, source_id) VALUES ('Hidden', 1), ('Shown', 1);",
+            )
+            .unwrap();
+        };
+        add_groups(&conn);
+        conn.execute("UPDATE groups SET hidden = 1 WHERE name = 'Hidden'", [])
+            .unwrap();
+        refresh(&mut conn, |tx| add_groups(tx));
+        let hidden: Vec<String> = conn
+            .prepare("SELECT name FROM groups WHERE hidden = 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(hidden, ["Hidden"]);
+        let leftovers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM temp.sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftovers, 0);
+    }
+}
+
+#[cfg(test)]
+mod test_delete_source {
+    use super::*;
+
+    fn count(conn: &rusqlite::Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn db() -> rusqlite::Connection {
+        let conn = create_test_db();
+        conn.execute_batch(
+            r#"
+            INSERT INTO sources (id, name) VALUES (1, 'doomed'), (2, 'kept');
+            INSERT INTO groups (id, name, source_id) VALUES (1, 'g', 1), (2, 'g', 2);
+            INSERT INTO channels (name, source_id, group_id, url) VALUES ('a', 1, 1, 'u1'), ('b', 2, 2, 'u2');
+            INSERT INTO seasons (name, season_number, series_id, source_id) VALUES ('s', 1, 1, 1);
+            "#,
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn deletes_only_the_given_source() {
+        let mut conn = db();
+        let tx = conn.transaction().unwrap();
+        delete_source_tx(&tx, 1).unwrap();
+        tx.commit().unwrap();
+        for table in ["sources", "groups", "channels"] {
+            assert_eq!(count(&conn, table), 1, "{table}");
+        }
+        assert_eq!(count(&conn, "seasons"), 0);
+        assert_eq!(count(&conn, "channels WHERE source_id = 2"), 1);
+    }
+
+    #[test]
+    fn unknown_source_is_an_error_and_changes_nothing() {
+        let mut conn = db();
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(delete_source_tx(&tx, 99).is_err());
+        }
+        assert_eq!(count(&conn, "sources"), 2);
+        assert_eq!(count(&conn, "channels"), 2);
     }
 }

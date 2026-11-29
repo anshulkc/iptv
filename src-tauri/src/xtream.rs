@@ -4,7 +4,6 @@ use crate::source_type;
 use crate::sql;
 use crate::sql::insert_season;
 use crate::types::Channel;
-use crate::types::ChannelPreserve;
 use crate::types::EPG;
 use crate::types::Season;
 use crate::types::Source;
@@ -199,12 +198,14 @@ pub async fn get_xtream(mut source: Source, wipe: bool) -> Result<()> {
             data: series.and_then(|streams| Ok((streams, series_cats?))),
         },
     ];
-    let mut sql = sql::get_conn()?;
-    let tx = sql.transaction()?;
-    // On error the transaction is dropped, which rolls everything back.
-    apply_xtream(&tx, &mut source, wipe, batches)?;
-    tx.commit()?;
-    Ok(())
+    sql::with_bulk_conn(|conn| {
+        let tx = conn.transaction()?;
+        // On error the transaction is dropped, which rolls everything back,
+        // including any index that was dropped for the bulk load.
+        apply_xtream(&tx, &mut source, wipe, batches)?;
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 /// Writes the fetched categories inside `tx` and returns how many of them
@@ -221,16 +222,14 @@ fn apply_xtream(
     wipe: bool,
     batches: Vec<XtreamBatch>,
 ) -> Result<usize> {
-    let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
     if wipe {
-        channel_preserve =
-            sql::get_preserve(tx, source.id.context("no source id")?).unwrap_or_default();
+        sql::snapshot_preserve(tx, source.id.context("no source id")?)?;
     } else {
         source.id = Some(sql::create_or_find_source_by_name(tx, source)?);
     }
     let source_id = source.id.context("no source id")?;
     let total = batches.len();
-    let mut fail_count = 0;
+    let mut accepted = Vec::new();
     for batch in batches {
         let (streams, cats) = match batch.data {
             Ok(data) => data,
@@ -239,31 +238,41 @@ fn apply_xtream(
                     "{:?}",
                     e.context(format!("Failed to process {}", batch.label))
                 ));
-                fail_count += 1;
                 continue;
             }
         };
-        if wipe {
-            if streams.is_empty()
-                && sql::count_channels_by_media_type(tx, source_id, batch.media_type)? > 0
-            {
-                log_refresh(format!(
-                    "Provider returned no {} while some exist locally, keeping existing ones",
-                    batch.label
-                ));
-                fail_count += 1;
-                continue;
-            }
-            sql::wipe_media_type(tx, source_id, batch.media_type)?;
+        if wipe
+            && streams.is_empty()
+            && sql::count_channels_by_media_type(tx, source_id, batch.media_type)? > 0
+        {
+            log_refresh(format!(
+                "Provider returned no {} while some exist locally, keeping existing ones",
+                batch.label
+            ));
+            continue;
         }
-        process_xtream(tx, streams, cats, source, batch.media_type)?;
+        accepted.push((batch.media_type, streams, cats));
     }
-    if fail_count >= total {
+    let fail_count = total - accepted.len();
+    if accepted.is_empty() {
         return Err(anyhow::anyhow!("Too many Xtream requests failed"));
     }
+    let incoming: usize = accepted.iter().map(|(_, streams, _)| streams.len()).sum();
+    let dropped_indexes = if sql::should_bulk_load(tx, source_id, incoming as u64)? {
+        sql::drop_secondary_channel_indexes(tx)?
+    } else {
+        Vec::new()
+    };
+    for (media_type, streams, cats) in accepted {
+        if wipe {
+            sql::wipe_media_type(tx, source_id, media_type)?;
+        }
+        process_xtream(tx, streams, cats, source, media_type)?;
+    }
+    sql::recreate_indexes(tx, &dropped_indexes)?;
     if wipe {
         sql::delete_orphan_groups(tx, source_id)?;
-        sql::restore_preserve(tx, source_id, channel_preserve)?;
+        sql::restore_preserve_snapshot(tx, source_id)?;
     }
     sql::analyze(tx)?;
     Ok(fail_count)
@@ -913,6 +922,39 @@ mod test_xtream {
             )
             .unwrap();
         assert_eq!(dangling, 0);
+    }
+
+    #[test]
+    fn refresh_keeps_favorites_by_stream_id() {
+        let mut conn = sql::create_test_db();
+        let mut source = first_import(&mut conn);
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE media_type = 0 AND stream_id = 2",
+            [],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        apply_xtream(
+            &tx,
+            &mut source,
+            true,
+            vec![
+                // stream 2 was renamed by the provider
+                ok(media_type::LIVESTREAM, &[1, 2], "Renamed"),
+                ok(media_type::MOVIE, &[1, 2], "Movie"),
+                failed(media_type::SERIE),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let favorites: Vec<String> = conn
+            .prepare("SELECT name FROM channels WHERE favorite = 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(favorites, ["Renamed 2"]);
     }
 
     #[test]

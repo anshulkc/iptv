@@ -57,11 +57,40 @@ pub async fn refresh_source(source: Source) -> Result<()> {
 }
 
 pub async fn refresh_all() -> Result<()> {
-    let sources = sql::get_sources()?;
-    for source in sources {
-        refresh_source(source).await?;
+    refresh_sources(sql::get_sources()?, refresh_source).await
+}
+
+/// Refreshes every enabled source with `refresh`. A source that fails does
+/// not stop the others; the failures are reported together at the end.
+async fn refresh_sources<F, Fut>(sources: Vec<Source>, refresh: F) -> Result<()>
+where
+    F: Fn(Source) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let mut failed: Vec<String> = Vec::new();
+    for source in sources.into_iter().filter(|source| source.enabled) {
+        let name = source.name.clone();
+        if let Err(e) = refresh(source).await {
+            log_refresh(format!(
+                "{:?}",
+                e.context(format!("Failed to refresh source {name}"))
+            ));
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("Failed to refresh: {}", failed.join(", "));
     }
     Ok(())
+}
+
+/// Logs a refresh problem. Tests print instead, so that they never write into
+/// the real application log.
+fn log_refresh(message: String) {
+    #[cfg(not(test))]
+    log(message);
+    #[cfg(test)]
+    eprintln!("{message}");
 }
 
 pub fn get_local_time(timestamp: i64) -> Result<DateTime<Local>> {
@@ -498,6 +527,66 @@ mod test_utils {
         let evicted = reserve_slot(&mut slots, 2, 1, "a".to_string(), other, |_| {});
         assert!(evicted.is_empty());
         assert!(!a.is_cancelled());
+    }
+
+    use super::refresh_sources;
+    use crate::{source_type, types::Source};
+    use anyhow::bail;
+    use std::sync::Mutex;
+
+    fn source(name: &str, enabled: bool) -> Source {
+        Source {
+            id: None,
+            name: name.to_string(),
+            url: None,
+            url_origin: None,
+            username: None,
+            password: None,
+            source_type: source_type::CUSTOM,
+            use_tvg_id: None,
+            enabled,
+            user_agent: None,
+            max_streams: None,
+            stream_user_agent: None,
+            last_updated: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_continues_past_a_failure_and_skips_disabled_sources() {
+        let refreshed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let result = refresh_sources(
+            vec![
+                source("broken", true),
+                source("disabled", false),
+                source("good", true),
+            ],
+            |source| {
+                refreshed.lock().unwrap().push(source.name.clone());
+                async move {
+                    if source.name == "broken" {
+                        bail!("provider unreachable");
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await;
+        assert_eq!(*refreshed.lock().unwrap(), ["broken", "good"]);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("broken") && !error.contains("good"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_succeeds_when_every_enabled_source_does() {
+        let result = refresh_sources(vec![source("a", true), source("b", false)], |_| async {
+            Ok(())
+        })
+        .await;
+        assert!(result.is_ok());
     }
 
     #[test]
