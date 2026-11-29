@@ -4,8 +4,12 @@
 }" [ngbTooltip]="channel?.name" triggers="hover" (click)="click()" class="channel d-inline-flex p-2 align-items-center"
   (contextmenu)="onRightClick($event)">
   <div class="image-container me-2">
-    <img (error)="showImage = false" class="channel-image" *ngIf="channel?.image && showImage"
-      src="{{ channel?.image }}" />
+    <!-- alt is empty on purpose: the name is printed right next to the image -->
+    <img *ngIf="imageUrl; else placeholder" (error)="onImageError()" class="channel-image" alt="" loading="lazy"
+      decoding="async" width="50" height="56" [src]="imageUrl" />
+    <ng-template #placeholder>
+      <div class="channel-placeholder" aria-hidden="true">{{ initials }}</div>
+    </ng-template>
   </div>
   <div class="channel-title-container d-flex flex-column justify-content-center">
     <div class="channel-title">{{ channel?.name }}</div>

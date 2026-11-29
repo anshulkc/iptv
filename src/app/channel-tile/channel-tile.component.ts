@@ -3,8 +3,10 @@ import {
   Component,
   ElementRef,
   Input,
+  OnChanges,
   OnDestroy,
   Renderer2,
+  SimpleChanges,
   ViewChild,
 } from "@angular/core";
 import { MatMenuTrigger } from "@angular/material/menu";
@@ -31,13 +33,14 @@ import { NodeType, fromMediaType } from "../models/nodeType";
 
 import { ViewMode } from "../models/viewMode";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { nameInitials, tileImageUrl } from "./tile-image";
 
 @Component({
   selector: "app-channel-tile",
   templateUrl: "./channel-tile.component.html",
   styleUrl: "./channel-tile.component.css",
 })
-export class ChannelTileComponent implements OnDestroy, AfterViewInit {
+export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
   constructor(
     public memory: MemoryService,
     private toastr: ToastrService,
@@ -52,7 +55,9 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
   @Input() viewMode: number = 0;
   @ViewChild(MatMenuTrigger, { static: true }) matMenuTrigger!: MatMenuTrigger;
   menuTopLeftPosition = { x: 0, y: 0 };
-  showImage: boolean = true;
+  /** What the tile image loads right now; undefined shows the initials. */
+  imageUrl?: string;
+  initials = "";
   starting: boolean = false;
   alreadyExistsInFav = false;
   alreadyHidden = false;
@@ -61,6 +66,13 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
   viewModeEnum = ViewMode;
   subscriptions: Subscription[] = [];
   fade = false;
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes["channel"]) {
+      this.imageUrl = tileImageUrl(this.channel?.image);
+      this.initials = nameInitials(this.channel?.name);
+    }
+  }
 
   ngAfterViewInit(): void {
     this.getExistingDownload();
@@ -151,8 +163,11 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
     this.matMenuTrigger.openMenu();
   }
 
-  onError(event: Event) {
-    this.showImage = false;
+  onImageError() {
+    // A rewritten (smaller) URL gets one retry with the provider's own URL
+    // before giving up and showing the initials.
+    const original = this.channel?.image?.trim();
+    this.imageUrl = original && this.imageUrl !== original ? original : undefined;
   }
 
   async favorite() {
