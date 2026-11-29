@@ -15,9 +15,10 @@ use std::{
 };
 use tauri::State;
 use tokio::sync::Mutex;
+use std::time::Duration;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::Command,
+    process::{Child, Command},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -139,7 +140,7 @@ pub async fn play(
             }
         },
         _ = token.cancelled() => {
-            cmd.kill().await?;
+            stop_gracefully(&mut cmd).await;
             Ok(())
         }
     };
@@ -150,6 +151,63 @@ pub async fn play(
             .map_err(|e| log::log(format!("{:?}", e)));
     }
     result
+}
+
+/// How long mpv gets to quit on its own before it is killed.
+const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// Stops a player the way a user quitting it would, so mpv can finalize a
+/// recording (an mp4 killed mid-write has no index and is unplayable) and save
+/// the playback position. Falls back to a hard kill if it does not exit in time.
+/// Never call this while holding the AppState mutex.
+async fn stop_gracefully(child: &mut Child) {
+    if request_quit(child).await
+        && tokio::time::timeout(GRACEFUL_EXIT_TIMEOUT, child.wait())
+            .await
+            .is_ok()
+    {
+        return;
+    }
+    let _ = child.kill().await;
+}
+
+/// Sends SIGTERM, which mpv handles as a normal quit.
+#[cfg(unix)]
+async fn request_quit(child: &Child) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    // `id()` is None once the child has been reaped, so a recycled pid is never signalled.
+    let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) else {
+        return false;
+    };
+    // SAFETY: kill(2) takes plain integers and has no memory safety requirements.
+    unsafe { kill(pid, SIGTERM) == 0 }
+}
+
+/// `taskkill` without /F posts WM_CLOSE to the process windows, which mpv
+/// handles as a normal quit. This is the closest Windows has to SIGTERM.
+#[cfg(windows)]
+async fn request_quit(child: &Child) -> bool {
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let Some(pid) = child.id() else {
+        return false;
+    };
+    Command::new("taskkill")
+        .args(["/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn request_quit(_child: &Child) -> bool {
+    false
 }
 
 pub async fn cancel_play(
@@ -612,5 +670,35 @@ mod test_mpv {
         let args = build_play_args(i).unwrap();
         assert!(has(&args, "--script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/bin/yt-dlp"));
         assert!(!has_prefix(&args, "--script-opts="));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn graceful_stop_terminates_with_sigterm() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let started = std::time::Instant::now();
+        stop_gracefully(&mut child).await;
+        let status = child.wait().await.unwrap();
+        assert_eq!(status.signal(), Some(15));
+        assert!(started.elapsed() < GRACEFUL_EXIT_TIMEOUT);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn graceful_stop_kills_a_process_that_ignores_sigterm() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 0.1; done"])
+            .spawn()
+            .unwrap();
+        // let the shell install its trap first
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        stop_gracefully(&mut child).await;
+        let status = child.wait().await.unwrap();
+        assert_eq!(status.signal(), Some(9));
+        assert!(started.elapsed() >= GRACEFUL_EXIT_TIMEOUT);
+        assert!(started.elapsed() < GRACEFUL_EXIT_TIMEOUT * 3);
     }
 }
