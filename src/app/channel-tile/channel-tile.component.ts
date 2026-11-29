@@ -17,7 +17,7 @@ import { Channel } from "../models/channel";
 import { MemoryService } from "../memory.service";
 import { MediaType } from "../models/mediaType";
 import { invoke } from "@tauri-apps/api/core";
-import { ToastrService } from "ngx-toastr";
+import { ToastService } from "../toast/toast.service";
 import { ErrorService } from "../error.service";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
 import { EditChannelModalComponent } from "../edit-channel-modal/edit-channel-modal.component";
@@ -50,7 +50,7 @@ import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
 export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
   constructor(
     public memory: MemoryService,
-    private toastr: ToastrService,
+    private toastr: ToastService,
     private error: ErrorService,
     private modal: NgbModal,
     private el: ElementRef,

@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { ToastrService } from 'ngx-toastr';
+import { ToastService } from '../toast/toast.service';
 
 @Component({
   selector: 'app-error-modal',
@@ -10,7 +10,7 @@ import { ToastrService } from 'ngx-toastr';
 })
 export class ErrorModalComponent {
   error?: string;
-  constructor(public activeModal: NgbActiveModal, private toastr: ToastrService) {
+  constructor(public activeModal: NgbActiveModal, private toastr: ToastService) {
   }
 
   async copy() {

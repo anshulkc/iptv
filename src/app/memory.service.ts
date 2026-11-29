@@ -2,7 +2,7 @@ import { Injectable } from "@angular/core";
 import { Source } from "./models/source";
 import { BehaviorSubject, Subject } from "rxjs";
 import { MatMenuTrigger } from "@angular/material/menu";
-import { ToastrService } from "ngx-toastr";
+import { ToastService } from "./toast/toast.service";
 import { ErrorService } from "./error.service";
 import { NgbModalRef } from "@ng-bootstrap/ng-bootstrap";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,7 +15,7 @@ import { SetNodeDTO } from "./models/setNodeDTO";
 })
 export class MemoryService {
   constructor(
-    private toastr: ToastrService,
+    private toastr: ToastService,
     private error: ErrorService,
   ) {
     invoke("is_container").then((val) => (this.IsContainer = val as boolean));

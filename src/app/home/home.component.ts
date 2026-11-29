@@ -10,13 +10,13 @@ import {
   ViewChildren,
 } from "@angular/core";
 import { Router } from "@angular/router";
-import { AllowIn, ShortcutInput } from "ng-keyboard-shortcuts";
+import { Shortcut, findShortcut, isTextEntry } from "../shortcuts/shortcuts";
 import { Subscription, debounce, filter, fromEvent, map, skip, tap, timer } from "rxjs";
 import { MemoryService } from "../memory.service";
 import { Channel } from "../models/channel";
 import { ViewMode } from "../models/viewMode";
 import { MediaType } from "../models/mediaType";
-import { ToastrService } from "ngx-toastr";
+import { ToastService } from "../toast/toast.service";
 import { FocusArea, FocusAreaPrefix } from "../models/focusArea";
 import { invoke } from "@tauri-apps/api/core";
 import { Source } from "../models/source";
@@ -89,7 +89,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   emptyMessage?: { title: string; hint?: string };
   private loadMoreObserver?: IntersectionObserver;
   private topObserver?: IntersectionObserver;
-  shortcuts: ShortcutInput[] = [];
+  shortcuts: Shortcut[] = [];
+  helpOpen = false;
   focus: number = 0;
   focusArea = FocusArea.Tiles;
   viewType = ViewMode.All;
@@ -123,7 +124,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   constructor(
     private router: Router,
     public memory: MemoryService,
-    public toast: ToastrService,
+    public toast: ToastService,
     private error: ErrorService,
     private modal: NgbModal,
     private zone: NgZone,
@@ -430,7 +431,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Search",
         description: "Go to search",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: (_) => this.focusSearch(),
       },
       {
@@ -463,7 +464,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Media Type Filters",
         description: "Enable/Disable livestreams",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => {
           this.chkLiveStream = !this.chkLiveStream;
           this.updateMediaTypes(MediaType.livestream);
@@ -474,7 +475,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Media Type Filters",
         description: "Enable/Disable movies",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => {
           this.chkMovie = !this.chkMovie;
           this.updateMediaTypes(MediaType.movie);
@@ -485,7 +486,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Media Type Filters",
         description: "Enable/Disable series",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => {
           this.chkSerie = !this.chkSerie;
           this.updateMediaTypes(MediaType.serie);
@@ -502,21 +503,21 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         key: "left",
         label: "Navigation",
         description: "Go left",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => await this.nav("ArrowLeft"),
       },
       {
         key: "right",
         label: "Navigation",
         description: "Go right",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => await this.nav("ArrowRight"),
       },
       {
         key: "up",
         label: "Navigation",
         description: "Go up",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         preventDefault: true,
         command: async (_) => await this.nav("ArrowUp"),
       },
@@ -524,7 +525,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         key: "down",
         label: "Navigation",
         description: "Go down",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         preventDefault: true,
         command: async (_) => await this.nav("ArrowDown"),
       },
@@ -775,9 +776,26 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     document.getElementById(id)?.focus();
   }
 
-  //Temporary solution because the ng-keyboard-shortcuts library doesn't seem to support ESC
   @HostListener("document:keydown", ["$event"])
   onKeyDown(event: KeyboardEvent) {
+    if (event.key == "F1") {
+      this.helpOpen = !this.helpOpen;
+      event.preventDefault();
+      return;
+    }
+    if (this.helpOpen) {
+      // The help overlay swallows keys; Escape or Back closes it.
+      if (event.key == "Escape" || event.key == "BrowserBack") {
+        this.helpOpen = false;
+        event.preventDefault();
+      }
+      return;
+    }
+    const shortcut = findShortcut(this.shortcuts, event, isTextEntry(event.target));
+    if (shortcut) {
+      if (shortcut.preventDefault) event.preventDefault();
+      shortcut.command(event);
+    }
     if (
       event.key == "Escape" ||
       event.key == "BrowserBack" ||

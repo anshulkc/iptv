@@ -1,5 +1,4 @@
-<ng-keyboard-shortcuts [shortcuts]="shortcuts"></ng-keyboard-shortcuts>
-<ng-keyboard-shortcuts-help [key]="'f1'" [closeKey]="'escape'" [title]="'Help'" />
+<app-shortcut-help *ngIf="helpOpen" [shortcuts]="shortcuts" (close)="helpOpen = false"></app-shortcut-help>
 <div #topMarker class="top-marker" aria-hidden="true"></div>
 <div class="mb-5">
   <button id="toolbar-4" type="button" class="icon-button settings" aria-label="Settings" title="Settings"

@@ -1,7 +1,7 @@
 import { Component, HostListener } from "@angular/core";
 import { Router } from "@angular/router";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
-import { ToastrService } from "ngx-toastr";
+import { ToastService } from "../toast/toast.service";
 import { invoke } from "@tauri-apps/api/core";
 import { SourceType } from "../models/sourceType";
 import { Source } from "../models/source";
@@ -19,7 +19,7 @@ import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-del
 export class SetupComponent {
   constructor(
     private nav: Router,
-    private toastr: ToastrService,
+    private toastr: ToastService,
     private modalService: NgbModal,
     public memory: MemoryService,
     private error: ErrorService,
