@@ -46,10 +46,7 @@ pub async fn play(
     record_path: Option<String>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<()> {
-    eprintln!(
-        "{} playing",
-        channel.url.as_ref().context("no channel url")?
-    );
+    channel.url.as_ref().context("no channel url")?;
     let source = channel
         .source_id
         .and_then(|id| {
@@ -59,8 +56,6 @@ pub async fn play(
         })
         .or(None);
     let args = get_play_args(&channel, record, record_path, &source)?;
-    eprintln!("with args: {:?}", args);
-
     if let Some(source) = source.as_ref() {
         _ = crate::utils::handle_max_streams(source, &state)
             .await
