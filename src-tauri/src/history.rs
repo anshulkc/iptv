@@ -6,8 +6,8 @@
 //!
 //! `channels.id` is reassigned by every source refresh, so an event identifies
 //! its item by a stable key instead: `(source_id, kind, item_key)`, where
-//! `item_key` is the provider's stream id when there is one and the channel
-//! name otherwise. `channel_id` is only a cached pointer; it is rebuilt by
+//! `item_key` is the provider's stream id when there is one and `n:` followed
+//! by the channel name otherwise. `channel_id` is only a cached pointer; it is rebuilt by
 //! [`relink_watch_events`] and never trusted without re-checking the key.
 
 use crate::{log::log, sql};
@@ -21,14 +21,16 @@ const KEEP_DAYS: i64 = 365;
 /// A play that ended in an error this quickly never really started.
 const FAILED_PLAY_MAX_SECS: i64 = 30;
 
-/// Stable key of channel `c`: the provider's stream id, else the name.
-const ITEM_KEY: &str = "COALESCE(CAST(c.stream_id AS TEXT), c.name)";
+/// Stable key of channel `c`: the provider's stream id as text, else the name
+/// prefixed with `n:` so a channel called "24" cannot be mistaken for stream 24.
+const ITEM_KEY: &str = "COALESCE(CAST(c.stream_id AS TEXT), 'n:' || c.name)";
 /// Kind of channel `c`: episodes are stored as movies with a `series_id`.
 const ITEM_KIND: &str = "CASE WHEN c.series_id IS NOT NULL THEN 3 ELSE c.media_type END";
 
 /// Schema for the watch history, applied as one migration step in `sql.rs`.
 ///
 /// `kind`: 0 live, 1 movie, 3 episode (a series container is never played).
+/// `item_key`: the stream id as text, or `n:` + name when there is none.
 /// `local_slot`: weekday * 24 + hour in local time at the start of the play,
 /// 0..=167 with 0 = Sunday. It is stored, not derived, so a later timezone or
 /// DST change does not rewrite habits.
@@ -149,6 +151,57 @@ pub fn prune() {
 pub fn delete_source_events(source_id: i64) -> Result<()> {
     delete_events_of_source(&*sql::get_conn()?, source_id)?;
     Ok(())
+}
+
+/// Points events back at their channel rows. `scope` is an extra SQL
+/// condition on `watch_events` that binds `?1`.
+///
+/// Two passes: by stream id (uses `index_channels_stream_id`), then by name
+/// for whatever is still unlinked and has no stream id. Episodes must also
+/// belong to the event's series, because episode titles repeat across series.
+fn relink(conn: &Connection, scope: &str, param: i64) -> Result<usize> {
+    let by_stream_id = conn.execute(
+        &format!(
+            r#"
+            UPDATE watch_events SET channel_id = (
+              SELECT c.id FROM channels c
+              WHERE c.stream_id = CAST(watch_events.item_key AS INTEGER)
+                AND CAST(c.stream_id AS TEXT) = watch_events.item_key
+                AND c.source_id = watch_events.source_id
+                AND {ITEM_KIND} = watch_events.kind
+              LIMIT 1)
+            WHERE {scope}
+            "#
+        ),
+        params![param],
+    )?;
+    conn.execute(
+        &format!(
+            r#"
+            UPDATE watch_events SET channel_id = (
+              SELECT c.id FROM channels c
+              WHERE c.name = substr(watch_events.item_key, 3)
+                AND c.stream_id IS NULL
+                AND c.source_id = watch_events.source_id
+                AND {ITEM_KIND} = watch_events.kind
+                AND (watch_events.kind <> 3 OR c.series_id = watch_events.series_id)
+              LIMIT 1)
+            WHERE channel_id IS NULL AND item_key LIKE 'n:%' AND {scope}
+            "#
+        ),
+        params![param],
+    )?;
+    Ok(by_stream_id)
+}
+
+/// Re-links every event of `source_id` to the freshly imported channel rows.
+///
+/// A refresh deletes and re-inserts a source's channels, which reassigns
+/// their ids. Call this in the refresh transaction, after the channels are
+/// back. Events whose item no longer exists keep a NULL `channel_id` and are
+/// linked again if the item returns. Returns the number of events examined.
+pub fn relink_watch_events(conn: &Connection, source_id: i64) -> Result<usize> {
+    relink(conn, "source_id = ?1", source_id)
 }
 
 /// Applies [`MIGRATION`] to `conn`. Only tests need this; the app goes through

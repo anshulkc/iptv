@@ -152,7 +152,7 @@ fn event_uses_stream_id_then_name_as_key() {
         .collect();
     assert_eq!(
         keys,
-        ["0|555|-|-|-", "1|Local file|-|-|-", "3|Show 77 S02E02|77|2|2"]
+        ["0|555|-|-|-", "1|n:Local file|-|-|-", "3|n:Show 77 S02E02|77|2|2"]
     );
 }
 
@@ -195,4 +195,121 @@ fn local_slot_is_weekday_times_24_plus_hour() {
     let saturday = Local.with_ymd_and_hms(2026, 12, 5, 23, 59, 0).unwrap();
     assert_eq!(local_slot(&sunday), 0);
     assert_eq!(local_slot(&saturday), 167);
+}
+
+type ChannelRow = (i64, String, u8, Option<i64>, Option<i64>, bool);
+
+/// What a refresh does to a source: every channel row is deleted and
+/// re-inserted, so ids change. `rename` lets a test change names on the way.
+fn refresh(conn: &Connection, id_shift: i64, rename: impl Fn(&str) -> String) {
+    let rows: Vec<ChannelRow> = conn
+        .prepare(
+            "SELECT id, name, media_type, stream_id, group_id, favorite FROM channels
+             WHERE series_id IS NULL ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    conn.execute_batch("DELETE FROM channels; DELETE FROM seasons;").unwrap();
+    for (id, name, media_type, stream_id, group_id, favorite) in rows {
+        add_channel(conn, id + id_shift, &rename(&name), media_type, stream_id, group_id, favorite);
+    }
+}
+
+fn linked_name(conn: &Connection, event_id: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT c.name FROM watch_events e LEFT JOIN channels c ON c.id = e.channel_id WHERE e.id = ?1",
+        params![event_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn relink_follows_stream_id_through_rename_and_new_ids() {
+    let conn = db();
+    add_channel(&conn, 10, "US - ESPN+ 001 : A @ B", 0, Some(555), None, false);
+    add_channel(&conn, 11, "US - CNN HD", 0, Some(556), None, false);
+    // Same stream id in another media type must not be confused with the live one.
+    add_channel(&conn, 12, "Some movie", 1, Some(555), None, false);
+    let espn = watch(&conn, 10, NOW, 0, 600);
+    let cnn = watch(&conn, 11, NOW, 0, 600);
+    let movie = watch(&conn, 12, NOW, 0, 600);
+
+    refresh(&conn, 1_000, |name| name.replace("A @ B", "C @ D"));
+    // Before relinking every cached pointer is dangling.
+    assert_eq!(linked_name(&conn, espn), None);
+    assert_eq!(relink_watch_events(&conn, 1).unwrap(), 3);
+
+    assert_eq!(linked_name(&conn, espn).as_deref(), Some("US - ESPN+ 001 : C @ D"));
+    assert_eq!(linked_name(&conn, cnn).as_deref(), Some("US - CNN HD"));
+    assert_eq!(linked_name(&conn, movie).as_deref(), Some("Some movie"));
+}
+
+#[test]
+fn relink_falls_back_to_name_and_clears_missing_items() {
+    let conn = db();
+    add_channel(&conn, 10, "M3U channel", 0, None, None, false);
+    add_channel(&conn, 11, "Gone soon", 0, None, None, false);
+    // A channel whose name is all digits must not match another row's stream id.
+    add_channel(&conn, 12, "24", 0, None, None, false);
+    add_channel(&conn, 13, "Other", 0, Some(24), None, false);
+    let kept = watch(&conn, 10, NOW, 0, 600);
+    let gone = watch(&conn, 11, NOW, 0, 600);
+    let digits = watch(&conn, 12, NOW, 0, 600);
+
+    refresh(&conn, 500, |name| name.to_string());
+    conn.execute("DELETE FROM channels WHERE name = 'Gone soon'", []).unwrap();
+    relink_watch_events(&conn, 1).unwrap();
+
+    assert_eq!(linked_name(&conn, kept).as_deref(), Some("M3U channel"));
+    assert_eq!(linked_name(&conn, gone), None);
+    assert_eq!(linked_name(&conn, digits).as_deref(), Some("24"));
+    // The event itself survives, so it links again if the item comes back.
+    add_channel(&conn, 900, "Gone soon", 0, None, None, false);
+    relink_watch_events(&conn, 1).unwrap();
+    assert_eq!(linked_name(&conn, gone).as_deref(), Some("Gone soon"));
+}
+
+#[test]
+fn relink_only_touches_the_given_source() {
+    let conn = db();
+    conn.execute("INSERT INTO sources (id, name, enabled) VALUES (2, 'other', 1)", []).unwrap();
+    add_channel(&conn, 10, "A", 0, Some(1), None, false);
+    conn.execute(
+        "INSERT INTO channels (id, name, url, media_type, source_id, favorite, stream_id, hidden)
+         VALUES (20, 'B', 'test://20', 0, 2, 0, 1, 0)",
+        [],
+    )
+    .unwrap();
+    let a = watch(&conn, 10, NOW, 0, 600);
+    let b = watch(&conn, 20, NOW, 0, 600);
+    assert_eq!(relink_watch_events(&conn, 2).unwrap(), 1);
+    assert_eq!(linked_name(&conn, a).as_deref(), Some("A"));
+    assert_eq!(linked_name(&conn, b).as_deref(), Some("B"));
+}
+
+#[test]
+fn episodes_relink_by_name_within_their_series() {
+    let conn = db();
+    add_season(&conn, 77, 1, 100, 2);
+    add_season(&conn, 78, 1, 200, 2);
+    conn.execute("UPDATE channels SET name = 'Episode 1' WHERE episode_num = 1", []).unwrap();
+    let event = watch(&conn, 200, NOW, 0, 600);
+    // Episodes are wiped by a refresh and come back with new ids when the series is reopened.
+    conn.execute_batch("DELETE FROM channels; DELETE FROM seasons;").unwrap();
+    relink_watch_events(&conn, 1).unwrap();
+    assert_eq!(linked_name(&conn, event), None);
+    add_season(&conn, 77, 1, 300, 2);
+    add_season(&conn, 78, 1, 400, 2);
+    conn.execute("UPDATE channels SET name = 'Episode 1' WHERE episode_num = 1", []).unwrap();
+    relink_watch_events(&conn, 1).unwrap();
+    let id: i64 = conn
+        .query_row("SELECT channel_id FROM watch_events WHERE id = ?1", params![event], |r| r.get(0))
+        .unwrap();
+    assert_eq!(id, 400);
 }
