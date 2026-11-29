@@ -1,8 +1,8 @@
 use crate::settings::get_default_record_path;
-use crate::types::{AppState, ChannelHttpHeaders, Source};
+use crate::types::{AppState, ChannelHttpHeaders, Settings, Source};
 use crate::utils::{find_macos_bin, get_bin};
 use crate::{log, sql};
-use crate::{media_type, settings::get_settings, types::Channel};
+use crate::{media_type, settings::get_settings, source_type, types::Channel};
 use anyhow::{Context, Result};
 use chrono::Local;
 
@@ -33,6 +33,10 @@ const ARG_HWDEC: &str = "--hwdec=auto";
 const ARG_GPU_NEXT: &str = "--vo=gpu-next";
 const ARG_GPU_PROFILE_HIGH_QUALITY: &str = "--profile=high-quality";
 const ARG_NO_RESUME_PLAYBACK: &str = "--no-resume-playback";
+const ARG_FORCE_WINDOW: &str = "--force-window=immediate";
+const ARG_LIVE_ANALYZE_DURATION: &str = "--demuxer-lavf-analyzeduration=0.1";
+const ARG_LIVE_RECONNECT: &str = "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4";
+const ARG_NO_YTDL: &str = "--ytdl=no";
 const MPV_BIN_NAME: &str = "mpv";
 const YTDLP_BIN_NAME: &str = "yt-dlp";
 const HTTP_ORIGIN: &str = "origin:";
@@ -135,23 +139,86 @@ pub async fn cancel_play(
     Ok(())
 }
 
+/// Everything `build_play_args` needs, gathered up front so the builder itself
+/// does no I/O and can be unit tested.
+struct PlayArgsInput<'a> {
+    channel: &'a Channel,
+    settings: &'a Settings,
+    headers: Option<ChannelHttpHeaders>,
+    source: Option<&'a Source>,
+    /// URLs of the episodes that follow `channel` in its season.
+    next_episodes: Vec<String>,
+    /// Fully resolved output file when recording.
+    record_path: Option<String>,
+    /// Path handed to mpv's ytdl hook (macOS, when mpv is not on PATH).
+    ytdlp_path: Option<String>,
+    /// User supplied mpv parameters, already split. Always emitted last.
+    extra_params: Vec<String>,
+}
+
 fn get_play_args(
     channel: &Channel,
     record: bool,
     record_path: Option<String>,
     source: &Option<Source>,
 ) -> Result<Vec<String>> {
-    let mut args = Vec::new();
     let settings = get_settings()?;
     let headers = sql::get_channel_headers_by_id(channel.id.context("no channel id?")?)?;
+    let next_episodes = if channel.episode_num.is_some() {
+        sql::find_all_episodes_after(channel)?
+    } else {
+        Vec::new()
+    };
+    let record_path = if record {
+        Some(if let Some(p) = record_path {
+            p
+        } else if let Some(p) = settings.recording_path.clone().map(get_path) {
+            p
+        } else {
+            get_path(get_default_record_path()?)
+        })
+    } else {
+        None
+    };
+    let ytdlp_path = (OS == "macos" && *MPV_PATH != MPV_BIN_NAME).then(|| YTDLP_PATH.clone());
+    let extra_params = match settings.mpv_params.as_deref() {
+        #[cfg(not(target_os = "windows"))]
+        Some(mpv_params) => shell_words::split(mpv_params)?,
+        #[cfg(target_os = "windows")]
+        Some(mpv_params) => winsplit::split(mpv_params),
+        None => Vec::new(),
+    };
+    build_play_args(PlayArgsInput {
+        channel,
+        settings: &settings,
+        headers,
+        source: source.as_ref(),
+        next_episodes,
+        record_path,
+        ytdlp_path,
+        extra_params,
+    })
+}
+
+fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
+    let PlayArgsInput {
+        channel,
+        settings,
+        headers,
+        source,
+        next_episodes,
+        record_path,
+        ytdlp_path,
+        mut extra_params,
+    } = input;
+    let is_live = channel.media_type == media_type::LIVESTREAM;
+    let mut args = Vec::new();
     args.push(channel.url.clone().context("no url")?);
     if channel.episode_num.is_some() {
-        for url in sql::find_all_episodes_after(channel)? {
-            args.push(url);
-        }
+        args.extend(next_episodes);
         args.push(ARG_NO_RESUME_PLAYBACK.to_string());
     }
-    if channel.media_type != media_type::LIVESTREAM {
+    if !is_live {
         args.push(ARG_SAVE_POSITION_ON_QUIT.to_string());
     }
     if settings.use_stream_caching == Some(false) {
@@ -165,24 +232,28 @@ fn get_play_args(
         args.push(ARG_GPU_NEXT.to_string());
         args.push(ARG_GPU_PROFILE_HIGH_QUALITY.to_string());
     }
-    if record {
-        let path = if let Some(p) = record_path {
-            p
-        } else if let Some(p) = settings.recording_path.map(get_path) {
-            p
-        } else {
-            get_path(get_default_record_path()?)
-        };
+    if let Some(path) = record_path {
         args.push(format!("{ARG_RECORD}{path}"));
     }
-    if OS == "macos" && *MPV_PATH != MPV_BIN_NAME {
-        args.push(format!("{}{}", ARG_YTDLP_PATH, *YTDLP_PATH));
+    if let Some(ytdlp_path) = ytdlp_path {
+        args.push(format!("{ARG_YTDLP_PATH}{ytdlp_path}"));
     }
     args.push(format!("{}{}", ARG_TITLE, channel.name));
     args.push(ARG_MSG_LEVEL.to_string());
-    if channel.media_type == media_type::LIVESTREAM {
+    // Show the window at once instead of only after the first decoded frame.
+    args.push(ARG_FORCE_WINDOW.to_string());
+    if is_live {
         args.push(ARG_PREFETCH_PLAYLIST.to_string());
         args.push(ARG_LOOP_PLAYLIST.to_string());
+        // Bound stream analysis: up to ~0.6s faster to first frame on
+        // providers that do not burst data at connect.
+        args.push(ARG_LIVE_ANALYZE_DURATION.to_string());
+        args.push(ARG_LIVE_RECONNECT.to_string());
+    }
+    if source.is_some_and(|s| s.source_type == source_type::XTREAM) {
+        // Xtream URLs are direct media. Without this a failed stream is retried
+        // through yt-dlp, which delays the error by several seconds.
+        args.push(ARG_NO_YTDL.to_string());
     }
     if let Some(volume) = settings.volume {
         args.push(format!("{ARG_VOLUME}{volume}"));
@@ -190,20 +261,15 @@ fn get_play_args(
     if headers.is_some() || source.is_some() {
         set_headers(headers, &mut args, source);
     }
-    if let Some(mpv_params) = settings.mpv_params {
-        #[cfg(not(target_os = "windows"))]
-        let mut params = shell_words::split(&mpv_params)?;
-        #[cfg(target_os = "windows")]
-        let mut params = winsplit::split(&mpv_params);
-        args.append(&mut params);
-    }
+    // User parameters stay last so they override everything above.
+    args.append(&mut extra_params);
     Ok(args)
 }
 
 fn set_headers(
     headers: Option<ChannelHttpHeaders>,
     args: &mut Vec<String>,
-    source: &Option<Source>,
+    source: Option<&Source>,
 ) {
     let headers = headers.unwrap_or_default();
     let mut headers_vec: Vec<String> = Vec::with_capacity(2);
@@ -215,7 +281,7 @@ fn set_headers(
     }
     if let Some(user_agent) = headers
         .user_agent
-        .or_else(|| source.as_ref().and_then(|f| f.stream_user_agent.clone()))
+        .or_else(|| source.and_then(|f| f.stream_user_agent.clone()))
     {
         args.push(format!("{ARG_USER_AGENT}{user_agent}"));
     }
@@ -240,4 +306,177 @@ fn get_file_name() -> String {
     let current_time = Local::now();
     let formatted_time = current_time.format("%Y-%m-%d-%H-%M-%S").to_string();
     format!("{formatted_time}.mp4")
+}
+
+#[cfg(test)]
+mod test_mpv {
+    use super::*;
+
+    fn channel(media_type: u8) -> Channel {
+        Channel {
+            id: Some(1),
+            name: "News, 24/7: HD".to_string(),
+            url: Some("http://example.invalid/live/1.ts".to_string()),
+            group: None,
+            image: None,
+            media_type,
+            source_id: Some(7),
+            series_id: None,
+            group_id: None,
+            favorite: false,
+            stream_id: None,
+            tv_archive: None,
+            season_id: None,
+            episode_num: None,
+            hidden: Some(false),
+        }
+    }
+
+    fn settings() -> Settings {
+        Settings {
+            recording_path: None,
+            mpv_params: None,
+            use_stream_caching: None,
+            default_view: None,
+            volume: None,
+            refresh_on_start: None,
+            restream_port: None,
+            enable_tray_icon: None,
+            zoom: None,
+            default_sort: None,
+            enable_hwdec: None,
+            always_ask_save: None,
+            enable_gpu: None,
+        }
+    }
+
+    fn source(source_type: u8) -> Source {
+        Source {
+            id: Some(7),
+            name: "src".to_string(),
+            url: None,
+            url_origin: None,
+            username: None,
+            password: None,
+            source_type,
+            use_tvg_id: None,
+            enabled: true,
+            user_agent: None,
+            max_streams: None,
+            stream_user_agent: None,
+            last_updated: None,
+        }
+    }
+
+    fn input<'a>(
+        channel: &'a Channel,
+        settings: &'a Settings,
+        source: Option<&'a Source>,
+    ) -> PlayArgsInput<'a> {
+        PlayArgsInput {
+            channel,
+            settings,
+            headers: None,
+            source,
+            next_episodes: Vec::new(),
+            record_path: None,
+            ytdlp_path: None,
+            extra_params: Vec::new(),
+        }
+    }
+
+    fn has(args: &[String], arg: &str) -> bool {
+        args.iter().any(|a| a == arg)
+    }
+
+    fn has_prefix(args: &[String], prefix: &str) -> bool {
+        args.iter().any(|a| a.starts_with(prefix))
+    }
+
+    #[test]
+    fn url_is_first_and_user_params_are_last() {
+        let (c, s, src) = (channel(media_type::LIVESTREAM), settings(), source(source_type::XTREAM));
+        let mut i = input(&c, &s, Some(&src));
+        i.extra_params = vec!["--force-window=no".to_string(), "--volume=5".to_string()];
+        i.headers = Some(ChannelHttpHeaders {
+            user_agent: Some("UA".to_string()),
+            referrer: Some("http://r".to_string()),
+            ..Default::default()
+        });
+        let args = build_play_args(i).unwrap();
+        assert_eq!(args[0], "http://example.invalid/live/1.ts");
+        assert_eq!(&args[args.len() - 2..], ["--force-window=no", "--volume=5"]);
+        // every built-in option comes before the user's, so the user's wins
+        let builtin = args.iter().position(|a| a == ARG_FORCE_WINDOW).unwrap();
+        assert!(builtin < args.len() - 2);
+        assert!(has(&args, "--user-agent=UA"));
+        assert!(has(&args, "--http-header-fields=referer:http://r"));
+    }
+
+    #[test]
+    fn live_gets_fast_start_and_reconnect_flags() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let args = build_play_args(input(&c, &s, None)).unwrap();
+        for arg in [
+            ARG_FORCE_WINDOW,
+            ARG_LIVE_ANALYZE_DURATION,
+            ARG_LIVE_RECONNECT,
+            ARG_PREFETCH_PLAYLIST,
+            ARG_LOOP_PLAYLIST,
+        ] {
+            assert!(has(&args, arg), "missing {arg}");
+        }
+        assert!(!has(&args, ARG_SAVE_POSITION_ON_QUIT));
+    }
+
+    #[test]
+    fn vod_keeps_full_probing_and_saves_position() {
+        let (c, s) = (channel(media_type::MOVIE), settings());
+        let args = build_play_args(input(&c, &s, None)).unwrap();
+        assert!(has(&args, ARG_FORCE_WINDOW));
+        assert!(has(&args, ARG_SAVE_POSITION_ON_QUIT));
+        for arg in [ARG_LIVE_ANALYZE_DURATION, ARG_LIVE_RECONNECT, ARG_LOOP_PLAYLIST] {
+            assert!(!has(&args, arg), "unexpected {arg}");
+        }
+    }
+
+    #[test]
+    fn ytdl_is_disabled_only_for_xtream_sources() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let xtream = source(source_type::XTREAM);
+        let m3u = source(source_type::M3U);
+        let custom = source(source_type::CUSTOM);
+        assert!(has(&build_play_args(input(&c, &s, Some(&xtream))).unwrap(), ARG_NO_YTDL));
+        assert!(!has(&build_play_args(input(&c, &s, Some(&m3u))).unwrap(), ARG_NO_YTDL));
+        assert!(!has(&build_play_args(input(&c, &s, Some(&custom))).unwrap(), ARG_NO_YTDL));
+        assert!(!has(&build_play_args(input(&c, &s, None)).unwrap(), ARG_NO_YTDL));
+    }
+
+    #[test]
+    fn episodes_are_queued_after_the_first_url() {
+        let (mut c, s) = (channel(media_type::SERIE), settings());
+        c.episode_num = Some(2);
+        let mut i = input(&c, &s, None);
+        i.next_episodes = vec!["http://e/3.mkv".to_string(), "http://e/4.mkv".to_string()];
+        let args = build_play_args(i).unwrap();
+        assert_eq!(&args[1..4], ["http://e/3.mkv", "http://e/4.mkv", ARG_NO_RESUME_PLAYBACK]);
+    }
+
+    #[test]
+    fn recording_and_settings_flags() {
+        let (c, mut s) = (channel(media_type::LIVESTREAM), settings());
+        s.use_stream_caching = Some(false);
+        s.enable_hwdec = Some(false);
+        s.enable_gpu = Some(true);
+        s.volume = Some(40);
+        let mut i = input(&c, &s, None);
+        i.record_path = Some("/tmp/out.mp4".to_string());
+        let args = build_play_args(i).unwrap();
+        assert!(has(&args, "--stream-record=/tmp/out.mp4"));
+        assert!(has(&args, "--cache=no"));
+        assert!(has(&args, "--volume=40"));
+        assert!(has(&args, ARG_GPU_NEXT));
+        assert!(!has(&args, ARG_HWDEC));
+        assert!(!has_prefix(&args, ARG_YTDLP_PATH));
+    }
 }
