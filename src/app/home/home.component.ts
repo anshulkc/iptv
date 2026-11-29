@@ -89,7 +89,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   focus: number = 0;
   focusArea = FocusArea.Tiles;
   viewType = ViewMode.All;
-  currentWindowSize: number = window.innerWidth;
   subscriptions: Subscription[] = [];
   filters?: Filters;
   chkLiveStream = true;
@@ -612,17 +611,18 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   async nav(key: string) {
     if (this.searchFocused()) return;
-    let lowSize = this.currentWindowSize < 768;
     if (this.memory.currentContextMenu?.menuOpen || this.memory.ModalRef) {
       return;
     }
+    // The view-mode and filter rows rely on a step of 3 to leave their row.
+    const rowStep = this.focusArea == FocusArea.Tiles ? this.tileColumns() : 3;
     let tmpFocus = 0;
     switch (key) {
       case "ArrowUp":
-        tmpFocus -= 3;
+        tmpFocus -= rowStep;
         break;
       case "ArrowDown":
-        tmpFocus += 3;
+        tmpFocus += rowStep;
         break;
       case "ShiftTab":
       case "ArrowLeft":
@@ -634,7 +634,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         break;
     }
     let goOverSize = this.shortFiltersMode() ? 1 : 2;
-    if (lowSize && tmpFocus % 3 == 0 && this.focusArea == FocusArea.Tiles) tmpFocus / 3;
     tmpFocus += this.focus;
     if (tmpFocus < 0) {
       this.changeFocusArea(false);
@@ -656,6 +655,20 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         document.getElementById(`${FocusAreaPrefix[this.focusArea]}${this.focus}`)?.focus();
       }, 0);
     }
+  }
+
+  /** How many tiles the grid currently shows per row (1 on narrow screens). */
+  private tileColumns(): number {
+    const first = document.getElementById(`${FocusAreaPrefix[FocusArea.Tiles]}0`);
+    if (!first) return 1;
+    const top = first.getBoundingClientRect().top;
+    let columns = 1;
+    while (columns < this.channels.length) {
+      const next = document.getElementById(`${FocusAreaPrefix[FocusArea.Tiles]}${columns}`);
+      if (!next || Math.abs(next.getBoundingClientRect().top - top) > 1) break;
+      columns++;
+    }
+    return columns;
   }
 
   shortFiltersMode() {
