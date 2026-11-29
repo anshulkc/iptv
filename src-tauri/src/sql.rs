@@ -1687,6 +1687,122 @@ pub fn delete_orphan_groups(tx: &Transaction, source_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Page cache given to a connection while it bulk loads, in KiB.
+const BULK_CACHE_KIB: i64 = 256 * 1024;
+/// Below this many rows an import is not worth rebuilding indexes for.
+const BULK_MIN_ROWS: u64 = 5_000;
+
+/// Connection settings that were in place before `tune_for_bulk_load`.
+pub struct BulkLoadSettings {
+    cache_size: i64,
+    temp_store: i64,
+}
+
+/// Gives the connection a large page cache and in-memory temp storage.
+/// Must be called outside of a transaction. Undo with `restore_after_bulk_load`.
+pub fn tune_for_bulk_load(conn: &rusqlite::Connection) -> Result<BulkLoadSettings> {
+    let previous = BulkLoadSettings {
+        cache_size: conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?,
+        temp_store: conn.query_row("PRAGMA temp_store", [], |r| r.get(0))?,
+    };
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size = -{BULK_CACHE_KIB}; PRAGMA temp_store = MEMORY;"
+    ))?;
+    Ok(previous)
+}
+
+/// Puts back the settings saved by `tune_for_bulk_load` and releases the
+/// memory the large cache was holding, so the pooled connection goes back to
+/// its normal footprint.
+pub fn restore_after_bulk_load(conn: &rusqlite::Connection, previous: BulkLoadSettings) {
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size = {}; PRAGMA temp_store = {}; PRAGMA shrink_memory;",
+        previous.cache_size, previous.temp_store
+    ))
+    .unwrap_or_else(|e| log(format!("Failed to restore connection settings: {:?}", e)));
+}
+
+/// Runs `f` on a pooled connection tuned for a bulk load. The connection
+/// settings are restored whether `f` succeeds or not.
+pub fn with_bulk_conn<F, T>(f: F) -> Result<T>
+where
+    F: FnOnce(&mut rusqlite::Connection) -> Result<T>,
+{
+    let mut conn = get_conn()?;
+    let previous = tune_for_bulk_load(&conn)?;
+    let result = f(&mut conn);
+    restore_after_bulk_load(&conn, previous);
+    result
+}
+
+/// Whether an import of `incoming` rows into `source_id` should drop the
+/// secondary channel indexes and rebuild them afterwards.
+///
+/// Rebuilding costs time proportional to the whole table, so it only pays off
+/// when the importing source accounts for most of the rows, and when there
+/// are enough rows for it to matter.
+pub fn should_bulk_load(tx: &Transaction, source_id: i64, incoming: u64) -> Result<bool> {
+    let (own, others): (u64, u64) = tx.query_row(
+        r#"
+        SELECT
+            COALESCE(SUM(source_id IS ?1), 0),
+            COALESCE(SUM(source_id IS NOT ?1), 0)
+        FROM channels
+    "#,
+        params![source_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let rewritten = incoming.max(own);
+    Ok(rewritten >= BULK_MIN_ROWS && rewritten >= others)
+}
+
+/// Drops every non-unique index on `channels` and returns the statements that
+/// recreate them. Unique indexes stay, the upsert in `insert_channel` needs
+/// its conflict target.
+///
+/// The definitions are read from the database rather than listed here, so
+/// this keeps working when migrations add or remove indexes.
+///
+/// Index changes are transactional: if the import fails and `tx` is rolled
+/// back, the indexes come back with it. On the success path the caller must
+/// call `recreate_indexes` before committing.
+pub fn drop_secondary_channel_indexes(tx: &Transaction) -> Result<Vec<String>> {
+    let indexes: Vec<(String, String)> = tx
+        .prepare(
+            r#"
+            SELECT name, sql
+            FROM sqlite_master
+            WHERE type = 'index'
+            AND tbl_name = 'channels'
+            AND sql IS NOT NULL
+        "#,
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut dropped = Vec::new();
+    for (name, sql) in indexes {
+        let is_unique = sql
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|word| word.eq_ignore_ascii_case("UNIQUE"));
+        if is_unique {
+            continue;
+        }
+        tx.execute_batch(&format!("DROP INDEX \"{}\";", name.replace('"', "\"\"")))?;
+        dropped.push(sql);
+    }
+    Ok(dropped)
+}
+
+/// Recreates the indexes dropped by `drop_secondary_channel_indexes`.
+pub fn recreate_indexes(tx: &Transaction, definitions: &[String]) -> Result<()> {
+    for sql in definitions {
+        tx.execute_batch(sql)
+            .with_context(|| format!("Failed to recreate index: {sql}"))?;
+    }
+    Ok(())
+}
+
 /// Final schema (all migrations applied) for tests that need a database but
 /// must never touch the user's real one.
 #[cfg(test)]
@@ -1997,4 +2113,96 @@ pub fn update_source_last_updated(source_id: i64) -> Result<()> {
         params![chrono::Utc::now().timestamp(), source_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod test_bulk_load {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn channel_indexes(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'channels' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+
+    fn add_channels(conn: &Connection, source_id: i64, count: u64) {
+        conn.execute(
+            "INSERT OR IGNORE INTO sources (id, name) VALUES (?1, 'source ' || ?1)",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            r#"
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+            INSERT INTO channels (name, source_id, media_type, url)
+            SELECT 'channel ' || i, ?1, 0, 'u' || i FROM n
+            "#,
+            params![source_id, count],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn indexes_are_dropped_and_recreated_identically() {
+        let mut conn = create_test_db();
+        let before = channel_indexes(&conn);
+        let tx = conn.transaction().unwrap();
+        let dropped = drop_secondary_channel_indexes(&tx).unwrap();
+        assert!(!dropped.is_empty());
+        let remaining = channel_indexes(&tx);
+        assert!(!remaining.is_empty(), "unique indexes must stay");
+        assert!(remaining.iter().all(|(_, sql)| sql.contains("UNIQUE")));
+        assert_eq!(remaining.len() + dropped.len(), before.len());
+        recreate_indexes(&tx, &dropped).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(channel_indexes(&conn), before);
+    }
+
+    #[test]
+    fn rollback_restores_dropped_indexes() {
+        let mut conn = create_test_db();
+        let before = channel_indexes(&conn);
+        {
+            let tx = conn.transaction().unwrap();
+            drop_secondary_channel_indexes(&tx).unwrap();
+            // dropped without commit, as a failed import does
+        }
+        assert_eq!(channel_indexes(&conn), before);
+    }
+
+    #[test]
+    fn bulk_load_only_when_the_source_owns_most_rows() {
+        let mut conn = create_test_db();
+        add_channels(&conn, 1, BULK_MIN_ROWS);
+        add_channels(&conn, 2, 10);
+        let tx = conn.transaction().unwrap();
+        // refresh of the big source, and first import of a big one
+        assert!(should_bulk_load(&tx, 1, BULK_MIN_ROWS).unwrap());
+        assert!(should_bulk_load(&tx, 3, 2 * BULK_MIN_ROWS).unwrap());
+        // the small source must not trigger a rebuild of everybody's indexes
+        assert!(!should_bulk_load(&tx, 2, 20).unwrap());
+        assert!(!should_bulk_load(&tx, 3, BULK_MIN_ROWS - 1).unwrap());
+        // too small to matter, even when alone
+        assert!(!should_bulk_load(&tx, 2, 0).unwrap());
+    }
+
+    #[test]
+    fn connection_settings_are_restored() {
+        let conn = create_test_db();
+        let cache_size = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = cache_size(&conn);
+        let previous = tune_for_bulk_load(&conn).unwrap();
+        assert_eq!(cache_size(&conn), -BULK_CACHE_KIB);
+        restore_after_bulk_load(&conn, previous);
+        assert_eq!(cache_size(&conn), before);
+    }
 }
