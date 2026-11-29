@@ -1,6 +1,5 @@
 import { NgModule } from '@angular/core';
 import { BrowserModule } from '@angular/platform-browser';
-import { BrowserAnimationsModule } from '@angular/platform-browser/animations';
 import { AppRoutingModule } from './app-routing.module';
 import { AppComponent } from './app.component';
 import { NgbModalModule, NgbTooltipModule, NgbTypeaheadModule } from '@ng-bootstrap/ng-bootstrap';
@@ -31,6 +30,7 @@ import { RestreamModalComponent } from './restream-modal/restream-modal.componen
 import { SortButtonComponent } from './home/sort-button/sort-button.component';
 import { SortItemComponent } from './home/sort-button/sort-item/sort-item.component';
 import { DownloadManagerComponent } from './download-manager/download-manager.component';
+import { TileMenuComponent } from './home/tile-menu/tile-menu.component';
 
 import { TimeAgoPipe } from "./pipes/time-ago.pipe";
 import { TimeUntilPipe } from './pipes/time-until.pipe';
@@ -62,11 +62,11 @@ import { TimeUntilPipe } from './pipes/time-until.pipe';
     SortButtonComponent,
     SortItemComponent,
     DownloadManagerComponent,
+    TileMenuComponent,
   ],
   imports: [
     BrowserModule,
     FormsModule,
-    BrowserAnimationsModule,
     AppRoutingModule,
     NgbTooltipModule,
     ToastrModule.forRoot(),

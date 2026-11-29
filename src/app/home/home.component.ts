@@ -3,8 +3,11 @@ import {
   Component,
   ElementRef,
   HostListener,
+  NgZone,
   OnDestroy,
+  QueryList,
   ViewChild,
+  ViewChildren,
 } from "@angular/core";
 import { Router } from "@angular/router";
 import { AllowIn, ShortcutInput } from "ng-keyboard-shortcuts";
@@ -35,6 +38,7 @@ import { Stack } from "../models/stack";
 
 import { BulkActionType } from '../models/bulkActionType';
 import { LatestGuard, searchDebounceMs } from "./search-pipeline";
+import { ChannelTileComponent } from "../channel-tile/channel-tile.component";
 
 @Component({
   selector: "app-home",
@@ -75,11 +79,20 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   bulkActionType = BulkActionType;
   readonly mediaTypeEnum = MediaType;
   @ViewChild("search") search!: ElementRef;
+  @ViewChild("loadMoreSentinel") loadMoreSentinel!: ElementRef<HTMLElement>;
+  @ViewChild("topMarker") topMarker!: ElementRef<HTMLElement>;
+  @ViewChildren(ChannelTileComponent) tiles!: QueryList<ChannelTileComponent>;
+  @ViewChild("retryButton") retryButton?: ElementRef<HTMLButtonElement>;
+  readonly skeletonTiles = Array.from({ length: 12 });
+  /** Set when the last request failed; `more` tells which Retry applies. */
+  loadError?: { more: boolean; error: unknown };
+  emptyMessage?: { title: string; hint?: string };
+  private loadMoreObserver?: IntersectionObserver;
+  private topObserver?: IntersectionObserver;
   shortcuts: ShortcutInput[] = [];
   focus: number = 0;
   focusArea = FocusArea.Tiles;
   viewType = ViewMode.All;
-  currentWindowSize: number = window.innerWidth;
   subscriptions: Subscription[] = [];
   filters?: Filters;
   chkLiveStream = true;
@@ -88,11 +101,20 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   reachedMax = false;
   readonly PAGE_SIZE = 36;
   channelsVisible = true;
-  loading = false;
+  // True from the start so the first paint shows placeholders, not a blank page.
+  loading = true;
   private loadGuard = new LatestGuard();
   private lastQueryMs?: number;
   nodeStack: Stack = new Stack();
   showScrollTop = false;
+  /** Index of the focused toolbar icon, or null when focus is elsewhere. */
+  private toolbarIndex: number | null = null;
+  private readonly TOOLBAR_SIZE = 5;
+
+  /** Keeps a tile alive when a reload returns the same item again. */
+  trackChannel(_index: number, channel: Channel) {
+    return `${channel.media_type}:${channel.id}`;
+  }
 
   scrollToTop() {
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -104,6 +126,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     public toast: ToastrService,
     private error: ErrorService,
     private modal: NgbModal,
+    private zone: NgZone,
   ) {
     this.getSources();
   }
@@ -130,6 +153,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
                 keyboard: false,
               });
               this.memory.ModalRef.componentInstance.name = "WhatsNewModal";
+              // Without this the closed dialog keeps blocking arrow-key navigation.
+              const clear = () => (this.memory.ModalRef = undefined);
+              this.memory.ModalRef.result.then(clear, clear);
             }
           });
           sources
@@ -201,6 +227,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.subscriptions.push(
       this.memory.SetFocus.subscribe((focus) => {
         this.focus = focus;
+        this.focusArea = FocusArea.Tiles;
+        this.toolbarIndex = null;
       }),
     );
     this.subscriptions.push(
@@ -274,6 +302,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       page: page,
     };
     this.loading = true;
+    this.loadError = undefined;
     const started = performance.now();
     try {
       let channels: Channel[] = await invoke("search", { filters: request });
@@ -288,38 +317,90 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.channels = this.channels.concat(channels);
       }
       this.reachedMax = channels.length < this.PAGE_SIZE;
+      this.emptyMessage = this.channels.length == 0 ? this.describeEmpty(request) : undefined;
+      this.recheckLoadMore();
     } catch (e) {
       if (!this.loadGuard.isCurrent(token)) return;
-      this.error.handleError(e);
+      console.error(e);
+      this.loadError = { more: more, error: e };
+      // With no tiles there is nothing else for a remote to land on. Never
+      // take focus away from someone who is typing.
+      if (!more && this.channels.length == 0 && !this.searchFocused())
+        setTimeout(() => this.retryButton?.nativeElement.focus());
     }
     // Whatever was on screen stays on screen, including after a failure.
     this.channelsVisible = true;
     this.loading = false;
   }
 
-  checkScrollTop() {
-    const scrollPosition =
-      window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
-    this.showScrollTop = scrollPosition > 300;
+  showLoadErrorDetails() {
+    if (this.loadError) this.error.showDetails(this.loadError.error);
   }
 
-  async checkScrollEnd() {
-    if (this.reachedMax === true || this.loading === true) return;
-    const scrollHeight = document.documentElement.scrollHeight;
-    const scrollTop = window.scrollY || document.documentElement.scrollTop;
-    const clientHeight = window.innerHeight || document.documentElement.clientHeight;
-    if (scrollTop + clientHeight >= scrollHeight * 0.75) {
-      await this.loadMore();
+  private describeEmpty(request: Filters): { title: string; hint?: string } {
+    if (request.media_types.length == 0)
+      return { title: "Nothing to show", hint: "Turn on at least one media type above." };
+    if (request.query)
+      return {
+        title: `No results for "${request.query}"`,
+        hint: request.use_keywords
+          ? "Keyword search is on. Try fewer words, or turn it off."
+          : "Check the spelling, or try a shorter search.",
+      };
+    switch (request.view_type) {
+      case ViewMode.Favorites:
+        return { title: "No favorites yet", hint: "Open a channel's menu and choose Favorite." };
+      case ViewMode.History:
+        return { title: "Nothing watched yet" };
+      case ViewMode.Hidden:
+        return { title: "Nothing is hidden" };
+      default:
+        return { title: "Nothing to show here" };
     }
   }
 
-  @HostListener("window:scroll", ["$event"])
-  async scroll(event: any) {
-    this.checkScrollTop();
-    await this.checkScrollEnd();
+  /**
+   * Replaces a window scroll listener: the browser tells us when the end of
+   * the list comes within reach and when the top of the page leaves the view.
+   */
+  private observeScroll() {
+    this.loadMoreObserver = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        this.zone.run(() => {
+          if (this.reachedMax || this.loading || this.channels.length == 0) return;
+          this.loadMore();
+        });
+      },
+      { rootMargin: "0px 0px 400px 0px" },
+    );
+    this.loadMoreObserver.observe(this.loadMoreSentinel.nativeElement);
+    this.topObserver = new IntersectionObserver(
+      (entries) => {
+        const atTop = entries[entries.length - 1].isIntersecting;
+        if (this.showScrollTop !== !atTop) this.zone.run(() => (this.showScrollTop = !atTop));
+      },
+      { rootMargin: "300px 0px 0px 0px" },
+    );
+    this.topObserver.observe(this.topMarker.nativeElement);
+  }
+
+  /**
+   * An observer only reports changes. If the sentinel is still within reach
+   * after a page was added (tall window, short page), ask again.
+   */
+  private recheckLoadMore() {
+    if (!this.loadMoreObserver || this.reachedMax) return;
+    setTimeout(() => {
+      const sentinel = this.loadMoreSentinel?.nativeElement;
+      if (!sentinel || !this.loadMoreObserver) return;
+      this.loadMoreObserver.unobserve(sentinel);
+      this.loadMoreObserver.observe(sentinel);
+    });
   }
 
   ngAfterViewInit(): void {
+    this.observeScroll();
     this.addEvents().then((_) => _);
     this.subscriptions.push(
       fromEvent(this.search.nativeElement, "input")
@@ -411,6 +492,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         },
       },
       {
+        key: ["m", "shift + f10"],
+        label: "Navigation",
+        description: "Open the menu of the selected channel",
+        preventDefault: true,
+        command: (_) => this.openFocusedTileMenu(),
+      },
+      {
         key: "left",
         label: "Navigation",
         description: "Go left",
@@ -470,6 +558,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   focusSearch() {
+    this.toolbarIndex = null;
     if (this.searchFocused()) {
       this.selectFirstChannel();
       return;
@@ -536,19 +625,79 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.router.navigateByUrl("settings");
   }
 
+  /** Opens the action menu of whichever tile currently has keyboard focus. */
+  openFocusedTileMenu() {
+    if (this.memory.currentContextMenu?.menuOpen || this.memory.ModalRef) return;
+    const match = /^tile-(\d+)$/.exec(document.activeElement?.id ?? "");
+    if (!match) return;
+    const index = parseInt(match[1]);
+    this.tiles.find((tile) => tile.id === index)?.openMenuFromKeyboard();
+  }
+
+  private focusToolbar(index: number) {
+    this.toolbarIndex = Math.max(0, Math.min(this.TOOLBAR_SIZE - 1, index));
+    document.getElementById(`toolbar-${this.toolbarIndex}`)?.focus();
+  }
+
+  private focusViewModes() {
+    this.toolbarIndex = null;
+    this.focusArea = FocusArea.ViewMode;
+    this.focus = 0;
+    document.getElementById(`${FocusAreaPrefix[FocusArea.ViewMode]}0`)?.focus();
+  }
+
+  private navToolbar(key: string) {
+    const index = this.toolbarIndex ?? 0;
+    switch (key) {
+      case "ShiftTab":
+      case "ArrowLeft":
+        this.focusToolbar(index - 1);
+        break;
+      case "Tab":
+      case "ArrowRight":
+        this.focusToolbar(index + 1);
+        break;
+      case "ArrowUp":
+        this.toolbarIndex = null;
+        this.search.nativeElement.focus();
+        break;
+      case "ArrowDown":
+        this.focusViewModes();
+        break;
+    }
+  }
+
+  /**
+   * Rows from top to bottom: search box, toolbar icons (reload, sort,
+   * keywords, bulk actions, settings), view modes, media filters, tiles.
+   */
   async nav(key: string) {
-    if (this.searchFocused()) return;
-    let lowSize = this.currentWindowSize < 768;
+    if (this.searchFocused()) {
+      // Left/right/up stay with the text cursor; down leaves the box.
+      if (key == "ArrowDown") this.focusViewModes();
+      return;
+    }
     if (this.memory.currentContextMenu?.menuOpen || this.memory.ModalRef) {
       return;
     }
+    if (this.toolbarIndex !== null) {
+      this.navToolbar(key);
+      return;
+    }
+    if (this.focusArea != FocusArea.Tiles && (key == "ArrowUp" || key == "ArrowDown")) {
+      // The view-mode and filter rows are one row high: up/down leaves them.
+      if (key == "ArrowUp" && this.focusArea == FocusArea.ViewMode) this.focusToolbar(0);
+      else this.changeFocusArea(key == "ArrowDown");
+      return;
+    }
+    const rowStep = this.tileColumns();
     let tmpFocus = 0;
     switch (key) {
       case "ArrowUp":
-        tmpFocus -= 3;
+        tmpFocus -= rowStep;
         break;
       case "ArrowDown":
-        tmpFocus += 3;
+        tmpFocus += rowStep;
         break;
       case "ShiftTab":
       case "ArrowLeft":
@@ -560,7 +709,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         break;
     }
     let goOverSize = this.shortFiltersMode() ? 1 : 2;
-    if (lowSize && tmpFocus % 3 == 0 && this.focusArea == FocusArea.Tiles) tmpFocus / 3;
     tmpFocus += this.focus;
     if (tmpFocus < 0) {
       this.changeFocusArea(false);
@@ -584,6 +732,20 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  /** How many tiles the grid currently shows per row (1 on narrow screens). */
+  private tileColumns(): number {
+    const first = document.getElementById(`${FocusAreaPrefix[FocusArea.Tiles]}0`);
+    if (!first) return 1;
+    const top = first.getBoundingClientRect().top;
+    let columns = 1;
+    while (columns < this.channels.length) {
+      const next = document.getElementById(`${FocusAreaPrefix[FocusArea.Tiles]}${columns}`);
+      if (!next || Math.abs(next.getBoundingClientRect().top - top) > 1) break;
+      columns++;
+    }
+    return columns;
+  }
+
   shortFiltersMode() {
     return this.filters?.source_ids.findIndex((x) => this.memory.XtreamSourceIds.has(x)) == -1;
   }
@@ -601,6 +763,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   applyFocusArea(down: boolean) {
+    this.toolbarIndex = null;
     this.focus = down
       ? 0
       : this.focusArea == FocusArea.Filters
@@ -632,6 +795,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   selectFirstChannel() {
+    this.toolbarIndex = null;
     this.focusArea = FocusArea.Tiles;
     this.focus = 0;
     (document.getElementById("first")?.firstChild as HTMLElement)?.focus();
@@ -644,6 +808,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy() {
+    this.loadMoreObserver?.disconnect();
+    this.topObserver?.disconnect();
     this.subscriptions.forEach((x) => x.unsubscribe());
   }
 
