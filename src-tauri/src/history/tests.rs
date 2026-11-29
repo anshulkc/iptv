@@ -71,7 +71,8 @@ fn migration_applies_and_is_idempotent() {
 }
 
 /// 2026-11-29 12:00:00 UTC, a Sunday.
-const NOW: i64 = 1_796_040_000;
+const NOW: i64 = 1_795_953_600;
+const HOUR: i64 = 3_600;
 
 #[allow(clippy::too_many_arguments)]
 fn add_channel(
@@ -152,7 +153,11 @@ fn event_uses_stream_id_then_name_as_key() {
         .collect();
     assert_eq!(
         keys,
-        ["0|555|-|-|-", "1|n:Local file|-|-|-", "3|n:Show 77 S02E02|77|2|2"]
+        [
+            "0|555|-|-|-",
+            "1|n:Local file|-|-|-",
+            "3|n:Show 77 S02E02|77|2|2"
+        ]
     );
 }
 
@@ -209,14 +214,30 @@ fn refresh(conn: &Connection, id_shift: i64, rename: impl Fn(&str) -> String) {
         )
         .unwrap()
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    conn.execute_batch("DELETE FROM channels; DELETE FROM seasons;").unwrap();
+    conn.execute_batch("DELETE FROM channels; DELETE FROM seasons;")
+        .unwrap();
     for (id, name, media_type, stream_id, group_id, favorite) in rows {
-        add_channel(conn, id + id_shift, &rename(&name), media_type, stream_id, group_id, favorite);
+        add_channel(
+            conn,
+            id + id_shift,
+            &rename(&name),
+            media_type,
+            stream_id,
+            group_id,
+            favorite,
+        );
     }
 }
 
@@ -232,7 +253,15 @@ fn linked_name(conn: &Connection, event_id: i64) -> Option<String> {
 #[test]
 fn relink_follows_stream_id_through_rename_and_new_ids() {
     let conn = db();
-    add_channel(&conn, 10, "US - ESPN+ 001 : A @ B", 0, Some(555), None, false);
+    add_channel(
+        &conn,
+        10,
+        "US - ESPN+ 001 : A @ B",
+        0,
+        Some(555),
+        None,
+        false,
+    );
     add_channel(&conn, 11, "US - CNN HD", 0, Some(556), None, false);
     // Same stream id in another media type must not be confused with the live one.
     add_channel(&conn, 12, "Some movie", 1, Some(555), None, false);
@@ -245,7 +274,10 @@ fn relink_follows_stream_id_through_rename_and_new_ids() {
     assert_eq!(linked_name(&conn, espn), None);
     assert_eq!(relink_watch_events(&conn, 1).unwrap(), 3);
 
-    assert_eq!(linked_name(&conn, espn).as_deref(), Some("US - ESPN+ 001 : C @ D"));
+    assert_eq!(
+        linked_name(&conn, espn).as_deref(),
+        Some("US - ESPN+ 001 : C @ D")
+    );
     assert_eq!(linked_name(&conn, cnn).as_deref(), Some("US - CNN HD"));
     assert_eq!(linked_name(&conn, movie).as_deref(), Some("Some movie"));
 }
@@ -263,7 +295,8 @@ fn relink_falls_back_to_name_and_clears_missing_items() {
     let digits = watch(&conn, 12, NOW, 0, 600);
 
     refresh(&conn, 500, |name| name.to_string());
-    conn.execute("DELETE FROM channels WHERE name = 'Gone soon'", []).unwrap();
+    conn.execute("DELETE FROM channels WHERE name = 'Gone soon'", [])
+        .unwrap();
     relink_watch_events(&conn, 1).unwrap();
 
     assert_eq!(linked_name(&conn, kept).as_deref(), Some("M3U channel"));
@@ -278,7 +311,11 @@ fn relink_falls_back_to_name_and_clears_missing_items() {
 #[test]
 fn relink_only_touches_the_given_source() {
     let conn = db();
-    conn.execute("INSERT INTO sources (id, name, enabled) VALUES (2, 'other', 1)", []).unwrap();
+    conn.execute(
+        "INSERT INTO sources (id, name, enabled) VALUES (2, 'other', 1)",
+        [],
+    )
+    .unwrap();
     add_channel(&conn, 10, "A", 0, Some(1), None, false);
     conn.execute(
         "INSERT INTO channels (id, name, url, media_type, source_id, favorite, stream_id, hidden)
@@ -298,18 +335,648 @@ fn episodes_relink_by_name_within_their_series() {
     let conn = db();
     add_season(&conn, 77, 1, 100, 2);
     add_season(&conn, 78, 1, 200, 2);
-    conn.execute("UPDATE channels SET name = 'Episode 1' WHERE episode_num = 1", []).unwrap();
+    conn.execute(
+        "UPDATE channels SET name = 'Episode 1' WHERE episode_num = 1",
+        [],
+    )
+    .unwrap();
     let event = watch(&conn, 200, NOW, 0, 600);
     // Episodes are wiped by a refresh and come back with new ids when the series is reopened.
-    conn.execute_batch("DELETE FROM channels; DELETE FROM seasons;").unwrap();
+    conn.execute_batch("DELETE FROM channels; DELETE FROM seasons;")
+        .unwrap();
     relink_watch_events(&conn, 1).unwrap();
     assert_eq!(linked_name(&conn, event), None);
     add_season(&conn, 77, 1, 300, 2);
     add_season(&conn, 78, 1, 400, 2);
-    conn.execute("UPDATE channels SET name = 'Episode 1' WHERE episode_num = 1", []).unwrap();
+    conn.execute(
+        "UPDATE channels SET name = 'Episode 1' WHERE episode_num = 1",
+        [],
+    )
+    .unwrap();
     relink_watch_events(&conn, 1).unwrap();
     let id: i64 = conn
-        .query_row("SELECT channel_id FROM watch_events WHERE id = ?1", params![event], |r| r.get(0))
+        .query_row(
+            "SELECT channel_id FROM watch_events WHERE id = ?1",
+            params![event],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(id, 400);
+}
+
+// ---------------------------------------------------------------- home rows
+
+/// Sunday 20:00 local, expressed directly as a slot so tests do not depend on
+/// the machine's timezone.
+const SUNDAY_20: Clock = Clock {
+    now: NOW,
+    weekday: 0,
+    hour: 20,
+};
+
+fn slot(weekday: i64, hour: i64) -> i64 {
+    weekday * 24 + hour
+}
+
+fn add_group(conn: &Connection, id: i64, name: &str, media_type: u8) {
+    conn.execute(
+        "INSERT INTO groups (id, name, source_id, media_type, hidden) VALUES (?1, ?2, 1, ?3, 0)",
+        params![id, name, media_type],
+    )
+    .unwrap();
+}
+
+/// Three live categories of ten channels each (ids 101..=110, 201.., 301..),
+/// five movies (ids 401..=405) and series 77 (container id 500) with two
+/// seasons of three episodes (ids 510..=512 and 520..=522).
+fn library() -> Connection {
+    let conn = db();
+    for (group, name) in [(1, "News"), (2, "Sports"), (3, "Kids")] {
+        add_group(&conn, group, name, 0);
+        for n in 1..=10 {
+            let id = group * 100 + n;
+            add_channel(
+                &conn,
+                id,
+                &format!("{name} {n:02}"),
+                0,
+                Some(id + 9_000),
+                Some(group),
+                false,
+            );
+        }
+    }
+    add_group(&conn, 4, "Movies", 1);
+    for n in 1..=5 {
+        add_channel(
+            &conn,
+            400 + n,
+            &format!("Movie {n}"),
+            1,
+            Some(9_400 + n),
+            Some(4),
+            false,
+        );
+    }
+    conn.execute(
+        "INSERT INTO channels (id, name, url, media_type, source_id, favorite, hidden)
+         VALUES (500, 'Show 77', '77', 2, 1, 0, 0)",
+        [],
+    )
+    .unwrap();
+    add_season(&conn, 77, 1, 510, 3);
+    add_season(&conn, 77, 2, 520, 3);
+    conn
+}
+
+/// Watches `channel_id` once a day for `days` days ending yesterday, at
+/// `hour` local on whatever weekday that day is, for `secs` each time.
+fn watch_daily(conn: &Connection, channel_id: i64, days: i64, hour: i64, secs: i64) {
+    for d in 1..=days {
+        // NOW is a Sunday (weekday 0), so d days earlier is weekday (7 - d % 7) % 7.
+        let weekday = (7 - d % 7) % 7;
+        watch(conn, channel_id, NOW - d * DAY, slot(weekday, hour), secs);
+    }
+}
+
+fn row<'a>(rows: &'a [HomeRow], kind: &str) -> Option<&'a HomeRow> {
+    rows.iter().find(|r| r.kind == kind)
+}
+
+fn ids(channels: &[Channel]) -> Vec<i64> {
+    channels.iter().map(|c| c.id.unwrap()).collect()
+}
+
+#[test]
+fn empty_history_gives_no_rows() {
+    let conn = library();
+    assert_eq!(home_rows(&conn, SUNDAY_20).unwrap(), vec![]);
+}
+
+#[test]
+fn most_watched_ranks_recent_plays_above_old_and_ignores_zapping() {
+    let conn = library();
+    watch_daily(&conn, 101, 3, 20, 1_800); // 3 plays within 4 days: 300
+    watch_daily(&conn, 102, 2, 20, 1_800); // 2 plays within 4 days: 200
+    for d in 40..46 {
+        watch(&conn, 103, NOW - d * DAY, 0, 1_800); // 6 old plays at 30: 180
+    }
+    for _ in 0..50 {
+        watch(&conn, 104, NOW - HOUR, 0, 20); // zapping scores nothing
+    }
+    watch(&conn, 401, NOW - HOUR, 0, 6_000); // a movie is not a "most watched" channel
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    assert_eq!(
+        ids(&row(&rows, "most_watched").unwrap().channels),
+        [101, 102, 103]
+    );
+}
+
+#[test]
+fn most_watched_needs_three_channels() {
+    let conn = library();
+    watch_daily(&conn, 101, 3, 20, 1_800);
+    watch_daily(&conn, 102, 3, 20, 1_800);
+    assert!(row(&home_rows(&conn, SUNDAY_20).unwrap(), "most_watched").is_none());
+}
+
+#[test]
+fn favorites_come_first_by_frecency_then_by_name() {
+    let conn = library();
+    conn.execute(
+        "UPDATE channels SET favorite = 1 WHERE id IN (105, 201, 301, 500)",
+        [],
+    )
+    .unwrap();
+    watch_daily(&conn, 301, 2, 9, 1_800);
+    watch_daily(&conn, 201, 5, 9, 1_800);
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    // 201 (most watched), 301, then unwatched ones by name: "News 05" < "Show 77".
+    assert_eq!(
+        ids(&row(&rows, "favorites").unwrap().channels),
+        [201, 301, 105, 500]
+    );
+}
+
+#[test]
+fn usual_row_follows_the_hour_and_needs_two_days() {
+    let conn = library();
+    for id in [101, 102, 103] {
+        watch_daily(&conn, id, 6, 20, 1_800);
+    }
+    watch_daily(&conn, 104, 6, 8, 1_800); // a morning habit
+    watch(&conn, 105, NOW - DAY, slot(6, 20), 1_800); // one evening only
+    watch_daily(&conn, 106, 6, 20, 120); // evening, but never for five minutes
+    let evening = home_rows(&conn, SUNDAY_20).unwrap();
+    let mut usual = ids(&row(&evening, "usual").unwrap().channels);
+    usual.sort();
+    assert_eq!(usual, [101, 102, 103]);
+
+    let morning = Clock {
+        hour: 8,
+        ..SUNDAY_20
+    };
+    assert!(row(&home_rows(&conn, morning).unwrap(), "usual").is_none());
+    // An adjacent hour still counts.
+    let nine_pm = Clock {
+        hour: 21,
+        ..SUNDAY_20
+    };
+    assert!(row(&home_rows(&conn, nine_pm).unwrap(), "usual").is_some());
+}
+
+#[test]
+fn usual_row_prefers_the_same_weekday() {
+    let conn = library();
+    // 101: two Sundays. 102: two Wednesdays. 103: two Saturdays (weekend, like Sunday).
+    for (id, weekday, offsets) in [(101, 0, [7, 14]), (102, 3, [4, 11]), (103, 6, [1, 8])] {
+        for d in offsets {
+            watch(&conn, id, NOW - d * DAY, slot(weekday, 20), 1_800);
+        }
+    }
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    assert_eq!(ids(&row(&rows, "usual").unwrap().channels), [101, 103, 102]);
+}
+
+#[test]
+fn category_rows_are_page_one_of_the_most_watched_groups() {
+    let conn = library();
+    watch_daily(&conn, 205, 5, 20, 1_800); // Sports
+    watch_daily(&conn, 103, 2, 20, 1_800); // News
+    conn.execute("UPDATE channels SET hidden = 1 WHERE id = 202", [])
+        .unwrap();
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    let categories: Vec<&HomeRow> = rows.iter().filter(|r| r.kind == "category").collect();
+    assert_eq!(categories.len(), 2);
+    assert_eq!(categories[0].title, "Sports");
+    assert_eq!(categories[0].group_id, Some(2));
+    assert_eq!(categories[0].media_type, Some(0));
+    assert_eq!(
+        ids(&categories[0].channels),
+        [201, 203, 204, 205, 206, 207, 208, 209, 210]
+    );
+    assert_eq!(categories[1].title, "News");
+}
+
+#[test]
+fn hidden_groups_get_no_category_row() {
+    let conn = library();
+    watch_daily(&conn, 205, 5, 20, 1_800);
+    conn.execute("UPDATE groups SET hidden = 1 WHERE id = 2", [])
+        .unwrap();
+    assert!(row(&home_rows(&conn, SUNDAY_20).unwrap(), "category").is_none());
+}
+
+fn continue_row(conn: &Connection) -> Vec<(i64, &'static str)> {
+    let rows = home_rows(conn, SUNDAY_20).unwrap();
+    match row(&rows, "continue") {
+        None => vec![],
+        Some(r) => {
+            let progress = r.progress.as_ref().unwrap();
+            assert_eq!(progress.len(), r.channels.len());
+            ids(&r.channels)
+                .into_iter()
+                .zip(progress.iter().map(|p| p.action))
+                .collect()
+        }
+    }
+}
+
+#[test]
+fn continue_offers_unfinished_movies_newest_first() {
+    let conn = library();
+    watch(&conn, 401, NOW - 3 * DAY, 0, 1_500); // 25 minutes in
+    watch(&conn, 402, NOW - 2 * DAY, 0, 7_000); // watched to the end
+    watch(&conn, 403, NOW - DAY, 0, 40); // sampled
+    watch(&conn, 404, NOW - HOUR, 0, 900);
+    watch(&conn, 405, NOW - 200 * DAY, 0, 900); // too long ago
+    assert_eq!(continue_row(&conn), [(404, "resume"), (401, "resume")]);
+}
+
+#[test]
+fn continue_adds_up_a_movie_watched_in_two_sittings() {
+    let conn = library();
+    watch(&conn, 401, NOW - 2 * DAY, 0, 3_000);
+    watch(&conn, 401, NOW - DAY, 0, 3_000);
+    // 100 minutes in total: treated as finished.
+    assert_eq!(continue_row(&conn), []);
+}
+
+#[test]
+fn continue_uses_player_position_when_known() {
+    let conn = library();
+    let done = watch(&conn, 401, NOW - DAY, 0, 300);
+    let underway = watch(&conn, 402, NOW - HOUR, 0, 9_000);
+    conn.execute(
+        "UPDATE watch_events SET position_secs = 5800, duration_secs = 6000 WHERE id = ?1",
+        params![done],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE watch_events SET position_secs = 1200, duration_secs = 6000 WHERE id = ?1",
+        params![underway],
+    )
+    .unwrap();
+    assert_eq!(continue_row(&conn), [(402, "resume")]);
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    let progress = &row(&rows, "continue").unwrap().progress.as_ref().unwrap()[0];
+    assert_eq!(progress.last_name, "Movie 2");
+    assert_eq!(progress.position_secs, Some(1200.0));
+    assert_eq!(progress.duration_secs, Some(6000.0));
+    assert_eq!(progress.last_watched, NOW - HOUR);
+}
+
+#[test]
+fn continue_moves_through_a_series() {
+    let conn = library();
+    watch(&conn, 510, NOW - 3 * DAY, 0, 2_600);
+    assert_eq!(continue_row(&conn), [(511, "next")]);
+    watch(&conn, 511, NOW - 2 * DAY, 0, 600); // ten minutes into episode 2
+    assert_eq!(continue_row(&conn), [(511, "resume")]);
+    watch(&conn, 511, NOW - 2 * DAY + HOUR, 0, 2_000);
+    watch(&conn, 512, NOW - DAY, 0, 2_600); // last episode of season 1
+    assert_eq!(continue_row(&conn), [(520, "next")]);
+    watch(&conn, 522, NOW - HOUR, 0, 2_600); // last episode of the series
+    assert_eq!(continue_row(&conn), []);
+}
+
+#[test]
+fn continue_falls_back_to_the_series_when_episodes_were_wiped() {
+    let conn = library();
+    watch(&conn, 511, NOW - DAY, 0, 2_600);
+    conn.execute_batch("DELETE FROM channels WHERE series_id IS NOT NULL; DELETE FROM seasons;")
+        .unwrap();
+    relink_watch_events(&conn, 1).unwrap();
+    assert_eq!(continue_row(&conn), [(500, "open_series")]);
+
+    // The series is opened again: episodes return with new ids.
+    add_season(&conn, 77, 1, 610, 3);
+    add_season(&conn, 77, 2, 620, 3);
+    relink(
+        &conn,
+        "kind = 3 AND channel_id IS NULL AND started_at >= ?1",
+        0,
+    )
+    .unwrap();
+    assert_eq!(continue_row(&conn), [(612, "next")]);
+}
+
+#[test]
+fn dangling_pointers_never_show_another_channel() {
+    let conn = library();
+    for id in [101, 102, 103] {
+        watch_daily(&conn, id, 6, 20, 1_800);
+    }
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    // A refresh that shifts every id by one, with no relink afterwards: the
+    // cached pointers now land on neighbouring channels.
+    refresh(&conn, 1, |name| name.to_string());
+    assert_eq!(home_rows(&conn, SUNDAY_20).unwrap(), vec![]);
+
+    relink_watch_events(&conn, 1).unwrap();
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    assert_eq!(ids(&row(&rows, "most_watched").unwrap().channels).len(), 3);
+    assert!(
+        ids(&row(&rows, "most_watched").unwrap().channels)
+            .iter()
+            .all(|id| [102, 103, 104].contains(id))
+    );
+    assert_eq!(continue_row(&conn), [(402, "resume")]);
+}
+
+#[test]
+fn hidden_channels_and_disabled_sources_are_left_out() {
+    let conn = library();
+    for id in [101, 102, 103, 104] {
+        watch_daily(&conn, id, 6, 20, 1_800);
+    }
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    conn.execute("UPDATE channels SET hidden = 1 WHERE id = 101", [])
+        .unwrap();
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    assert!(!ids(&row(&rows, "most_watched").unwrap().channels).contains(&101));
+    assert!(!ids(&row(&rows, "usual").unwrap().channels).contains(&101));
+
+    conn.execute("UPDATE sources SET enabled = 0", []).unwrap();
+    assert_eq!(home_rows(&conn, SUNDAY_20).unwrap(), vec![]);
+}
+
+#[test]
+fn rows_come_in_display_order_and_serialize_for_the_frontend() {
+    let conn = library();
+    conn.execute("UPDATE channels SET favorite = 1 WHERE id = 301", [])
+        .unwrap();
+    for id in [101, 102, 103] {
+        watch_daily(&conn, id, 6, 20, 1_800);
+    }
+    watch(&conn, 401, NOW - HOUR, 0, 900);
+    let rows = home_rows(&conn, SUNDAY_20).unwrap();
+    let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "continue",
+            "favorites",
+            "usual",
+            "most_watched",
+            "category",
+            "category"
+        ]
+    );
+
+    let json = serde_json::to_value(&rows).unwrap();
+    assert_eq!(json[0]["progress"][0]["action"], "resume");
+    assert_eq!(json[0]["channels"][0]["name"], "Movie 1");
+    assert!(json[1].get("progress").is_none());
+    assert!(json[1].get("group_id").is_none());
+    assert_eq!(json[4]["group_id"], 1);
+    assert_eq!(json[4]["title"], "News");
+}
+
+// ---------------------------------------------------------------- timings
+
+/// Timings on a real-sized library. Ignored by default: point
+/// `OTV_HISTORY_BENCH_DB` at a throwaway COPY of a `db.sqlite` (the file is
+/// modified) and run
+/// `cargo test --release history::tests::bench -- --ignored --nocapture`.
+/// `OTV_HISTORY_BENCH_DAYS` (default 180) and `OTV_HISTORY_BENCH_SCALE`
+/// (default 1) size the synthetic history. Prints counts and times only.
+#[test]
+#[ignore]
+fn bench_on_a_database_copy() {
+    use std::time::Instant;
+    let Ok(path) = std::env::var("OTV_HISTORY_BENCH_DB") else {
+        eprintln!("OTV_HISTORY_BENCH_DB not set, skipping");
+        return;
+    };
+    let var = |name: &str, default: i64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let (days, scale) = (
+        var("OTV_HISTORY_BENCH_DAYS", 180),
+        var("OTV_HISTORY_BENCH_SCALE", 1),
+    );
+    let conn = Connection::open(&path).unwrap();
+    let sqlite: String = conn
+        .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+        .unwrap();
+    let channels = count(&conn, "SELECT COUNT(*) FROM channels");
+
+    let t = Instant::now();
+    apply_migration(&conn).unwrap();
+    eprintln!(
+        "sqlite {sqlite}, {channels} channels; migration {:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+
+    let pick = |sql: &str| -> Vec<i64> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let source: i64 = conn
+        .query_row(
+            "SELECT source_id FROM channels GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let live = pick(&format!(
+        "SELECT id FROM channels WHERE media_type = 0 AND source_id = {source} AND name NOT LIKE '#%' AND id % 97 = 3 LIMIT 150"
+    ));
+    let movies = pick(&format!(
+        "SELECT id FROM channels WHERE media_type = 1 AND series_id IS NULL AND source_id = {source} AND id % 997 = 5 LIMIT 80"
+    ));
+    let series = pick(&format!(
+        "SELECT CAST(url AS INTEGER) FROM channels WHERE media_type = 2 AND source_id = {source} AND id % 4001 = 9 LIMIT 4"
+    ));
+    assert!(
+        live.len() >= 30 && movies.len() >= 10,
+        "library too small for the benchmark"
+    );
+
+    // Deterministic pseudo-random numbers; no extra crate needed.
+    let mut seed: u64 = 7;
+    let mut rnd = move |n: i64| -> i64 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) % n as u64) as i64
+    };
+    let now = NOW;
+    conn.execute_batch("BEGIN").unwrap();
+    conn.execute("DELETE FROM watch_events", []).unwrap();
+    conn.execute("UPDATE channels SET favorite = 0", [])
+        .unwrap();
+    let mut episodes = Vec::new();
+    for (i, series_id) in series.iter().enumerate() {
+        for season in 1..=2 {
+            conn.execute(
+                "DELETE FROM seasons WHERE series_id = ?1 AND season_number = ?2",
+                params![series_id, season],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO seasons (name, season_number, series_id, source_id) VALUES ('bench', ?1, ?2, ?3)", params![season, series_id, source]).unwrap();
+            let season_id = conn.last_insert_rowid();
+            for ep in 1..=8 {
+                conn.execute(
+                    "INSERT INTO channels (name, url, media_type, source_id, favorite, series_id, season_id, episode_num, hidden)
+                     VALUES (?1, ?2, 1, ?3, 0, ?4, ?5, ?6, 0)",
+                    params![format!("bench {i} S{season}E{ep}"), format!("bench://{series_id}/{season}/{ep}"), source, series_id, season_id, ep],
+                ).unwrap();
+                episodes.push(conn.last_insert_rowid());
+            }
+        }
+    }
+    for id in live.iter().take(15).chain(movies.iter().take(10)) {
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+    }
+    let habit: Vec<(i64, i64)> = live
+        .iter()
+        .take(25)
+        .map(|id| (*id, [7, 8, 12, 18, 19, 20, 21, 22][rnd(8) as usize]))
+        .collect();
+    let mut next_episode = 0;
+    for d in (1..=days).rev() {
+        let weekday = (7 - d % 7) % 7;
+        for (id, hour) in &habit {
+            if rnd(100) < 18 * scale {
+                let hour = hour + rnd(3) - 1;
+                watch(
+                    &conn,
+                    *id,
+                    now - d * DAY + hour * HOUR,
+                    slot(weekday, hour),
+                    300 + rnd(6_900),
+                );
+            }
+        }
+        for _ in 0..rnd(3 * scale + 1) {
+            watch(
+                &conn,
+                live[25 + rnd(live.len() as i64 - 25) as usize],
+                now - d * DAY + rnd(DAY),
+                slot(weekday, rnd(24)),
+                5 + rnd(900),
+            );
+        }
+        if rnd(100) < 30 * scale {
+            watch(
+                &conn,
+                movies[rnd(movies.len() as i64) as usize],
+                now - d * DAY + rnd(DAY),
+                slot(weekday, 21),
+                600 + rnd(7_000),
+            );
+        }
+        if rnd(100) < 40 && next_episode < episodes.len() {
+            watch(
+                &conn,
+                episodes[next_episode],
+                now - d * DAY + rnd(DAY),
+                slot(weekday, 22),
+                2_600,
+            );
+            next_episode += 1;
+        }
+    }
+    // No ANALYZE here on purpose: after the migration the app's statistics
+    // are stale too, and the queries must stay fast in that state.
+    conn.execute_batch("COMMIT").unwrap();
+    let events = count(&conn, "SELECT COUNT(*) FROM watch_events");
+    let items = count(
+        &conn,
+        "SELECT COUNT(*) FROM (SELECT DISTINCT source_id, kind, item_key FROM watch_events)",
+    );
+    eprintln!("{events} events over {days} days, {items} distinct items");
+
+    drop(conn);
+    let conn = Connection::open(&path).unwrap();
+    let clock = Clock {
+        now,
+        weekday: 0,
+        hour: 20,
+    };
+    let median = |f: &dyn Fn() -> usize| -> (f64, usize) {
+        let mut times = Vec::new();
+        let mut n = 0;
+        for _ in 0..31 {
+            let t = Instant::now();
+            n = f();
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (times[15], n)
+    };
+    let report =
+        |name: &str, (ms, n): (f64, usize)| eprintln!("{name:<34} median {ms:>8.3} ms   {n} items");
+    report(
+        "continue watching",
+        median(&|| continue_watching(&conn, clock).unwrap().0.len()),
+    );
+    report(
+        "favorites by frecency",
+        median(&|| favorites(&conn, clock).unwrap().len()),
+    );
+    report(
+        "usually on at this time",
+        median(&|| usually_on_now(&conn, clock).unwrap().len()),
+    );
+    report(
+        "most watched",
+        median(&|| most_watched(&conn, clock).unwrap().len()),
+    );
+    report(
+        "top categories + page 1 each",
+        median(&|| {
+            top_categories(&conn, clock)
+                .unwrap()
+                .iter()
+                .map(|r| r.channels.len())
+                .sum()
+        }),
+    );
+    report(
+        "home_rows (everything)",
+        median(&|| home_rows(&conn, clock).unwrap().len()),
+    );
+    report(
+        "relink unlinked episodes (no-op)",
+        median(&|| {
+            relink(
+                &conn,
+                "kind = 3 AND channel_id IS NULL AND started_at >= ?1",
+                now - CONTINUE_DAYS * DAY,
+            )
+            .unwrap()
+        }),
+    );
+    let kinds: Vec<&str> = home_rows(&conn, clock)
+        .unwrap()
+        .iter()
+        .map(|r| r.kind)
+        .collect();
+    eprintln!("rows returned: {kinds:?}");
+
+    let t = Instant::now();
+    let relinked = relink_watch_events(&conn, source).unwrap();
+    eprintln!(
+        "relink_watch_events: {relinked} events in {:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let unlinked = count(
+        &conn,
+        "SELECT COUNT(*) FROM watch_events WHERE channel_id IS NULL",
+    );
+    eprintln!("unlinked after relink: {unlinked}");
 }

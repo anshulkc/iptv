@@ -116,7 +116,8 @@ pub fn run() {
             hide_channel,
             hide_group,
             remove_from_history,
-            get_all_expiries
+            get_all_expiries,
+            get_home_rows
         ])
         .setup(|app| {
             app.manage(Mutex::new(AppState {
@@ -538,6 +539,11 @@ fn share_restream(address: String, channel: Channel, path: String) -> Result<(),
 #[tauri::command(async)]
 fn add_last_watched(id: i64) -> Result<(), String> {
     sql::add_last_watched(id).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_home_rows() -> Result<Vec<history::HomeRow>, String> {
+    history::get_home_rows().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
