@@ -548,19 +548,13 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         return search_series(filters);
     }
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
+    let offset = page_offset(filters.page);
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
-        false => filters.media_types.clone().unwrap(),
+        false => filters.media_types.clone().context("no media types")?,
     };
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let query = filters.query.unwrap_or_default();
+    let keywords = like_keywords(&query, filters.use_keywords);
     let mut sql_query = format!(
         r#"
         SELECT * FROM CHANNELS
@@ -593,13 +587,17 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         sort_type::ALPHABETICAL_DESC => "DESC",
         _ => "ASC",
     };
+    // Every branch ends on the primary key so that LIMIT/OFFSET paging is
+    // deterministic; "provider" order is the insertion (id) order.
     if filters.view_type == view_type::HISTORY {
         sql_query += "\nAND last_watched IS NOT NULL";
-        sql_query += "\nORDER BY last_watched DESC";
+        sql_query += "\nORDER BY last_watched DESC, id DESC";
     } else if filters.season.is_some() {
-        sql_query += &format!("\nORDER BY episode_num {0}, name {0}", order)
+        sql_query += &format!("\nORDER BY episode_num {0}, name {0}, id {0}", order)
     } else if filters.sort != sort_type::PROVIDER {
-        sql_query += &format!("\nORDER BY name {}", order);
+        sql_query += &format!("\nORDER BY name {0}, id {0}", order);
+    } else {
+        sql_query += "\nORDER BY id ASC";
     }
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
@@ -618,25 +616,16 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     }
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), row_to_channel)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), row_to_channel)?;
+    collect_rows(rows)
 }
 
 fn search_series(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let offset = page_offset(filters.page);
+    let query = filters.query.unwrap_or_default();
+    let keywords = like_keywords(&query, filters.use_keywords);
     let mut sql_query = format!(
         r#"
       SELECT *
@@ -651,7 +640,7 @@ fn search_series(filters: Filters) -> Result<Vec<Channel>> {
         sort_type::ALPHABETICAL_DESC => "DESC",
         _ => "ASC",
     };
-    sql_query += &format!("\nORDER BY season_number {}", order);
+    sql_query += &format!("\nORDER BY season_number {0}, id {0}", order);
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> =
         Vec::with_capacity(2 + filters.source_ids.len() + keywords.len());
@@ -660,12 +649,9 @@ fn search_series(filters: Filters) -> Result<Vec<Channel>> {
     params.push(filters.series_id.as_ref().context("no series id")?);
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), season_row_to_channel)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), season_row_to_channel)?;
+    collect_rows(rows)
 }
 
 fn season_row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
@@ -708,13 +694,7 @@ pub fn bulk_update(filters: Filters, action: u8) -> Result<()> {
     let (field, value) = get_action_params(action)?;
 
     let query = filters.query.as_deref().unwrap_or("");
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let keywords = like_keywords(query, filters.use_keywords);
 
     if filters.view_type == view_type::CATEGORIES
         && filters.group_id.is_none()
@@ -900,21 +880,15 @@ fn apply_bulk_channels(
 
 fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
+    let offset = page_offset(filters.page);
 
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
-        false => filters.media_types.clone().unwrap(),
+        false => filters.media_types.clone().context("no media types")?,
     };
 
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let query = filters.query.unwrap_or_default();
+    let keywords = like_keywords(&query, filters.use_keywords);
 
     let keywords_sql = get_keywords_sql(keywords.len());
     let media_placeholders = generate_placeholders(media_types.len());
@@ -935,7 +909,7 @@ fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
         AND source_id IN ({})
         AND (media_type IS NULL OR media_type IN ({}))
         AND hidden = 1
-        ORDER BY name ASC
+        ORDER BY name ASC, media_type ASC, id ASC
         LIMIT ?, ?
         "#,
         keywords_sql,
@@ -961,24 +935,67 @@ fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
     params.push(&offset);
     params.push(&PAGE_SIZE);
 
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), row_to_channel)?
-        .filter_map(Result::ok)
-        .collect();
-
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), row_to_channel)?;
+    collect_rows(rows)
 }
 
 fn to_to_sql<T: rusqlite::ToSql>(values: &[T]) -> Vec<&dyn rusqlite::ToSql> {
     values.iter().map(|x| x as &dyn rusqlite::ToSql).collect()
 }
 
+/// Offset of the first row of a 1-based page. Page 0 is treated as page 1 and
+/// the arithmetic cannot overflow for any `u32` page.
+fn page_offset(page: u32) -> i64 {
+    (i64::from(page.max(1)) - 1) * i64::from(PAGE_SIZE)
+}
+
+/// Escapes the LIKE wildcards so user input is always matched literally.
+/// Patterns built from this must be used with `ESCAPE '\'`.
+fn escape_like(term: &str) -> String {
+    let mut escaped = String::with_capacity(term.len());
+    for c in term.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// Turns the raw search box content into LIKE patterns. Surrounding
+/// whitespace is ignored; an empty query yields no pattern at all (which
+/// `get_keywords_sql` turns into "match everything").
+fn like_keywords(query: &str, use_keywords: bool) -> Vec<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    match use_keywords {
+        true => query
+            .split_whitespace()
+            .map(|f| format!("%{}%", escape_like(f)))
+            .collect(),
+        false => vec![format!("%{}%", escape_like(query))],
+    }
+}
+
 fn get_keywords_sql(size: usize) -> String {
-    std::iter::repeat("name LIKE ?")
+    if size == 0 {
+        return "1 = 1".to_string();
+    }
+    std::iter::repeat(r"name LIKE ? ESCAPE '\'")
         .take(size)
         .collect::<Vec<_>>()
         .join(" AND ")
+}
+
+/// Collects mapped rows, surfacing the first row that fails to map instead of
+/// silently dropping it (a dropped row shortens the page, which the frontend
+/// reads as "no more results").
+fn collect_rows<T>(rows: impl Iterator<Item = rusqlite::Result<T>>) -> Result<Vec<T>> {
+    rows.collect::<rusqlite::Result<Vec<T>>>()
+        .context("Failed to read a result row")
 }
 
 fn generate_placeholders(size: usize) -> String {
@@ -1012,16 +1029,10 @@ fn to_sql_like(query: Option<String>) -> String {
 
 pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
-    let query = filters.query.unwrap_or("".to_string());
+    let offset = page_offset(filters.page);
+    let query = filters.query.unwrap_or_default();
     let media_types = filters.media_types.context("no media types")?;
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let keywords = like_keywords(&query, filters.use_keywords);
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(2 + filters.source_ids.len());
     let mut sql_query = format!(
         r#"
@@ -1042,7 +1053,9 @@ pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
             sort_type::ALPHABETICAL_DESC => "DESC",
             _ => "ASC",
         };
-        sql_query += &format!("\nORDER BY name {}", order);
+        sql_query += &format!("\nORDER BY name {0}, id {0}", order);
+    } else {
+        sql_query += "\nORDER BY id ASC";
     }
     sql_query += "\nLIMIT ?, ?";
     params.extend(to_to_sql(&keywords));
@@ -1050,12 +1063,9 @@ pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
     params.extend(to_to_sql(&media_types));
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), row_to_group)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), row_to_group)?;
+    collect_rows(rows)
 }
 
 fn row_to_group(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
@@ -1088,7 +1098,7 @@ fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
         media_type: row.get("media_type")?,
         source_id: row.get("source_id")?,
         url: row.get("url")?,
-        favorite: row.get("favorite")?,
+        favorite: row.get::<_, Option<bool>>("favorite")?.unwrap_or(false),
         episode_num: row.get("episode_num")?,
         series_id: None,
         group: None,
@@ -1986,5 +1996,40 @@ mod test_sql {
         remove_orphaned_sidecars(&db);
         assert!(wal.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn page_offset_is_safe_for_any_page() {
+        assert_eq!(page_offset(0), 0);
+        assert_eq!(page_offset(1), 0);
+        assert_eq!(page_offset(2), 36);
+        assert_eq!(page_offset(256), 255 * 36);
+        assert_eq!(page_offset(1821), 1820 * 36);
+        assert_eq!(page_offset(u32::MAX), (i64::from(u32::MAX) - 1) * 36);
+    }
+
+    #[test]
+    fn like_keywords_trim_split_and_escape() {
+        assert!(like_keywords("", false).is_empty());
+        assert!(like_keywords("   ", true).is_empty());
+        assert_eq!(like_keywords(" espn ", false), vec!["%espn%"]);
+        assert_eq!(like_keywords("bbc  one ", true), vec!["%bbc%", "%one%"]);
+        assert_eq!(like_keywords("bbc one", false), vec!["%bbc one%"]);
+        assert_eq!(like_keywords("100%_a\\b", false), vec!["%100\\%\\_a\\\\b%"]);
+        assert_eq!(get_keywords_sql(0), "1 = 1");
+        assert_eq!(
+            get_keywords_sql(2),
+            "name LIKE ? ESCAPE '\\' AND name LIKE ? ESCAPE '\\'"
+        );
+    }
+
+    #[test]
+    fn filters_accept_pages_beyond_255() {
+        let filters: Filters = serde_json::from_str(
+            r#"{"source_ids":[1],"media_types":[0],"view_type":0,"page":300,
+                "use_keywords":false,"sort":2}"#,
+        )
+        .unwrap();
+        assert_eq!(filters.page, 300);
     }
 }
