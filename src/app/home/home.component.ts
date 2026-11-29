@@ -111,6 +111,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   /** Index of the focused toolbar icon, or null when focus is elsewhere. */
   private toolbarIndex: number | null = null;
   private readonly TOOLBAR_SIZE = 5;
+  /** How close to the viewport the end of the list gets before paging. */
+  private readonly LOAD_MORE_MARGIN_PX = 400;
 
   /** Keeps a tile alive when a reload returns the same item again. */
   trackChannel(_index: number, channel: Channel) {
@@ -368,12 +370,19 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.loadMoreObserver = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
+        // The entry describes the layout when it was observed; a page may
+        // have been added since, so measure again before asking for more.
+        const top = this.loadMoreSentinel.nativeElement.getBoundingClientRect().top;
+        if (top > window.innerHeight + this.LOAD_MORE_MARGIN_PX) return;
+        // Rows of the last page not rendered yet: the re-check that follows
+        // every page will ask again once they are.
+        if (this.tiles.length !== this.channels.length) return;
         this.zone.run(() => {
           if (this.reachedMax || this.loading || this.channels.length == 0) return;
           this.loadMore();
         });
       },
-      { rootMargin: "0px 0px 400px 0px" },
+      { rootMargin: `0px 0px ${this.LOAD_MORE_MARGIN_PX}px 0px` },
     );
     this.loadMoreObserver.observe(this.loadMoreSentinel.nativeElement);
     this.topObserver = new IntersectionObserver(
@@ -392,12 +401,15 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
    */
   private recheckLoadMore() {
     if (!this.loadMoreObserver || this.reachedMax) return;
-    setTimeout(() => {
-      const sentinel = this.loadMoreSentinel?.nativeElement;
-      if (!sentinel || !this.loadMoreObserver) return;
-      this.loadMoreObserver.unobserve(sentinel);
-      this.loadMoreObserver.observe(sentinel);
-    });
+    // After the next frame, so the new rows are laid out before measuring.
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        const sentinel = this.loadMoreSentinel?.nativeElement;
+        if (!sentinel || !this.loadMoreObserver) return;
+        this.loadMoreObserver.unobserve(sentinel);
+        this.loadMoreObserver.observe(sentinel);
+      }),
+    );
   }
 
   ngAfterViewInit(): void {
