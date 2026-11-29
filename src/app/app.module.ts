@@ -1,6 +1,5 @@
 import { NgModule } from '@angular/core';
 import { BrowserModule } from '@angular/platform-browser';
-import { BrowserAnimationsModule } from '@angular/platform-browser/animations';
 import { AppRoutingModule } from './app-routing.module';
 import { AppComponent } from './app.component';
 import { NgbModalModule, NgbTooltipModule, NgbTypeaheadModule } from '@ng-bootstrap/ng-bootstrap';
@@ -68,7 +67,6 @@ import { TimeUntilPipe } from './pipes/time-until.pipe';
   imports: [
     BrowserModule,
     FormsModule,
-    BrowserAnimationsModule,
     AppRoutingModule,
     NgbTooltipModule,
     ToastrModule.forRoot(),
