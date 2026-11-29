@@ -20,11 +20,14 @@ use chrono::Local;
 use chrono::NaiveDateTime;
 use futures::future::join_all;
 use reqwest::Client;
+use reqwest::header::USER_AGENT;
 use rusqlite::Transaction;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::LazyLock;
+use std::time::Duration;
 use tokio::join;
 use url::Url;
 
@@ -112,6 +115,27 @@ struct XtreamEPGItem {
     end: String,
 }
 
+/// How long to wait for the TCP/TLS connection to the provider.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the provider may stay silent, before the response starts or
+/// between two chunks of it. Not a limit on the whole download: large
+/// catalogs legitimately take minutes.
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
+static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .expect("failed to build the HTTP client")
+});
+
+/// Client shared by every playlist/API request, so connections are reused.
+/// The user agent differs per source and is set on each request.
+pub(crate) fn http_client() -> &'static Client {
+    &HTTP_CLIENT
+}
+
 fn build_xtream_url(source: &mut Source) -> Result<Url> {
     let mut url = Url::parse(&source.url.clone().context("Missing URL")?)?;
     source.url_origin = Some(
@@ -129,6 +153,14 @@ fn build_xtream_url(source: &mut Source) -> Result<Url> {
             &source.password.clone().context("Missing password")?,
         );
     Ok(url)
+}
+
+/// Result of the two requests (streams and categories) that make up one
+/// category of an Xtream source.
+struct XtreamBatch {
+    media_type: u8,
+    label: &'static str,
+    data: Result<(Vec<XtreamStream>, Vec<XtreamCategory>)>,
 }
 
 pub async fn get_xtream(mut source: Source, wipe: bool) -> Result<()> {
@@ -150,60 +182,122 @@ pub async fn get_xtream(mut source: Source, wipe: bool) -> Result<()> {
             &user_agent
         ),
     );
+    let batches = vec![
+        XtreamBatch {
+            media_type: media_type::LIVESTREAM,
+            label: "live",
+            data: live.and_then(|streams| Ok((streams, live_cats?))),
+        },
+        XtreamBatch {
+            media_type: media_type::MOVIE,
+            label: "vods",
+            data: vods.and_then(|streams| Ok((streams, vods_cats?))),
+        },
+        XtreamBatch {
+            media_type: media_type::SERIE,
+            label: "series",
+            data: series.and_then(|streams| Ok((streams, series_cats?))),
+        },
+    ];
     let mut sql = sql::get_conn()?;
     let tx = sql.transaction()?;
-    let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
-    if wipe {
-        channel_preserve =
-            sql::get_preserve(&tx, source.id.context("no source id")?).unwrap_or_default();
-        sql::wipe(&tx, source.id.context("Source should have id")?)?;
-    } else {
-        source.id = Some(sql::create_or_find_source_by_name(&tx, &source)?);
-    }
-    let mut fail_count = 0;
-    live.and_then(|live| process_xtream(&tx, live, live_cats?, &source, media_type::LIVESTREAM))
-        .unwrap_or_else(|e| {
-            log::log(format!("{:?}", e.context("Failed to process live")));
-            fail_count += 1;
-        });
-    vods.and_then(|vods: Vec<XtreamStream>| {
-        process_xtream(&tx, vods, vods_cats?, &source, media_type::MOVIE)
-    })
-    .unwrap_or_else(|e| {
-        log::log(format!("{:?}", e.context("Failed to process vods")));
-        fail_count += 1;
-    });
-    series
-        .and_then(|series: Vec<XtreamStream>| {
-            process_xtream(&tx, series, series_cats?, &source, media_type::SERIE)
-        })
-        .unwrap_or_else(|e| {
-            log::log(format!("{:?}", e.context("Failed to process series")));
-            fail_count += 1;
-        });
-    if fail_count > 2 {
-        match tx.rollback() {
-            Ok(_) => {}
-            Err(e) => log::log(format!("Failed to rollback tx: {:?}", e)),
-        }
-        return Err(anyhow::anyhow!("Too many Xtream requests failed"));
-    }
-    if wipe {
-        sql::restore_preserve(&tx, source.id.context("no source id")?, channel_preserve)?;
-    }
-    sql::analyze(&tx)?;
+    // On error the transaction is dropped, which rolls everything back.
+    apply_xtream(&tx, &mut source, wipe, batches)?;
     tx.commit()?;
     Ok(())
 }
 
-async fn get_xtream_http_data<T>(mut url: Url, action: &str, user_agent: &String) -> Result<T>
+/// Writes the fetched categories inside `tx` and returns how many of them
+/// failed.
+///
+/// A refresh (`wipe`) only replaces the categories that were fetched
+/// successfully. A category whose request failed, or that came back empty
+/// while the database still has rows for it, keeps its existing rows.
+/// Returns an error, without having changed anything worth keeping, when no
+/// category could be imported.
+fn apply_xtream(
+    tx: &Transaction,
+    source: &mut Source,
+    wipe: bool,
+    batches: Vec<XtreamBatch>,
+) -> Result<usize> {
+    let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
+    if wipe {
+        channel_preserve =
+            sql::get_preserve(tx, source.id.context("no source id")?).unwrap_or_default();
+    } else {
+        source.id = Some(sql::create_or_find_source_by_name(tx, source)?);
+    }
+    let source_id = source.id.context("no source id")?;
+    let total = batches.len();
+    let mut fail_count = 0;
+    for batch in batches {
+        let (streams, cats) = match batch.data {
+            Ok(data) => data,
+            Err(e) => {
+                log_refresh(format!(
+                    "{:?}",
+                    e.context(format!("Failed to process {}", batch.label))
+                ));
+                fail_count += 1;
+                continue;
+            }
+        };
+        if wipe {
+            if streams.is_empty()
+                && sql::count_channels_by_media_type(tx, source_id, batch.media_type)? > 0
+            {
+                log_refresh(format!(
+                    "Provider returned no {} while some exist locally, keeping existing ones",
+                    batch.label
+                ));
+                fail_count += 1;
+                continue;
+            }
+            sql::wipe_media_type(tx, source_id, batch.media_type)?;
+        }
+        process_xtream(tx, streams, cats, source, batch.media_type)?;
+    }
+    if fail_count >= total {
+        return Err(anyhow::anyhow!("Too many Xtream requests failed"));
+    }
+    if wipe {
+        sql::delete_orphan_groups(tx, source_id)?;
+        sql::restore_preserve(tx, source_id, channel_preserve)?;
+    }
+    sql::analyze(tx)?;
+    Ok(fail_count)
+}
+
+/// Logs a refresh problem. Tests print instead, so that they never write into
+/// the real application log.
+fn log_refresh(message: String) {
+    #[cfg(not(test))]
+    log::log(message);
+    #[cfg(test)]
+    eprintln!("{message}");
+}
+
+async fn get_xtream_http_data<T>(mut url: Url, action: &str, user_agent: &str) -> Result<T>
 where
     T: serde::de::DeserializeOwned,
 {
-    let client = Client::builder().user_agent(user_agent).build()?;
     url.query_pairs_mut().append_pair("action", action);
-    let data = client.get(url).send().await?.json::<T>().await?;
-    Ok(data)
+    let data = http_get(url, user_agent).await?.json::<T>().await;
+    // The URL carries the credentials, keep it out of error messages and logs
+    Ok(data.map_err(|e| e.without_url())?)
+}
+
+/// Sends a GET through the shared client and fails on a non-success status.
+pub(crate) async fn http_get(url: Url, user_agent: &str) -> Result<reqwest::Response> {
+    let response = http_client()
+        .get(url)
+        .header(USER_AGENT, user_agent)
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|e| e.without_url())?;
+    Ok(response)
 }
 
 fn process_xtream(
@@ -595,8 +689,11 @@ fn get_timeshift_url(mut url: Url, start: String, end: String, stream_id: &str) 
 async fn get_status(source: &mut Source) -> Result<(i64, XtreamStatus)> {
     let url = build_xtream_url(source)?;
     let user_agent = get_user_agent_from_source(&source)?;
-    let client = Client::builder().user_agent(user_agent).build()?;
-    let data = client.get(url).send().await?.json::<XtreamStatus>().await?;
+    let data = http_get(url, &user_agent)
+        .await?
+        .json::<XtreamStatus>()
+        .await
+        .map_err(|e| e.without_url())?;
     Ok((source.id.context("no id")?, data))
 }
 
@@ -614,4 +711,226 @@ pub async fn get_all_expiries() -> Result<HashMap<i64, i64>> {
         })
         .collect();
     Ok(statuses)
+}
+
+#[cfg(test)]
+mod test_xtream {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn source() -> Source {
+        Source {
+            id: None,
+            name: "test".to_string(),
+            url: Some("http://provider.invalid/player_api.php".to_string()),
+            url_origin: Some("http://provider.invalid".to_string()),
+            username: Some("user".to_string()),
+            password: Some("pass".to_string()),
+            source_type: source_type::XTREAM,
+            use_tvg_id: None,
+            enabled: true,
+            user_agent: None,
+            max_streams: None,
+            stream_user_agent: None,
+            last_updated: None,
+        }
+    }
+
+    fn streams(ids: &[u64], prefix: &str) -> Vec<XtreamStream> {
+        ids.iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "stream_id": id,
+                    "series_id": id,
+                    "name": format!("{prefix} {id}"),
+                    "category_id": "1",
+                    "container_extension": "mkv",
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn cats() -> Vec<XtreamCategory> {
+        vec![serde_json::from_value(serde_json::json!({
+            "category_id": "1",
+            "category_name": "Group",
+        }))
+        .unwrap()]
+    }
+
+    fn ok(media_type: u8, ids: &[u64], prefix: &str) -> XtreamBatch {
+        XtreamBatch {
+            media_type,
+            label: "ok",
+            data: Ok((streams(ids, prefix), cats())),
+        }
+    }
+
+    fn failed(media_type: u8) -> XtreamBatch {
+        XtreamBatch {
+            media_type,
+            label: "failed",
+            data: Err(anyhow!("request failed")),
+        }
+    }
+
+    fn names(conn: &Connection, media_type: u8) -> Vec<String> {
+        conn.prepare("SELECT name FROM channels WHERE media_type = ? ORDER BY name")
+            .unwrap()
+            .query_map([media_type], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// Imports a full catalog (2 live, 2 movies, 2 series) and returns the source.
+    fn first_import(conn: &mut Connection) -> Source {
+        let mut source = source();
+        let tx = conn.transaction().unwrap();
+        let failed = apply_xtream(
+            &tx,
+            &mut source,
+            false,
+            vec![
+                ok(media_type::LIVESTREAM, &[1, 2], "Live"),
+                ok(media_type::MOVIE, &[1, 2], "Movie"),
+                ok(media_type::SERIE, &[1, 2], "Serie"),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(failed, 0);
+        source
+    }
+
+    #[test]
+    fn refresh_keeps_category_whose_request_failed() {
+        let mut conn = sql::create_test_db();
+        let mut source = first_import(&mut conn);
+        let tx = conn.transaction().unwrap();
+        let failed = apply_xtream(
+            &tx,
+            &mut source,
+            true,
+            vec![
+                ok(media_type::LIVESTREAM, &[2, 3], "Live"),
+                failed(media_type::MOVIE),
+                ok(media_type::SERIE, &[1], "Serie"),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(failed, 1);
+        assert_eq!(names(&conn, media_type::LIVESTREAM), ["Live 2", "Live 3"]);
+        assert_eq!(names(&conn, media_type::MOVIE), ["Movie 1", "Movie 2"]);
+        assert_eq!(names(&conn, media_type::SERIE), ["Serie 1"]);
+    }
+
+    #[test]
+    fn refresh_keeps_category_that_came_back_empty() {
+        let mut conn = sql::create_test_db();
+        let mut source = first_import(&mut conn);
+        let tx = conn.transaction().unwrap();
+        let failed = apply_xtream(
+            &tx,
+            &mut source,
+            true,
+            vec![
+                ok(media_type::LIVESTREAM, &[], "Live"),
+                ok(media_type::MOVIE, &[5], "Movie"),
+                ok(media_type::SERIE, &[1, 2], "Serie"),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(failed, 1);
+        assert_eq!(names(&conn, media_type::LIVESTREAM), ["Live 1", "Live 2"]);
+        assert_eq!(names(&conn, media_type::MOVIE), ["Movie 5"]);
+    }
+
+    #[test]
+    fn refresh_changes_nothing_when_every_request_failed() {
+        let mut conn = sql::create_test_db();
+        let mut source = first_import(&mut conn);
+        {
+            let tx = conn.transaction().unwrap();
+            let result = apply_xtream(
+                &tx,
+                &mut source,
+                true,
+                vec![
+                    failed(media_type::LIVESTREAM),
+                    failed(media_type::MOVIE),
+                    failed(media_type::SERIE),
+                ],
+            );
+            assert!(result.is_err());
+            // dropped without commit, as get_xtream does on error
+        }
+        assert_eq!(names(&conn, media_type::LIVESTREAM), ["Live 1", "Live 2"]);
+        assert_eq!(names(&conn, media_type::MOVIE), ["Movie 1", "Movie 2"]);
+        assert_eq!(names(&conn, media_type::SERIE), ["Serie 1", "Serie 2"]);
+    }
+
+    #[test]
+    fn refresh_replaces_everything_and_drops_unused_groups() {
+        let mut conn = sql::create_test_db();
+        let mut source = first_import(&mut conn);
+        let tx = conn.transaction().unwrap();
+        let mut movies = ok(media_type::MOVIE, &[9], "Movie");
+        if let Ok((_, cats)) = &mut movies.data {
+            cats[0].category_name = "Other group".to_string();
+        }
+        apply_xtream(
+            &tx,
+            &mut source,
+            true,
+            vec![
+                ok(media_type::LIVESTREAM, &[1], "Live"),
+                movies,
+                failed(media_type::SERIE),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(names(&conn, media_type::MOVIE), ["Movie 9"]);
+        let groups: Vec<String> = conn
+            .prepare("SELECT name FROM groups ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(groups, ["Group", "Other group"]);
+        let dangling: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM channels WHERE group_id NOT IN (SELECT id FROM groups)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dangling, 0);
+    }
+
+    #[test]
+    fn first_import_succeeds_with_a_failed_category() {
+        let mut conn = sql::create_test_db();
+        let mut source = source();
+        let tx = conn.transaction().unwrap();
+        let failed = apply_xtream(
+            &tx,
+            &mut source,
+            false,
+            vec![
+                ok(media_type::LIVESTREAM, &[1], "Live"),
+                failed(media_type::MOVIE),
+                failed(media_type::SERIE),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(failed, 2);
+        assert_eq!(names(&conn, media_type::LIVESTREAM), ["Live 1"]);
+    }
 }
