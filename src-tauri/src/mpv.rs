@@ -7,7 +7,12 @@ use anyhow::{Context, Result};
 use chrono::Local;
 
 use std::sync::LazyLock;
-use std::{env::consts::OS, path::Path, process::Stdio};
+use directories::UserDirs;
+use std::{
+    env::consts::OS,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 use tauri::State;
 use tokio::sync::Mutex;
 use tokio::{
@@ -22,7 +27,7 @@ const ARG_NO: &str = "no";
 const ARG_RECORD: &str = "--stream-record=";
 const ARG_TITLE: &str = "--title=";
 const ARG_MSG_LEVEL: &str = "--msg-level=all=error";
-const ARG_YTDLP_PATH: &str = "--script-opts=ytdl_hook-ytdl_path=";
+const ARG_YTDLP_PATH: &str = "--script-opts-append=ytdl_hook-ytdl_path=";
 const ARG_VOLUME: &str = "--volume=";
 const ARG_HTTP_HEADERS: &str = "--http-header-fields=";
 const ARG_USER_AGENT: &str = "--user-agent=";
@@ -37,6 +42,26 @@ const ARG_FORCE_WINDOW: &str = "--force-window=immediate";
 const ARG_LIVE_ANALYZE_DURATION: &str = "--demuxer-lavf-analyzeduration=0.1";
 const ARG_LIVE_RECONNECT: &str = "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4";
 const ARG_NO_YTDL: &str = "--ytdl=no";
+const ARG_FORCE_MEDIA_TITLE: &str = "--force-media-title=";
+const ARG_SCRIPT_OPTS_APPEND: &str = "--script-opts-append=";
+/// Window and on-screen-display defaults used when the player UI setting is on.
+const PLAYER_UI_ARGS: [&str; 6] = [
+    "--autofit=65%x65%",
+    "--osd-font-size=30",
+    "--osd-bar-h=1.5",
+    "--osd-bar-w=40",
+    "--osd-bar-align-y=0.85",
+    "--osd-duration=1500",
+];
+/// On-screen-controller options. Skipped when the user has their own osc.conf.
+const PLAYER_UI_OSC_OPTS: [&str; 4] = [
+    "osc-layout=floating",
+    "osc-hidetimeout=2000",
+    "osc-timetotal=yes",
+    "osc-idlescreen=no",
+];
+/// A live stream has no meaningful seek range to draw.
+const PLAYER_UI_OSC_LIVE_OPT: &str = "osc-seekrangestyle=none";
 const MPV_BIN_NAME: &str = "mpv";
 const YTDLP_BIN_NAME: &str = "yt-dlp";
 const HTTP_ORIGIN: &str = "origin:";
@@ -152,6 +177,8 @@ struct PlayArgsInput<'a> {
     record_path: Option<String>,
     /// Path handed to mpv's ytdl hook (macOS, when mpv is not on PATH).
     ytdlp_path: Option<String>,
+    /// True when the user's mpv config dir has script-opts/osc.conf.
+    has_user_osc_conf: bool,
     /// User supplied mpv parameters, already split. Always emitted last.
     extra_params: Vec<String>,
 }
@@ -196,6 +223,7 @@ fn get_play_args(
         next_episodes,
         record_path,
         ytdlp_path,
+        has_user_osc_conf: user_has_osc_conf(),
         extra_params,
     })
 }
@@ -209,6 +237,7 @@ fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
         next_episodes,
         record_path,
         ytdlp_path,
+        has_user_osc_conf,
         mut extra_params,
     } = input;
     let is_live = channel.media_type == media_type::LIVESTREAM;
@@ -261,9 +290,47 @@ fn build_play_args(input: PlayArgsInput) -> Result<Vec<String>> {
     if headers.is_some() || source.is_some() {
         set_headers(headers, &mut args, source);
     }
+    if settings.enable_player_ui.unwrap_or(true) {
+        // For a series mpv plays a playlist, so one fixed title would be wrong
+        // for every episode after the first.
+        if channel.episode_num.is_none() {
+            args.push(format!("{ARG_FORCE_MEDIA_TITLE}{}", channel.name));
+        }
+        args.extend(PLAYER_UI_ARGS.iter().map(|a| a.to_string()));
+        if !has_user_osc_conf {
+            let live_opt = is_live.then_some(PLAYER_UI_OSC_LIVE_OPT);
+            args.extend(
+                PLAYER_UI_OSC_OPTS
+                    .iter()
+                    .copied()
+                    .chain(live_opt)
+                    .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}")),
+            );
+        }
+    }
     // User parameters stay last so they override everything above.
     args.append(&mut extra_params);
     Ok(args)
+}
+
+/// mpv's config directory, following mpv's own lookup order closely enough to
+/// find a user osc.conf: $MPV_HOME, then %APPDATA%/mpv on Windows, otherwise
+/// $XDG_CONFIG_HOME/mpv or ~/.config/mpv.
+fn mpv_config_dir() -> Option<PathBuf> {
+    let env_dir = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(home) = env_dir("MPV_HOME") {
+        return Some(home);
+    }
+    if OS == "windows" {
+        return env_dir("APPDATA").map(|dir| dir.join("mpv"));
+    }
+    env_dir("XDG_CONFIG_HOME")
+        .or_else(|| UserDirs::new().map(|dirs| dirs.home_dir().join(".config")))
+        .map(|dir| dir.join("mpv"))
+}
+
+fn user_has_osc_conf() -> bool {
+    mpv_config_dir().is_some_and(|dir| dir.join("script-opts").join("osc.conf").exists())
 }
 
 fn set_headers(
@@ -347,6 +414,7 @@ mod test_mpv {
             enable_hwdec: None,
             always_ask_save: None,
             enable_gpu: None,
+            enable_player_ui: None,
         }
     }
 
@@ -381,6 +449,7 @@ mod test_mpv {
             next_episodes: Vec::new(),
             record_path: None,
             ytdlp_path: None,
+            has_user_osc_conf: false,
             extra_params: Vec::new(),
         }
     }
@@ -478,5 +547,70 @@ mod test_mpv {
         assert!(has(&args, ARG_GPU_NEXT));
         assert!(!has(&args, ARG_HWDEC));
         assert!(!has_prefix(&args, ARG_YTDLP_PATH));
+    }
+
+    #[test]
+    fn player_ui_is_on_by_default_and_before_user_params() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let mut i = input(&c, &s, None);
+        i.extra_params = vec!["--osd-font-size=55".to_string()];
+        let args = build_play_args(i).unwrap();
+        assert!(has(&args, "--force-media-title=News, 24/7: HD"));
+        for arg in PLAYER_UI_ARGS {
+            assert!(has(&args, arg), "missing {arg}");
+        }
+        for opt in PLAYER_UI_OSC_OPTS {
+            assert!(has(&args, &format!("--script-opts-append={opt}")), "missing {opt}");
+        }
+        assert!(has(&args, "--script-opts-append=osc-seekrangestyle=none"));
+        assert_eq!(args.last().unwrap(), "--osd-font-size=55");
+        let builtin = args.iter().position(|a| a == "--osd-font-size=30").unwrap();
+        assert!(builtin < args.len() - 1);
+    }
+
+    #[test]
+    fn player_ui_opt_out_removes_every_ui_arg() {
+        let (c, mut s) = (channel(media_type::LIVESTREAM), settings());
+        s.enable_player_ui = Some(false);
+        let args = build_play_args(input(&c, &s, None)).unwrap();
+        assert!(!has_prefix(&args, ARG_FORCE_MEDIA_TITLE));
+        assert!(!has_prefix(&args, "--script-opts"));
+        assert!(!has_prefix(&args, "--osd-"));
+        assert!(!has_prefix(&args, "--autofit"));
+        // start-up flags are independent of the UI setting
+        assert!(has(&args, ARG_FORCE_WINDOW));
+    }
+
+    #[test]
+    fn user_osc_conf_suppresses_only_osc_options() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let mut i = input(&c, &s, None);
+        i.has_user_osc_conf = true;
+        let args = build_play_args(i).unwrap();
+        assert!(!has_prefix(&args, "--script-opts"));
+        assert!(has(&args, "--autofit=65%x65%"));
+        assert!(has_prefix(&args, ARG_FORCE_MEDIA_TITLE));
+    }
+
+    #[test]
+    fn vod_has_no_live_osc_option_and_episodes_keep_their_own_titles() {
+        let (mut c, s) = (channel(media_type::MOVIE), settings());
+        let args = build_play_args(input(&c, &s, None)).unwrap();
+        assert!(has(&args, "--script-opts-append=osc-layout=floating"));
+        assert!(!has(&args, "--script-opts-append=osc-seekrangestyle=none"));
+        assert!(has_prefix(&args, ARG_FORCE_MEDIA_TITLE));
+        c.episode_num = Some(1);
+        let args = build_play_args(input(&c, &s, None)).unwrap();
+        assert!(!has_prefix(&args, ARG_FORCE_MEDIA_TITLE));
+    }
+
+    #[test]
+    fn script_opts_are_always_appended_never_replaced() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let mut i = input(&c, &s, None);
+        i.ytdlp_path = Some("/opt/homebrew/bin/yt-dlp".to_string());
+        let args = build_play_args(i).unwrap();
+        assert!(has(&args, "--script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/bin/yt-dlp"));
+        assert!(!has_prefix(&args, "--script-opts="));
     }
 }
