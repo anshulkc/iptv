@@ -147,6 +147,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
                 keyboard: false,
               });
               this.memory.ModalRef.componentInstance.name = "WhatsNewModal";
+              // Without this the closed dialog keeps blocking arrow-key navigation.
+              const clear = () => (this.memory.ModalRef = undefined);
+              this.memory.ModalRef.result.then(clear, clear);
             }
           });
           sources
