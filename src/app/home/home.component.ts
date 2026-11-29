@@ -8,15 +8,7 @@ import {
 } from "@angular/core";
 import { Router } from "@angular/router";
 import { AllowIn, ShortcutInput } from "ng-keyboard-shortcuts";
-import {
-  Subscription,
-  debounceTime,
-  distinctUntilChanged,
-  filter,
-  fromEvent,
-  map,
-  skip,
-} from "rxjs";
+import { Subscription, debounce, filter, fromEvent, map, skip, tap, timer } from "rxjs";
 import { MemoryService } from "../memory.service";
 import { Channel } from "../models/channel";
 import { ViewMode } from "../models/viewMode";
@@ -42,6 +34,7 @@ import { NodeType } from "../models/nodeType";
 import { Stack } from "../models/stack";
 
 import { BulkActionType } from '../models/bulkActionType';
+import { LatestGuard, searchDebounceMs } from "./search-pipeline";
 
 @Component({
   selector: "app-home",
@@ -95,8 +88,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   reachedMax = false;
   readonly PAGE_SIZE = 36;
   channelsVisible = true;
-  prevSearchValue: String = "";
   loading = false;
+  private loadGuard = new LatestGuard();
+  private lastQueryMs?: number;
   nodeStack: Stack = new Stack();
   showScrollTop = false;
 
@@ -253,7 +247,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   clearSearch() {
     this.search.nativeElement.value = "";
-    this.prevSearchValue = "";
     this.filters!.query = "";
   }
 
@@ -261,27 +254,46 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.load(true);
   }
 
+  /**
+   * Runs the current filters against the backend.
+   * Only the most recent call may apply its result: a response that arrives
+   * after a newer request was issued is dropped. `filters.page` is committed
+   * only when a page was actually applied, so a failed or superseded
+   * "load more" never leaves the page counter ahead of what is on screen.
+   */
   async load(more = false) {
+    if (!this.filters) return;
+    // Any request already in flight is either the same page or a newer view.
+    if (more && this.loading) return;
+    const token = this.loadGuard.next();
+    const page = more ? this.filters.page + 1 : 1;
+    const request: Filters = {
+      ...this.filters,
+      source_ids: [...this.filters.source_ids],
+      media_types: [...this.filters.media_types],
+      page: page,
+    };
     this.loading = true;
-    if (more) {
-      this.filters!.page++;
-    } else {
-      this.filters!.page = 1;
-    }
+    const started = performance.now();
     try {
-      let channels: Channel[] = await invoke("search", { filters: this.filters });
+      let channels: Channel[] = await invoke("search", { filters: request });
+      if (!this.loadGuard.isCurrent(token)) return;
+      if (request.query) this.lastQueryMs = performance.now() - started;
+      this.filters.page = page;
       if (!more) {
         this.channels = channels;
-        this.channelsVisible = true;
         // prevent flicker of hiding opacity
-        this.viewType = this.filters!.view_type;
+        this.viewType = request.view_type;
       } else {
         this.channels = this.channels.concat(channels);
       }
       this.reachedMax = channels.length < this.PAGE_SIZE;
     } catch (e) {
+      if (!this.loadGuard.isCurrent(token)) return;
       this.error.handleError(e);
     }
+    // Whatever was on screen stays on screen, including after a failure.
+    this.channelsVisible = true;
     this.loading = false;
   }
 
@@ -310,21 +322,23 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     this.addEvents().then((_) => _);
     this.subscriptions.push(
-      fromEvent(this.search.nativeElement, "keyup")
+      fromEvent(this.search.nativeElement, "input")
         .pipe(
-          filter((event: any) => event.key !== "Escape"),
-          map((event: any) => {
+          map((event: any) => (event.target.value ?? "") as string),
+          tap(() => {
             this.focus = 0;
             this.focusArea = FocusArea.Tiles;
-            if (this.channelsVisible && event.target.value != this.prevSearchValue)
-              this.channelsVisible = false;
-            this.prevSearchValue = event.target.value;
-            return event.target.value;
           }),
-          debounceTime(300),
+          debounce((term) => timer(searchDebounceMs(term, this.lastQueryMs))),
+          // Read the box again: it may have been cleared from code while the
+          // debounce was pending. Compare against the applied query rather
+          // than the previous emission for the same reason.
+          map(() => (this.search.nativeElement.value ?? "") as string),
+          filter((term) => term !== (this.filters?.query ?? "")),
         )
         .subscribe(async (term: string) => {
-          this.filters!.query = term;
+          if (!this.filters) return;
+          this.filters.query = term;
           await this.load();
         }),
     );
@@ -556,7 +570,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       this.changeFocusArea(true);
     } else if (
       this.focusArea == FocusArea.Tiles &&
-      tmpFocus >= this.filters!.page * 36 &&
+      tmpFocus >= this.filters!.page * this.PAGE_SIZE &&
       !this.reachedMax
     )
       await this.loadMore();
