@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::vec;
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -13,25 +15,95 @@ use crate::{
     view_type,
 };
 use anyhow::{Context, Result, anyhow};
+#[cfg(not(test))]
 use directories::ProjectDirs;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use rusqlite_migration::{M, Migrations};
 
 const PAGE_SIZE: u8 = 36;
 pub const DB_NAME: &str = "db.sqlite";
-static CONN: LazyLock<Pool<SqliteConnectionManager>> = LazyLock::new(|| create_connection_pool());
+/// Readers never block on the single writer in WAL mode, so a handful of
+/// connections is plenty for the UI + one import.
+const POOL_SIZE: u32 = 8;
+/// How long a caller waits for a free pooled connection before giving up.
+const POOL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a statement waits on a lock held by another connection.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+static CONN: LazyLock<Pool<SqliteConnectionManager>> = LazyLock::new(create_connection_pool);
 
 pub fn get_conn() -> Result<PooledConnection<SqliteConnectionManager>> {
-    CONN.try_get().context("No sqlite conns available")
+    CONN.get_timeout(POOL_TIMEOUT)
+        .context("No sqlite conns available")
+}
+
+fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    // WAL: a source refresh (one long write transaction) no longer locks out
+    // searches. synchronous=NORMAL is the recommended pairing: a power loss can
+    // drop the last commit but cannot corrupt the database.
+    conn.execute_batch(
+        r#"
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA cache_size = -16000;
+        PRAGMA temp_store = MEMORY;
+        "#,
+    )
 }
 
 fn create_connection_pool() -> Pool<SqliteConnectionManager> {
-    let manager = SqliteConnectionManager::file(get_and_create_sqlite_db_path());
-    r2d2::Pool::builder().max_size(20).build(manager).unwrap()
+    let path = get_and_create_sqlite_db_path();
+    remove_orphaned_sidecars(Path::new(&path));
+    let manager = SqliteConnectionManager::file(path).with_init(init_connection);
+    r2d2::Pool::builder()
+        .max_size(POOL_SIZE)
+        .min_idle(Some(1))
+        .build(manager)
+        .unwrap()
 }
 
+fn sidecar_paths(db_path: &Path) -> Vec<PathBuf> {
+    ["-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut name = db_path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        })
+        .collect()
+}
+
+/// A WAL file left behind by a database that was deleted (e.g. the "nuke"
+/// request removes only `db.sqlite`) must never be replayed into a fresh
+/// database, so drop the sidecars whenever the main file is gone.
+fn remove_orphaned_sidecars(db_path: &Path) {
+    if db_path.exists() {
+        return;
+    }
+    for sidecar in sidecar_paths(db_path) {
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+}
+
+/// Deletes the database together with its WAL/SHM/journal sidecar files.
+/// Must only be called while no connection is open (i.e. before the pool is
+/// first used).
+pub fn remove_db_files() -> Result<()> {
+    let path = PathBuf::from(get_and_create_sqlite_db_path());
+    for file in std::iter::once(path.clone()).chain(sidecar_paths(&path)) {
+        if file.exists() {
+            std::fs::remove_file(&file)
+                .with_context(|| format!("Failed to delete {}", file.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
 fn get_and_create_sqlite_db_path() -> String {
     let mut path = ProjectDirs::from("dev", "fredol", "open-tv")
         .unwrap()
@@ -42,6 +114,33 @@ fn get_and_create_sqlite_db_path() -> String {
     }
     path.push(DB_NAME);
     return path.to_string_lossy().to_string();
+}
+
+/// Unit tests never touch the user's real database: they get a throwaway
+/// database in the OS temp dir, unique per test process.
+#[cfg(test)]
+fn get_and_create_sqlite_db_path() -> String {
+    const PREFIX: &str = "open-tv-test-";
+    let tmp = std::env::temp_dir();
+    // Best-effort cleanup of databases left by test runs older than an hour.
+    if let Ok(entries) = std::fs::read_dir(&tmp) {
+        for entry in entries.flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(3600));
+            if stale && entry.file_name().to_string_lossy().starts_with(PREFIX) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let mut path = tmp;
+    path.push(format!("{PREFIX}{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    path.push(DB_NAME);
+    path.to_string_lossy().to_string()
 }
 
 fn create_structure() -> Result<()> {
@@ -297,7 +396,9 @@ pub fn insert_season(tx: &Transaction, season: Season) -> Result<i64> {
 }
 
 pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
-    tx.execute(
+    // Called once per channel during an import (hundreds of thousands of
+    // times in one transaction): reuse the compiled statement.
+    tx.prepare_cached(
         r#"
 INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -311,7 +412,8 @@ DO UPDATE SET
     tv_archive = excluded.tv_archive,
     season_id = excluded.season_id;
 "#,
-        params![
+    )?
+    .execute(params![
             channel.name,
             channel.group_id,
             channel.image,
@@ -324,8 +426,7 @@ DO UPDATE SET
             channel.tv_archive,
             channel.season_id,
             channel.episode_num
-        ],
-    )?;
+    ])?;
     Ok(())
 }
 
@@ -465,19 +566,13 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         return search_series(filters);
     }
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
+    let offset = page_offset(filters.page);
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
-        false => filters.media_types.clone().unwrap(),
+        false => filters.media_types.clone().context("no media types")?,
     };
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let query = filters.query.unwrap_or_default();
+    let keywords = like_keywords(&query, filters.use_keywords);
     let mut sql_query = format!(
         r#"
         SELECT * FROM CHANNELS
@@ -510,13 +605,17 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         sort_type::ALPHABETICAL_DESC => "DESC",
         _ => "ASC",
     };
+    // Every branch ends on the primary key so that LIMIT/OFFSET paging is
+    // deterministic; "provider" order is the insertion (id) order.
     if filters.view_type == view_type::HISTORY {
         sql_query += "\nAND last_watched IS NOT NULL";
-        sql_query += "\nORDER BY last_watched DESC";
+        sql_query += "\nORDER BY last_watched DESC, id DESC";
     } else if filters.season.is_some() {
-        sql_query += &format!("\nORDER BY episode_num {0}, name {0}", order)
+        sql_query += &format!("\nORDER BY episode_num {0}, name {0}, id {0}", order)
     } else if filters.sort != sort_type::PROVIDER {
-        sql_query += &format!("\nORDER BY name {}", order);
+        sql_query += &format!("\nORDER BY name {0}, id {0}", order);
+    } else {
+        sql_query += "\nORDER BY id ASC";
     }
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
@@ -535,25 +634,16 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     }
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), row_to_channel)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), row_to_channel)?;
+    collect_rows(rows)
 }
 
 fn search_series(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let offset = page_offset(filters.page);
+    let query = filters.query.unwrap_or_default();
+    let keywords = like_keywords(&query, filters.use_keywords);
     let mut sql_query = format!(
         r#"
       SELECT *
@@ -568,7 +658,7 @@ fn search_series(filters: Filters) -> Result<Vec<Channel>> {
         sort_type::ALPHABETICAL_DESC => "DESC",
         _ => "ASC",
     };
-    sql_query += &format!("\nORDER BY season_number {}", order);
+    sql_query += &format!("\nORDER BY season_number {0}, id {0}", order);
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> =
         Vec::with_capacity(2 + filters.source_ids.len() + keywords.len());
@@ -577,12 +667,9 @@ fn search_series(filters: Filters) -> Result<Vec<Channel>> {
     params.push(filters.series_id.as_ref().context("no series id")?);
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), season_row_to_channel)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), season_row_to_channel)?;
+    collect_rows(rows)
 }
 
 fn season_row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
@@ -625,13 +712,7 @@ pub fn bulk_update(filters: Filters, action: u8) -> Result<()> {
     let (field, value) = get_action_params(action)?;
 
     let query = filters.query.as_deref().unwrap_or("");
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let keywords = like_keywords(query, filters.use_keywords);
 
     if filters.view_type == view_type::CATEGORIES
         && filters.group_id.is_none()
@@ -817,21 +898,15 @@ fn apply_bulk_channels(
 
 fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
+    let offset = page_offset(filters.page);
 
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
-        false => filters.media_types.clone().unwrap(),
+        false => filters.media_types.clone().context("no media types")?,
     };
 
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let query = filters.query.unwrap_or_default();
+    let keywords = like_keywords(&query, filters.use_keywords);
 
     let keywords_sql = get_keywords_sql(keywords.len());
     let media_placeholders = generate_placeholders(media_types.len());
@@ -852,7 +927,7 @@ fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
         AND source_id IN ({})
         AND (media_type IS NULL OR media_type IN ({}))
         AND hidden = 1
-        ORDER BY name ASC
+        ORDER BY name ASC, media_type ASC, id ASC
         LIMIT ?, ?
         "#,
         keywords_sql,
@@ -878,24 +953,67 @@ fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
     params.push(&offset);
     params.push(&PAGE_SIZE);
 
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), row_to_channel)?
-        .filter_map(Result::ok)
-        .collect();
-
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), row_to_channel)?;
+    collect_rows(rows)
 }
 
 fn to_to_sql<T: rusqlite::ToSql>(values: &[T]) -> Vec<&dyn rusqlite::ToSql> {
     values.iter().map(|x| x as &dyn rusqlite::ToSql).collect()
 }
 
+/// Offset of the first row of a 1-based page. Page 0 is treated as page 1 and
+/// the arithmetic cannot overflow for any `u32` page.
+fn page_offset(page: u32) -> i64 {
+    (i64::from(page.max(1)) - 1) * i64::from(PAGE_SIZE)
+}
+
+/// Escapes the LIKE wildcards so user input is always matched literally.
+/// Patterns built from this must be used with `ESCAPE '\'`.
+fn escape_like(term: &str) -> String {
+    let mut escaped = String::with_capacity(term.len());
+    for c in term.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// Turns the raw search box content into LIKE patterns. Surrounding
+/// whitespace is ignored; an empty query yields no pattern at all (which
+/// `get_keywords_sql` turns into "match everything").
+fn like_keywords(query: &str, use_keywords: bool) -> Vec<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    match use_keywords {
+        true => query
+            .split_whitespace()
+            .map(|f| format!("%{}%", escape_like(f)))
+            .collect(),
+        false => vec![format!("%{}%", escape_like(query))],
+    }
+}
+
 fn get_keywords_sql(size: usize) -> String {
-    std::iter::repeat("name LIKE ?")
+    if size == 0 {
+        return "1 = 1".to_string();
+    }
+    std::iter::repeat(r"name LIKE ? ESCAPE '\'")
         .take(size)
         .collect::<Vec<_>>()
         .join(" AND ")
+}
+
+/// Collects mapped rows, surfacing the first row that fails to map instead of
+/// silently dropping it (a dropped row shortens the page, which the frontend
+/// reads as "no more results").
+fn collect_rows<T>(rows: impl Iterator<Item = rusqlite::Result<T>>) -> Result<Vec<T>> {
+    rows.collect::<rusqlite::Result<Vec<T>>>()
+        .context("Failed to read a result row")
 }
 
 fn generate_placeholders(size: usize) -> String {
@@ -929,16 +1047,10 @@ fn to_sql_like(query: Option<String>) -> String {
 
 pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let offset: u16 = filters.page as u16 * PAGE_SIZE as u16 - PAGE_SIZE as u16;
-    let query = filters.query.unwrap_or("".to_string());
+    let offset = page_offset(filters.page);
+    let query = filters.query.unwrap_or_default();
     let media_types = filters.media_types.context("no media types")?;
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => query
-            .split(" ")
-            .map(|f| format!("%{f}%").to_string())
-            .collect(),
-        false => vec![format!("%{query}%")],
-    };
+    let keywords = like_keywords(&query, filters.use_keywords);
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(2 + filters.source_ids.len());
     let mut sql_query = format!(
         r#"
@@ -959,7 +1071,9 @@ pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
             sort_type::ALPHABETICAL_DESC => "DESC",
             _ => "ASC",
         };
-        sql_query += &format!("\nORDER BY name {}", order);
+        sql_query += &format!("\nORDER BY name {0}, id {0}", order);
+    } else {
+        sql_query += "\nORDER BY id ASC";
     }
     sql_query += "\nLIMIT ?, ?";
     params.extend(to_to_sql(&keywords));
@@ -967,12 +1081,9 @@ pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
     params.extend(to_to_sql(&media_types));
     params.push(&offset);
     params.push(&PAGE_SIZE);
-    let channels: Vec<Channel> = sql
-        .prepare(&sql_query)?
-        .query_map(params_from_iter(params), row_to_group)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(channels)
+    let mut stmt = sql.prepare(&sql_query)?;
+    let rows = stmt.query_map(params_from_iter(params), row_to_group)?;
+    collect_rows(rows)
 }
 
 fn row_to_group(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
@@ -1005,7 +1116,7 @@ fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
         media_type: row.get("media_type")?,
         source_id: row.get("source_id")?,
         url: row.get("url")?,
-        favorite: row.get("favorite")?,
+        favorite: row.get::<_, Option<bool>>("favorite")?.unwrap_or(false),
         episode_num: row.get("episode_num")?,
         series_id: None,
         group: None,
@@ -1834,4 +1945,159 @@ pub fn update_source_last_updated(source_id: i64) -> Result<()> {
         params![chrono::Utc::now().timestamp(), source_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod test_sql {
+    use super::*;
+    use std::sync::Once;
+
+    static INIT: Once = Once::new();
+
+    /// Creates the schema of the throwaway test database exactly once.
+    pub(super) fn init_test_db() {
+        INIT.call_once(|| create_or_initialize_db().unwrap());
+    }
+
+    #[test]
+    fn connections_use_wal_and_normal_sync() {
+        init_test_db();
+        let conn = get_conn().unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+        let sync: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync, 1);
+        let busy: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, BUSY_TIMEOUT.as_millis() as i64);
+    }
+
+    #[test]
+    fn readers_are_not_blocked_by_an_open_write_transaction() {
+        init_test_db();
+        let mut writer = get_conn().unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('wal_test', '1')",
+            [],
+        )
+        .unwrap();
+        let reader = get_conn().unwrap();
+        let count: i64 = reader
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'wal_test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "uncommitted row must be invisible, not blocking");
+        tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn orphaned_sidecars_are_removed_only_when_db_is_missing() {
+        let dir = std::env::temp_dir().join(format!("open-tv-sidecar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("x.sqlite");
+        let wal = dir.join("x.sqlite-wal");
+        std::fs::write(&wal, b"stale").unwrap();
+        remove_orphaned_sidecars(&db);
+        assert!(!wal.exists());
+
+        std::fs::write(&db, b"").unwrap();
+        std::fs::write(&wal, b"live").unwrap();
+        remove_orphaned_sidecars(&db);
+        assert!(wal.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn page_offset_is_safe_for_any_page() {
+        assert_eq!(page_offset(0), 0);
+        assert_eq!(page_offset(1), 0);
+        assert_eq!(page_offset(2), 36);
+        assert_eq!(page_offset(256), 255 * 36);
+        assert_eq!(page_offset(1821), 1820 * 36);
+        assert_eq!(page_offset(u32::MAX), (i64::from(u32::MAX) - 1) * 36);
+    }
+
+    #[test]
+    fn like_keywords_trim_split_and_escape() {
+        assert!(like_keywords("", false).is_empty());
+        assert!(like_keywords("   ", true).is_empty());
+        assert_eq!(like_keywords(" espn ", false), vec!["%espn%"]);
+        assert_eq!(like_keywords("bbc  one ", true), vec!["%bbc%", "%one%"]);
+        assert_eq!(like_keywords("bbc one", false), vec!["%bbc one%"]);
+        assert_eq!(like_keywords("100%_a\\b", false), vec!["%100\\%\\_a\\\\b%"]);
+        assert_eq!(get_keywords_sql(0), "1 = 1");
+        assert_eq!(
+            get_keywords_sql(2),
+            "name LIKE ? ESCAPE '\\' AND name LIKE ? ESCAPE '\\'"
+        );
+    }
+
+    #[test]
+    fn filters_accept_pages_beyond_255() {
+        let filters: Filters = serde_json::from_str(
+            r#"{"source_ids":[1],"media_types":[0],"view_type":0,"page":300,
+                "use_keywords":false,"sort":2}"#,
+        )
+        .unwrap();
+        assert_eq!(filters.page, 300);
+    }
+
+    pub(super) fn test_channel(name: &str, url: &str, source_id: i64, media_type: u8) -> Channel {
+        Channel {
+            id: None,
+            name: name.to_string(),
+            url: Some(url.to_string()),
+            group: None,
+            image: None,
+            media_type,
+            source_id: Some(source_id),
+            series_id: None,
+            group_id: None,
+            favorite: false,
+            stream_id: None,
+            tv_archive: None,
+            season_id: None,
+            episode_num: None,
+            hidden: Some(false),
+        }
+    }
+
+    pub(super) fn test_source(name: &str) -> i64 {
+        do_tx(|tx| create_or_find_source_by_name(tx, &get_custom_source(name.to_string()))).unwrap()
+    }
+
+    /// Manual benchmark: `cargo test bench_insert_channels -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_insert_channels() {
+        init_test_db();
+        let source_id = test_source("bench-insert");
+        let started = std::time::Instant::now();
+        do_tx(|tx| {
+            for i in 0..100_000 {
+                insert_channel(
+                    tx,
+                    test_channel(
+                        &format!("US - BENCH CHANNEL {i} HD"),
+                        &format!("http://example.invalid/{i}.ts"),
+                        source_id,
+                        0,
+                    ),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        println!("inserted 100000 channels in {:?}", started.elapsed());
+        do_tx(|tx| delete_channels_by_source(tx, source_id)).unwrap();
+    }
 }
