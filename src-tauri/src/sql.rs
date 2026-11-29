@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::vec;
 use std::{collections::HashMap, sync::LazyLock};
@@ -414,6 +415,7 @@ fn backfill_search_columns(tx: &Transaction) -> rusqlite::Result<()> {
 }
 
 const SEARCH_INDEX_DIRTY_KEY: &str = "fts_dirty";
+const SEARCH_INDEX_GENERATION_KEY: &str = "fts_generation";
 
 /// Rebuilds the full-text index from the channels table and marks it as up
 /// to date. ~0.8 s for 250k channels; run it once per bulk change rather than
@@ -427,7 +429,94 @@ fn rebuild_search_index(conn: &Connection) -> rusqlite::Result<()> {
         "INSERT OR REPLACE INTO search_state (key, value) VALUES (?, 0)",
         params![SEARCH_INDEX_DIRTY_KEY],
     )?;
+    // Lets every connection notice that its cached vocabulary is outdated.
+    conn.execute(
+        "INSERT INTO search_state (key, value) VALUES (?, 1)
+         ON CONFLICT(key) DO UPDATE SET value = value + 1",
+        params![SEARCH_INDEX_GENERATION_KEY],
+    )?;
     Ok(())
+}
+
+/// The distinct words of all channel names with the number of channels
+/// using each, as of one rebuild of the full-text index.
+struct Vocabulary {
+    generation: i64,
+    terms: Vec<(String, u32)>,
+}
+
+static VOCABULARY: Mutex<Option<Arc<Vocabulary>>> = Mutex::new(None);
+
+/// Returns the vocabulary of the current index, loading it on first use and
+/// again after every rebuild (~80k words for a 250k-channel catalog).
+fn vocabulary(conn: &Connection) -> rusqlite::Result<Arc<Vocabulary>> {
+    let generation = conn
+        .query_row(
+            "SELECT value FROM search_state WHERE key = ?",
+            params![SEARCH_INDEX_GENERATION_KEY],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let mut cached = VOCABULARY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(vocabulary) = cached.as_ref()
+        && vocabulary.generation == generation
+    {
+        return Ok(vocabulary.clone());
+    }
+    // Words too short to be a correction target are never needed.
+    let terms = conn
+        .prepare("SELECT term, doc FROM channels_fts_vocab WHERE length(term) >= 3")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let vocabulary = Arc::new(Vocabulary { generation, terms });
+    *cached = Some(vocabulary.clone());
+    Ok(vocabulary)
+}
+
+/// Whether any channel name contains `token` as a word (or, for the word
+/// still being typed, as the start of a word).
+fn token_is_known(conn: &Connection, token: &str, as_prefix: bool) -> rusqlite::Result<bool> {
+    let fts_match = if as_prefix {
+        format!("\"{token}\"*")
+    } else {
+        format!("\"{token}\"")
+    };
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM channels_fts WHERE channels_fts MATCH ? LIMIT 1")?
+        .query_row(params![fts_match], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Typo tolerance: a query word that occurs in no channel name at all can
+/// only produce an empty result, so it is replaced by the closest word of
+/// the catalog ("esnp" -> "espn", "netflx" -> "netflix"). Words that do
+/// occur are never touched. Returns `None` when nothing was corrected.
+///
+/// The decision only depends on the query and the catalog, not on the page
+/// or the active filters, so paging and bulk actions stay consistent.
+fn correct_typos(conn: &Connection, query: &SearchQuery) -> rusqlite::Result<Option<SearchQuery>> {
+    let last = query.tokens.len() - 1;
+    let mut corrected: Option<Vec<String>> = None;
+    for (i, token) in query.tokens.iter().enumerate() {
+        if search_text::max_typos(token.chars().count()) == 0
+            || token_is_known(conn, token, i == last)?
+        {
+            continue;
+        }
+        let vocabulary = vocabulary(conn)?;
+        let candidates = vocabulary
+            .terms
+            .iter()
+            .map(|(term, count)| (term.as_str(), *count));
+        if let Some(replacement) = search_text::best_correction(token, candidates) {
+            corrected.get_or_insert_with(|| query.tokens.clone())[i] = replacement.to_string();
+        }
+    }
+    Ok(corrected.map(|tokens| query.with_tokens(tokens)))
 }
 
 /// Records, in the caller's transaction, that channels were added, renamed or
@@ -746,6 +835,15 @@ impl ChannelMatch {
                 query: parsed,
             };
         }
+        // A word that exists nowhere in the catalog is most likely a typo.
+        let parsed = match correct_typos(conn, &parsed) {
+            Ok(Some(corrected)) => corrected,
+            Ok(None) => parsed,
+            Err(e) => {
+                log(format!("typo correction skipped: {e:?}"));
+                parsed
+            }
+        };
         ChannelMatch::Words {
             fts_match: parsed.fts_match(),
             query: parsed,
@@ -2846,6 +2944,10 @@ mod test_sql {
             "flix",
             "sport",
             "esnp",
+            "jonh wick",
+            "eurosprt",
+            "netflx",
+            "discovry channel",
             "zzqx",
         ] {
             let mut f = filters(0, query);
@@ -2865,5 +2967,63 @@ mod test_sql {
                 rows.len()
             );
         }
+    }
+
+    #[test]
+    fn typos_in_unknown_words_are_corrected() {
+        let _guard = db_test();
+        let source_id = seed_catalog("typos");
+        // Transposition, missing letter, and a typo next to a correct word.
+        assert_eq!(
+            names(filters(source_id, "esnp")),
+            names(filters(source_id, "espn"))
+        );
+        assert_eq!(names(filters(source_id, "netflx")), vec!["US - NETFLIX 4K"]);
+        assert_eq!(
+            names(filters(source_id, "discovry chanel")),
+            vec!["US - DISCOVERY CHANNEL HD"]
+        );
+        assert_eq!(
+            names(filters(source_id, "jonh wick")),
+            names(filters(source_id, "john wick"))
+        );
+        // Nothing close: still no results, and no error.
+        assert!(names(filters(source_id, "zzqxw")).is_empty());
+        // Known words are never "corrected": both exist, just not together.
+        assert!(names(filters(source_id, "netflix london")).is_empty());
+        // A word still being typed counts as known if it starts a real word.
+        assert_eq!(
+            names(filters(source_id, "eurosp")),
+            vec!["DE - EUROSPORT 1 HD"]
+        );
+        // Bulk actions follow the corrected query too.
+        bulk_update(filters(source_id, "netflx"), bulk_action_type::FAVORITE).unwrap();
+        let mut favorites = filters(source_id, "");
+        favorites.view_type = view_type::FAVORITES;
+        assert_eq!(names(favorites), vec!["US - NETFLIX 4K"]);
+    }
+
+    #[test]
+    fn vocabulary_follows_index_rebuilds() {
+        let _guard = db_test();
+        let source_id = seed_catalog("vocab");
+        assert!(names(filters(source_id, "xylophne")).is_empty());
+        do_tx(|tx| {
+            insert_channel(
+                tx,
+                test_channel(
+                    "US - XYLOPHONE TV",
+                    "http://example.invalid/vocab/x.ts",
+                    source_id,
+                    0,
+                ),
+            )?;
+            analyze(tx)
+        })
+        .unwrap();
+        assert_eq!(
+            names(filters(source_id, "xylophne")),
+            vec!["US - XYLOPHONE TV"]
+        );
     }
 }

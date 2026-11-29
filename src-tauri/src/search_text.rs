@@ -252,6 +252,92 @@ pub fn prefix_upper_bound(prefix: &str) -> String {
     format!("{prefix}\u{10FFFF}")
 }
 
+/// How many edits a mistyped word of `len` characters may be away from the
+/// word that was meant. Short words are not corrected: nearly every 2-3
+/// letter string is one edit away from some real word.
+pub fn max_typos(len: usize) -> usize {
+    match len {
+        0..=3 => 0,
+        4..=5 => 1,
+        _ => 2,
+    }
+}
+
+/// Optimal-string-alignment distance (insert, delete, substitute, swap two
+/// adjacent characters), or `None` when it exceeds `max`.
+pub fn bounded_edit_distance(a: &[char], b: &[char], max: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
+    let width = b.len() + 1;
+    let mut before_previous: Vec<usize> = vec![0; width];
+    let mut previous: Vec<usize> = (0..width).collect();
+    let mut current: Vec<usize> = vec![0; width];
+    for i in 1..=a.len() {
+        current[0] = i;
+        let mut row_min = current[0];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(before_previous[j - 2] + 1);
+            }
+            current[j] = best;
+            row_min = row_min.min(best);
+        }
+        if row_min > max {
+            return None;
+        }
+        std::mem::swap(&mut before_previous, &mut previous);
+        std::mem::swap(&mut previous, &mut current);
+    }
+    let distance = previous[b.len()];
+    (distance <= max).then_some(distance)
+}
+
+/// Picks the vocabulary word a mistyped `token` most likely stands for: the
+/// closest word within [`max_typos`], and among equally close words the one
+/// used by the most channels. Numbers are never corrected.
+pub fn best_correction<'a>(
+    token: &str,
+    vocabulary: impl IntoIterator<Item = (&'a str, u32)>,
+) -> Option<&'a str> {
+    let token_chars: Vec<char> = token.chars().collect();
+    let max = max_typos(token_chars.len());
+    if max == 0 || token_chars.iter().all(|c| c.is_numeric()) {
+        return None;
+    }
+    let mut best: Option<(usize, u32, &'a str)> = None;
+    let mut term_chars: Vec<char> = Vec::new();
+    for (term, doc_count) in vocabulary {
+        // Byte length bounds char length from above; cheap pre-filter.
+        if term.len() + max < token_chars.len() {
+            continue;
+        }
+        term_chars.clear();
+        term_chars.extend(term.chars());
+        let Some(distance) = bounded_edit_distance(&token_chars, &term_chars, max) else {
+            continue;
+        };
+        if distance == 0 {
+            return Some(term);
+        }
+        let better = match best {
+            None => true,
+            Some((best_distance, best_count, best_term)) => {
+                (distance, std::cmp::Reverse(doc_count), term)
+                    < (best_distance, std::cmp::Reverse(best_count), best_term)
+            }
+        };
+        if better {
+            best = Some((distance, doc_count, term));
+        }
+    }
+    best.map(|(_, _, term)| term)
+}
+
 #[cfg(test)]
 mod test_search_text {
     use super::*;
@@ -383,5 +469,63 @@ mod test_search_text {
         assert!("espn" < upper.as_str());
         assert!("es\u{FFFD}zz" < upper.as_str());
         assert!("et" > upper.as_str());
+    }
+
+    fn distance(a: &str, b: &str, max: usize) -> Option<usize> {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        bounded_edit_distance(&a, &b, max)
+    }
+
+    #[test]
+    fn edit_distance_counts_single_edits_and_swaps() {
+        assert_eq!(distance("espn", "espn", 2), Some(0));
+        assert_eq!(distance("esnp", "espn", 2), Some(1)); // swap
+        assert_eq!(distance("netflx", "netflix", 2), Some(1)); // missing letter
+        assert_eq!(distance("netfflix", "netflix", 2), Some(1)); // extra letter
+        assert_eq!(distance("netflox", "netflix", 2), Some(1)); // wrong letter
+        assert_eq!(distance("discovry", "discovery", 1), Some(1));
+        assert_eq!(distance("kitten", "sitting", 3), Some(3));
+        assert_eq!(distance("kitten", "sitting", 2), None);
+        assert_eq!(distance("", "abc", 3), Some(3));
+        assert_eq!(distance("abc", "", 2), None);
+        assert_eq!(distance("ab", "ba", 1), Some(1));
+        assert_eq!(distance("κρητη", "κριτη", 1), Some(1));
+        // Symmetric.
+        for (a, b) in [("esnp", "espn"), ("sprots", "sports"), ("abcd", "badc")] {
+            assert_eq!(distance(a, b, 4), distance(b, a, 4));
+        }
+    }
+
+    #[test]
+    fn correction_prefers_closest_then_most_common() {
+        let vocabulary = [
+            ("espn", 723),
+            ("esne", 1),
+            ("esp", 8),
+            ("john", 268),
+            ("josh", 18),
+            ("jon", 16),
+            ("eurosport", 157),
+            ("netflix", 190),
+            ("sports", 838),
+            ("sport", 1014),
+            ("spots", 31),
+            ("2049", 5),
+        ];
+        let correct = |token: &str| best_correction(token, vocabulary.iter().copied());
+        assert_eq!(correct("esnp"), Some("espn"));
+        assert_eq!(correct("jonh"), Some("john"));
+        assert_eq!(correct("eurosprt"), Some("eurosport"));
+        assert_eq!(correct("netflx"), Some("netflix"));
+        // Distance 1 ("sports") beats the more common distance-2 "sport".
+        assert_eq!(correct("sprots"), Some("sports"));
+        // Too short to guess, numbers, and words with nothing close.
+        assert_eq!(correct("esn"), None);
+        assert_eq!(correct("2048"), None);
+        assert_eq!(correct("zzqxw"), None);
+        assert_eq!(max_typos(3), 0);
+        assert_eq!(max_typos(4), 1);
+        assert_eq!(max_typos(6), 2);
     }
 }
