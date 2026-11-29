@@ -14,15 +14,19 @@ use std::time::Duration;
 use std::{
     env::consts::OS,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
 };
 use tauri::State;
 use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
 };
 use tokio_util::sync::CancellationToken;
+
+mod ipc;
+mod warm;
 
 const ARG_CACHE: &str = "--cache=";
 const ARG_NO: &str = "no";
@@ -51,7 +55,6 @@ const OPT_USER_AGENT: &str = "user-agent";
 const OPT_HTTP_HEADERS: &str = "http-header-fields";
 const OPT_YTDL_RAW_OPTIONS: &str = "ytdl-raw-options";
 /// Every option `build_play_plan` may put in `PlayPlan::file_opts`.
-#[cfg_attr(not(test), allow(dead_code))]
 const FILE_OPTIONS: [&str; 13] = [
     OPT_SAVE_POSITION_ON_QUIT,
     OPT_RESUME_PLAYBACK,
@@ -90,6 +93,9 @@ const PLAYER_UI_OSC_OPTS: [&str; 4] = [
 ];
 /// A live stream has no meaningful seek range to draw.
 const PLAYER_UI_OSC_LIVE_OPT: &str = "osc-seekrangestyle=none";
+/// The on-screen-controller's own default, for when a live channel is followed
+/// by a movie in the same mpv.
+const PLAYER_UI_OSC_LIVE_RESET: &str = "osc-seekrangestyle=inverted";
 const MPV_BIN_NAME: &str = "mpv";
 const YTDLP_BIN_NAME: &str = "yt-dlp";
 const HTTP_ORIGIN: &str = "origin:";
@@ -121,8 +127,20 @@ pub async fn play(
     // evicted really exit, so a provider that allows one connection never
     // sees two.
     let mut _exit_signal = None;
+    let mut evicted_warm = Vec::new();
     if let (Some(source), Some(source_id)) = (source.as_ref(), source_id) {
-        match crate::utils::reserve_play_slot(source, key.clone(), token.clone(), &state).await {
+        let take_evicted = |evicted_key: &str| {
+            evicted_warm.extend(warm::take_playing(source_id, evicted_key, None));
+        };
+        match crate::utils::reserve_play_slot(
+            source,
+            key.clone(),
+            token.clone(),
+            &state,
+            take_evicted,
+        )
+        .await
+        {
             Ok(evicted) => {
                 let exits = evicted_exits(source_id, &evicted);
                 _exit_signal = Some(ExitSignal::register(source_id, key.clone()));
@@ -132,11 +150,10 @@ pub async fn play(
         }
     }
 
-    // Stopped or replaced while waiting for the evicted player.
-    let result = if token.is_cancelled() {
-        Ok(())
-    } else {
-        run_player(plan.cli_args(), &token).await
+    let result = match source_id {
+        Some(source_id) => warm::play(&plan, (source_id, key.clone()), evicted_warm, &token).await,
+        // Not tied to a source (watching a local re-stream): plain spawn.
+        None => run_player(plan.cli_args(), &token).await,
     };
 
     // Whoever cancels a token removes it from the map first (and may already
@@ -154,6 +171,10 @@ pub async fn play(
 
 /// Runs one mpv process until it exits or `token` is cancelled.
 async fn run_player(args: Vec<String>, token: &CancellationToken) -> Result<()> {
+    // Stopped or replaced while waiting for the evicted player.
+    if token.is_cancelled() {
+        return Ok(());
+    }
     let mut cmd = Command::new(MPV_PATH.clone())
         .args(args)
         .stdout(Stdio::piped())
@@ -168,28 +189,34 @@ async fn run_player(args: Vec<String>, token: &CancellationToken) -> Result<()> 
         .map(|stdout| tokio::spawn(collect_output_tail(stdout)));
     tokio::select! {
         status = cmd.wait() => {
-            if status?.success() {
-                return Ok(());
-            }
-            let error = match output {
-                // A helper process may keep the pipe open after mpv is gone.
-                Some(output) => tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, output)
-                    .await
-                    .ok()
-                    .and_then(|joined| joined.ok())
-                    .unwrap_or_default(),
-                None => String::new(),
-            };
-            if error.is_empty() {
-                Err(anyhow::anyhow!("Mpv encountered an unknown error"))
-            } else {
-                Err(anyhow::anyhow!(error))
-            }
+            exit_result(status?, output).await.map_err(|error| anyhow::anyhow!(error))
         },
         _ = token.cancelled() => {
             stop_gracefully(&mut cmd).await;
             Ok(())
         }
+    }
+}
+
+/// Turns mpv's exit status into the result shown to the user: the tail of its
+/// output when it failed.
+async fn exit_result(status: ExitStatus, output: Option<JoinHandle<String>>) -> Result<(), String> {
+    if status.success() {
+        return Ok(());
+    }
+    let error = match output {
+        // A helper process may keep the pipe open after mpv is gone.
+        Some(output) => tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, output)
+            .await
+            .ok()
+            .and_then(|joined| joined.ok())
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    if error.is_empty() {
+        Err("Mpv encountered an unknown error".to_string())
+    } else {
+        Err(error)
     }
 }
 
@@ -216,8 +243,9 @@ const EVICTED_EXIT_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Players that hold (or are about to hold) a stream slot, keyed by source and
 /// channel, so that whoever evicts one can wait until it is really gone.
-static PLAYER_EXITS: LazyLock<StdMutex<HashMap<(i64, String), (u64, watch::Receiver<bool>)>>> =
-    LazyLock::new(Default::default);
+static PLAYER_EXITS: LazyLock<StdMutex<PlayerExits>> = LazyLock::new(Default::default);
+/// (source id, channel key) -> (registration id, "has exited").
+type PlayerExits = HashMap<(i64, String), (u64, watch::Receiver<bool>)>;
 static NEXT_EXIT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Held by a player for as long as it may have a connection open. Dropping it,
@@ -419,12 +447,32 @@ struct PlayPlan {
     file_opts: Vec<(&'static str, String)>,
     /// Per-channel `script-opts` entries.
     file_script_opts: Vec<&'static str>,
+    /// `script-opts` entries to put back to their defaults when this channel
+    /// is loaded into an mpv that played another one. Not part of `cli_args`.
+    file_script_opts_reset: Vec<&'static str>,
     process_args: Vec<String>,
     /// The user's own mpv parameters. Always last so they override the rest.
     user_args: Vec<String>,
 }
 
 impl PlayPlan {
+    /// Identifies which running mpv processes can play this plan: only one
+    /// started with exactly these process-level arguments.
+    fn signature(&self) -> Vec<String> {
+        self.process_args
+            .iter()
+            .chain(&self.user_args)
+            .cloned()
+            .collect()
+    }
+
+    fn file_opt(&self, name: &str) -> Option<&str> {
+        self.file_opts
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// The full command line for a freshly spawned mpv.
     fn cli_args(&self) -> Vec<String> {
         let file_opts = self
@@ -533,6 +581,8 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
             );
             if is_live {
                 plan.file_script_opts.push(PLAYER_UI_OSC_LIVE_OPT);
+            } else {
+                plan.file_script_opts_reset.push(PLAYER_UI_OSC_LIVE_RESET);
             }
         }
     }

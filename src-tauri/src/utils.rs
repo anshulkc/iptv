@@ -208,11 +208,15 @@ pub async fn handle_max_streams(source: &Source, state: &State<'_, Mutex<AppStat
 /// go to respect the source's stream limit and registers `token`, all under
 /// one lock so two concurrent plays cannot both pass the limit check.
 /// Returns the keys of the evicted entries; their tokens are already cancelled.
+/// `on_evict` runs for each evicted key before its token is cancelled, while
+/// the lock is still held, so the caller can take over whatever the evicted
+/// entry owns before that entry's task reacts to the cancellation.
 pub async fn reserve_play_slot(
     source: &Source,
     key: String,
     token: CancellationToken,
     state: &State<'_, Mutex<AppState>>,
+    on_evict: impl FnMut(&str),
 ) -> Result<Vec<String>> {
     let source_id = source.id.context("no id")?;
     let max_streams = source.max_streams.unwrap_or(1).into();
@@ -223,6 +227,7 @@ pub async fn reserve_play_slot(
         max_streams,
         key,
         token,
+        on_evict,
     ))
 }
 
@@ -232,11 +237,13 @@ fn reserve_slot(
     max_streams: usize,
     key: String,
     token: CancellationToken,
+    mut on_evict: impl FnMut(&str),
 ) -> Vec<String> {
     let slots = play_stop.entry(source_id).or_default();
     let mut evicted = Vec::new();
     // The same channel started twice replaces itself instead of leaking a token.
     if let Some(previous) = slots.shift_remove(&key) {
+        on_evict(&key);
         previous.cancel();
         evicted.push(key.clone());
     }
@@ -244,6 +251,7 @@ fn reserve_slot(
         let Some((oldest_key, oldest)) = slots.shift_remove_index(0) else {
             break;
         };
+        on_evict(&oldest_key);
         oldest.cancel();
         evicted.push(oldest_key);
     }
@@ -410,7 +418,7 @@ mod test_utils {
 
     fn reserve(slots: &mut Slots, max: usize, key: &str) -> (CancellationToken, Vec<String>) {
         let token = CancellationToken::new();
-        let evicted = reserve_slot(slots, 1, max, key.to_string(), token.clone());
+        let evicted = reserve_slot(slots, 1, max, key.to_string(), token.clone(), |_| {});
         (token, evicted)
     }
 
@@ -467,11 +475,33 @@ mod test_utils {
     }
 
     #[test]
+    fn on_evict_sees_each_entry_before_it_is_cancelled() {
+        let mut slots = Slots::new();
+        let (a, _) = reserve(&mut slots, 2, "a");
+        let (b, _) = reserve(&mut slots, 2, "b");
+        let mut seen = Vec::new();
+        let evicted = reserve_slot(
+            &mut slots,
+            1,
+            1,
+            "c".to_string(),
+            CancellationToken::new(),
+            |key| {
+                let token = if key == "a" { &a } else { &b };
+                seen.push((key.to_string(), token.is_cancelled()));
+            },
+        );
+        assert_eq!(evicted, ["a", "b"]);
+        assert_eq!(seen, [("a".to_string(), false), ("b".to_string(), false)]);
+        assert!(a.is_cancelled() && b.is_cancelled());
+    }
+
+    #[test]
     fn sources_do_not_share_slots() {
         let mut slots = Slots::new();
         let (a, _) = reserve(&mut slots, 1, "a");
         let other = CancellationToken::new();
-        let evicted = reserve_slot(&mut slots, 2, 1, "a".to_string(), other);
+        let evicted = reserve_slot(&mut slots, 2, 1, "a".to_string(), other, |_| {});
         assert!(evicted.is_empty());
         assert!(!a.is_cancelled());
     }
