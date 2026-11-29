@@ -18,6 +18,7 @@ use reqwest::{
 };
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     env::{consts::OS, current_exe},
     fs::File,
     path::{Path, PathBuf},
@@ -203,6 +204,53 @@ pub async fn handle_max_streams(source: &Source, state: &State<'_, Mutex<AppStat
     Ok(())
 }
 
+/// Atomically takes a stream slot for `key` on `source`: evicts whatever has to
+/// go to respect the source's stream limit and registers `token`, all under
+/// one lock so two concurrent plays cannot both pass the limit check.
+/// Returns the keys of the evicted entries; their tokens are already cancelled.
+pub async fn reserve_play_slot(
+    source: &Source,
+    key: String,
+    token: CancellationToken,
+    state: &State<'_, Mutex<AppState>>,
+) -> Result<Vec<String>> {
+    let source_id = source.id.context("no id")?;
+    let max_streams = source.max_streams.unwrap_or(1).into();
+    let mut guard = state.lock().await;
+    Ok(reserve_slot(
+        &mut guard.play_stop,
+        source_id,
+        max_streams,
+        key,
+        token,
+    ))
+}
+
+fn reserve_slot(
+    play_stop: &mut HashMap<i64, IndexMap<String, CancellationToken>>,
+    source_id: i64,
+    max_streams: usize,
+    key: String,
+    token: CancellationToken,
+) -> Vec<String> {
+    let slots = play_stop.entry(source_id).or_default();
+    let mut evicted = Vec::new();
+    // The same channel started twice replaces itself instead of leaking a token.
+    if let Some(previous) = slots.shift_remove(&key) {
+        previous.cancel();
+        evicted.push(key.clone());
+    }
+    while slots.len() >= max_streams.max(1) {
+        let Some((oldest_key, oldest)) = slots.shift_remove_index(0) else {
+            break;
+        };
+        oldest.cancel();
+        evicted.push(oldest_key);
+    }
+    slots.insert(key, token);
+    evicted
+}
+
 pub async fn insert_play_token(
     source_id: i64,
     key: String,
@@ -353,7 +401,80 @@ pub fn get_user_agent_from_source(source: &Source) -> Result<String> {
 
 #[cfg(test)]
 mod test_utils {
-    use super::sanitize;
+    use super::{reserve_slot, sanitize};
+    use indexmap::IndexMap;
+    use std::collections::HashMap;
+    use tokio_util::sync::CancellationToken;
+
+    type Slots = HashMap<i64, IndexMap<String, CancellationToken>>;
+
+    fn reserve(slots: &mut Slots, max: usize, key: &str) -> (CancellationToken, Vec<String>) {
+        let token = CancellationToken::new();
+        let evicted = reserve_slot(slots, 1, max, key.to_string(), token.clone());
+        (token, evicted)
+    }
+
+    fn keys(slots: &Slots) -> Vec<&str> {
+        slots[&1].keys().map(|k| k.as_str()).collect()
+    }
+
+    #[test]
+    fn reserving_a_free_slot_evicts_nothing() {
+        let mut slots = Slots::new();
+        let (token, evicted) = reserve(&mut slots, 1, "a");
+        assert!(evicted.is_empty());
+        assert!(!token.is_cancelled());
+        assert_eq!(keys(&slots), ["a"]);
+    }
+
+    #[test]
+    fn a_full_source_evicts_the_oldest_stream() {
+        let mut slots = Slots::new();
+        let (a, _) = reserve(&mut slots, 2, "a");
+        let (b, _) = reserve(&mut slots, 2, "b");
+        let (c, evicted) = reserve(&mut slots, 2, "c");
+        assert_eq!(evicted, ["a"]);
+        assert!(a.is_cancelled());
+        assert!(!b.is_cancelled() && !c.is_cancelled());
+        assert_eq!(keys(&slots), ["b", "c"]);
+    }
+
+    #[test]
+    fn the_limit_is_never_exceeded_even_if_it_was_lowered() {
+        let mut slots = Slots::new();
+        reserve(&mut slots, 3, "a");
+        reserve(&mut slots, 3, "b");
+        reserve(&mut slots, 3, "c");
+        let (_, evicted) = reserve(&mut slots, 1, "d");
+        assert_eq!(evicted, ["a", "b", "c"]);
+        assert_eq!(keys(&slots), ["d"]);
+        // a limit of 0 still allows the stream being started
+        let (_, evicted) = reserve(&mut slots, 0, "e");
+        assert_eq!(evicted, ["d"]);
+        assert_eq!(keys(&slots), ["e"]);
+    }
+
+    #[test]
+    fn restarting_the_same_channel_replaces_its_own_slot() {
+        let mut slots = Slots::new();
+        let (first, _) = reserve(&mut slots, 2, "a");
+        reserve(&mut slots, 2, "b");
+        let (second, evicted) = reserve(&mut slots, 2, "a");
+        assert_eq!(evicted, ["a"]);
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+        assert_eq!(keys(&slots), ["b", "a"]);
+    }
+
+    #[test]
+    fn sources_do_not_share_slots() {
+        let mut slots = Slots::new();
+        let (a, _) = reserve(&mut slots, 1, "a");
+        let other = CancellationToken::new();
+        let evicted = reserve_slot(&mut slots, 2, 1, "a".to_string(), other);
+        assert!(evicted.is_empty());
+        assert!(!a.is_cancelled());
+    }
 
     #[test]
     fn test_sanitize() {

@@ -6,7 +6,9 @@ use crate::{media_type, settings::get_settings, source_type, types::Channel};
 use anyhow::{Context, Result};
 use chrono::Local;
 
-use std::sync::LazyLock;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex as StdMutex};
 use directories::UserDirs;
 use std::{
     env::consts::OS,
@@ -14,10 +16,10 @@ use std::{
     process::Stdio,
 };
 use tauri::State;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use std::time::Duration;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
 };
 use tokio_util::sync::CancellationToken;
@@ -86,71 +88,166 @@ pub async fn play(
         })
         .or(None);
     let args = get_play_args(&channel, record, record_path, &source)?;
-    if let Some(source) = source.as_ref() {
-        _ = crate::utils::handle_max_streams(source, &state)
+    let key = channel.id.context("no channel id")?.to_string();
+    let token = CancellationToken::new();
+    let source_id = source.as_ref().and_then(|s| s.id);
+
+    // Take the stream slot before anything is spawned, then let whatever was
+    // evicted really exit, so a provider that allows one connection never
+    // sees two.
+    let mut _exit_signal = None;
+    if let (Some(source), Some(source_id)) = (source.as_ref(), source_id) {
+        match crate::utils::reserve_play_slot(source, key.clone(), token.clone(), &state).await {
+            Ok(evicted) => {
+                let exits = evicted_exits(source_id, &evicted);
+                _exit_signal = Some(ExitSignal::register(source_id, key.clone()));
+                wait_for_exits(exits).await;
+            }
+            Err(e) => log::log(format!("{:?}", e)),
+        }
+    }
+
+    // Stopped or replaced while waiting for the evicted player.
+    let result = if token.is_cancelled() {
+        Ok(())
+    } else {
+        run_player(args, &token).await
+    };
+
+    // Whoever cancels a token removes it from the map first (and may already
+    // have put a newer one under the same key), so only clean up after a
+    // natural exit.
+    if let Some(source_id) = source_id
+        && !token.is_cancelled()
+    {
+        _ = crate::utils::remove_from_play_stop(state, &source_id, &key)
             .await
             .map_err(|e| log::log(format!("{:?}", e)));
     }
+    result
+}
 
+/// Runs one mpv process until it exits or `token` is cancelled.
+async fn run_player(args: Vec<String>, token: &CancellationToken) -> Result<()> {
     let mut cmd = Command::new(MPV_PATH.clone())
         .args(args)
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    let token = CancellationToken::new();
-    let channel_id = channel.id.context("no channel id")?;
-    if let Some(source_id) = source.as_ref().and_then(|s| s.id) {
-        _ = crate::utils::insert_play_token(
-            source_id,
-            channel_id.to_string(),
-            token.clone(),
-            &state,
-        )
-        .await
-        .map_err(|e| log::log(format!("{:?}", e)));
-    }
-    let result: Result<()> = tokio::select! {
+    // Read mpv's output while it runs. A stream joined mid-GOP logs decode
+    // errors until its first keyframe; left unread they fill the pipe and
+    // block mpv.
+    let output = cmd
+        .stdout
+        .take()
+        .map(|stdout| tokio::spawn(collect_output_tail(stdout)));
+    tokio::select! {
         status = cmd.wait() => {
-            let status = status?;
-            if status.success() {
-                Ok(())
+            if status?.success() {
+                return Ok(());
+            }
+            let error = match output {
+                // A helper process may keep the pipe open after mpv is gone.
+                Some(output) => tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, output)
+                    .await
+                    .ok()
+                    .and_then(|joined| joined.ok())
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            if error.is_empty() {
+                Err(anyhow::anyhow!("Mpv encountered an unknown error"))
             } else {
-                let stdout = cmd.stdout.take();
-                if stdout.is_none() {
-                     Ok(())
-                } else {
-                    let stdout = stdout.context("no stdout")?;
-                    let mut error: String = String::new();
-                    let mut lines = BufReader::new(stdout).lines();
-                    let mut first = true;
-                    while let Some(line) = lines.next_line().await? {
-                        error += &line;
-                        if !first {
-                            error += "\n";
-                        } else {
-                            first = false;
-                        }
-                    }
-                    if error != "" {
-                        Err(anyhow::anyhow!(error))
-                    } else {
-                        Err(anyhow::anyhow!("Mpv encountered an unknown error"))
-                    }
-                }
+                Err(anyhow::anyhow!(error))
             }
         },
         _ = token.cancelled() => {
             stop_gracefully(&mut cmd).await;
             Ok(())
         }
-    };
-
-    if let Some(source_id) = source.as_ref().and_then(|s| s.id) {
-        _ = crate::utils::remove_from_play_stop(state, &source_id, &channel_id.to_string())
-            .await
-            .map_err(|e| log::log(format!("{:?}", e)));
     }
-    result
+}
+
+/// How many trailing lines of mpv output are kept for the error dialog.
+const OUTPUT_TAIL_LINES: usize = 40;
+const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Consumes `reader` to the end and returns its last `OUTPUT_TAIL_LINES` lines.
+async fn collect_output_tail(reader: impl AsyncRead + Unpin) -> String {
+    let mut tail: VecDeque<String> = VecDeque::with_capacity(OUTPUT_TAIL_LINES);
+    let mut lines = BufReader::new(reader).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if tail.len() == OUTPUT_TAIL_LINES {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+    Vec::from(tail).join("\n")
+}
+
+/// Longest a new player waits for an evicted one: its graceful timeout plus
+/// room for the hard kill.
+const EVICTED_EXIT_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// Players that hold (or are about to hold) a stream slot, keyed by source and
+/// channel, so that whoever evicts one can wait until it is really gone.
+static PLAYER_EXITS: LazyLock<StdMutex<HashMap<(i64, String), (u64, watch::Receiver<bool>)>>> =
+    LazyLock::new(Default::default);
+static NEXT_EXIT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Held by a player for as long as it may have a connection open. Dropping it,
+/// on any path out of `play`, tells waiters that the player is gone.
+struct ExitSignal {
+    key: (i64, String),
+    id: u64,
+    exited: watch::Sender<bool>,
+}
+
+impl ExitSignal {
+    fn register(source_id: i64, key: String) -> Self {
+        let (exited, receiver) = watch::channel(false);
+        let id = NEXT_EXIT_ID.fetch_add(1, Ordering::Relaxed);
+        let key = (source_id, key);
+        if let Ok(mut exits) = PLAYER_EXITS.lock() {
+            exits.insert(key.clone(), (id, receiver));
+        }
+        ExitSignal { key, id, exited }
+    }
+}
+
+impl Drop for ExitSignal {
+    fn drop(&mut self) {
+        self.exited.send_replace(true);
+        if let Ok(mut exits) = PLAYER_EXITS.lock() {
+            // A newer player for the same channel may have replaced the entry.
+            if exits.get(&self.key).is_some_and(|(id, _)| *id == self.id) {
+                exits.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// Exit receivers of the evicted players. Entries without one (a download, or
+/// a player that is already gone) need no waiting.
+fn evicted_exits(source_id: i64, evicted: &[String]) -> Vec<watch::Receiver<bool>> {
+    let Ok(exits) = PLAYER_EXITS.lock() else {
+        return Vec::new();
+    };
+    evicted
+        .iter()
+        .filter_map(|key| exits.get(&(source_id, key.clone())))
+        .map(|(_, receiver)| receiver.clone())
+        .collect()
+}
+
+async fn wait_for_exits(exits: Vec<watch::Receiver<bool>>) {
+    let all_exited = async {
+        for mut exit in exits {
+            // An error means the sender is gone, which is an exit too.
+            let _ = exit.wait_for(|exited| *exited).await;
+        }
+    };
+    let _ = tokio::time::timeout(EVICTED_EXIT_TIMEOUT, all_exited).await;
 }
 
 /// How long mpv gets to quit on its own before it is killed.
@@ -700,5 +797,110 @@ mod test_mpv {
         assert_eq!(status.signal(), Some(9));
         assert!(started.elapsed() >= GRACEFUL_EXIT_TIMEOUT);
         assert!(started.elapsed() < GRACEFUL_EXIT_TIMEOUT * 3);
+    }
+
+    #[tokio::test]
+    async fn output_tail_keeps_only_the_last_lines() {
+        let text: String = (0..OUTPUT_TAIL_LINES + 25).map(|i| format!("line {i}\n")).collect();
+        let tail = collect_output_tail(text.as_bytes()).await;
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), OUTPUT_TAIL_LINES);
+        assert_eq!(lines[0], "line 25");
+        assert_eq!(*lines.last().unwrap(), format!("line {}", OUTPUT_TAIL_LINES + 24));
+        assert_eq!(collect_output_tail(&b""[..]).await, "");
+        assert_eq!(collect_output_tail(&b"only error"[..]).await, "only error");
+    }
+
+    #[tokio::test]
+    async fn evictor_waits_until_the_evicted_player_is_gone() {
+        let source_id = -101;
+        let signal = ExitSignal::register(source_id, "a".to_string());
+        let exits = evicted_exits(source_id, &["a".to_string(), "download".to_string()]);
+        assert_eq!(exits.len(), 1, "entries without a player need no waiting");
+        let started = std::time::Instant::now();
+        let exiting = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(signal);
+        });
+        wait_for_exits(exits).await;
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert!(started.elapsed() < EVICTED_EXIT_TIMEOUT);
+        exiting.await.unwrap();
+        assert!(evicted_exits(source_id, &["a".to_string()]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_old_player_exiting_does_not_unregister_its_replacement() {
+        let source_id = -102;
+        let old = ExitSignal::register(source_id, "a".to_string());
+        let old_exit = evicted_exits(source_id, &["a".to_string()]);
+        let _new = ExitSignal::register(source_id, "a".to_string());
+        drop(old);
+        wait_for_exits(old_exit).await;
+        assert_eq!(evicted_exits(source_id, &["a".to_string()]).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_a_running_player_stops_it_and_reports_success() {
+        // `run_player` with a stand-in binary is not possible (MPV_PATH is
+        // fixed), so exercise the same select on a plain child.
+        let token = CancellationToken::new();
+        let mut child = Command::new("sleep").arg("30").kill_on_drop(true).spawn().unwrap();
+        let canceller = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            canceller.cancel();
+        });
+        tokio::select! {
+            _ = child.wait() => panic!("child exited on its own"),
+            _ = token.cancelled() => stop_gracefully(&mut child).await,
+        }
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    /// End-to-end check against a real mpv. Run with a local media file:
+    /// `MPV_TEST_MEDIA=/path/clip.ts cargo test -- --ignored real_mpv`
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file"]
+    async fn real_mpv_recording_is_finalized_when_cancelled() {
+        let media = std::env::var("MPV_TEST_MEDIA").expect("MPV_TEST_MEDIA not set");
+        let record = std::env::temp_dir().join(format!("open-tv-test-{}.mp4", std::process::id()));
+        let args = vec![
+            media,
+            "--no-config".to_string(),
+            "--vo=null".to_string(),
+            "--ao=null".to_string(),
+            "--loop-file=inf".to_string(),
+            ARG_MSG_LEVEL.to_string(),
+            format!("{ARG_RECORD}{}", record.display()),
+        ];
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        run_player(args, &token).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3) + GRACEFUL_EXIT_TIMEOUT);
+        let recorded = std::fs::read(&record).unwrap();
+        let _ = std::fs::remove_file(&record);
+        // an mp4 that was not finalized has no moov box
+        assert!(recorded.windows(4).any(|w| w == b"moov"), "recording has no index");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv"]
+    async fn real_mpv_failure_reports_its_error_output() {
+        let args = vec![
+            "/nonexistent/open-tv-test.ts".to_string(),
+            "--no-config".to_string(),
+            "--vo=null".to_string(),
+            "--ao=null".to_string(),
+            ARG_MSG_LEVEL.to_string(),
+        ];
+        let error = run_player(args, &CancellationToken::new()).await.unwrap_err();
+        assert!(error.to_string().contains("open-tv-test.ts"), "{error}");
     }
 }
