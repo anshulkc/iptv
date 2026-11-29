@@ -333,13 +333,7 @@ pub fn check_nuke() -> Result<()> {
         return Ok(());
     }
     std::fs::remove_file(path)?;
-    let path = ProjectDirs::from("dev", "fredol", "open-tv").context("project dir not found")?;
-    let path = path.data_dir();
-    let path = path.join(sql::DB_NAME);
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    Ok(())
+    sql::remove_db_files()
 }
 
 pub fn get_user_agent_from_source(source: &Source) -> Result<String> {
