@@ -1051,29 +1051,21 @@ pub fn delete_groups_by_source(tx: &Transaction, source_id: i64) -> Result<()> {
 }
 
 pub fn delete_source(id: i64) -> Result<()> {
-    let sql = get_conn()?;
-    sql.execute(
-        r#"
-        DELETE FROM channels
-        WHERE source_id = ?;
-    "#,
-        params![id],
-    )?;
-    sql.execute(
-        r#"
-        DELETE FROM groups
-        WHERE source_id = ?;
-    "#,
-        params![id],
-    )?;
-    sql.execute(
-        r#"
-        DELETE FROM seasons
-        WHERE source_id = ?;
-    "#,
-        params![id],
-    )?;
-    let count = sql.execute(
+    with_bulk_conn(|conn| {
+        let tx = conn.transaction()?;
+        delete_source_tx(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Deletes a source and everything that belongs to it. Runs inside one
+/// transaction so that a failure cannot leave a half-deleted source behind.
+fn delete_source_tx(tx: &Transaction, id: i64) -> Result<()> {
+    delete_channels_by_source(tx, id)?;
+    delete_groups_by_source(tx, id)?;
+    delete_seasons_by_source(tx, id)?;
+    let count = tx.execute(
         r#"
         DELETE FROM sources
         WHERE id = ?;
@@ -1083,7 +1075,7 @@ pub fn delete_source(id: i64) -> Result<()> {
     if count != 1 {
         return Err(anyhow!("No sources were deleted"));
     }
-    sql.execute("ANALYZE;", params![])?;
+    analyze(tx)?;
     Ok(())
 }
 
@@ -2436,5 +2428,53 @@ mod test_preserve {
             .query_row("SELECT COUNT(*) FROM temp.sqlite_master", [], |r| r.get(0))
             .unwrap();
         assert_eq!(leftovers, 0);
+    }
+}
+
+#[cfg(test)]
+mod test_delete_source {
+    use super::*;
+
+    fn count(conn: &rusqlite::Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn db() -> rusqlite::Connection {
+        let conn = create_test_db();
+        conn.execute_batch(
+            r#"
+            INSERT INTO sources (id, name) VALUES (1, 'doomed'), (2, 'kept');
+            INSERT INTO groups (id, name, source_id) VALUES (1, 'g', 1), (2, 'g', 2);
+            INSERT INTO channels (name, source_id, group_id, url) VALUES ('a', 1, 1, 'u1'), ('b', 2, 2, 'u2');
+            INSERT INTO seasons (name, season_number, series_id, source_id) VALUES ('s', 1, 1, 1);
+            "#,
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn deletes_only_the_given_source() {
+        let mut conn = db();
+        let tx = conn.transaction().unwrap();
+        delete_source_tx(&tx, 1).unwrap();
+        tx.commit().unwrap();
+        for table in ["sources", "groups", "channels"] {
+            assert_eq!(count(&conn, table), 1, "{table}");
+        }
+        assert_eq!(count(&conn, "seasons"), 0);
+        assert_eq!(count(&conn, "channels WHERE source_id = 2"), 1);
+    }
+
+    #[test]
+    fn unknown_source_is_an_error_and_changes_nothing() {
+        let mut conn = db();
+        {
+            let tx = conn.transaction().unwrap();
+            assert!(delete_source_tx(&tx, 99).is_err());
+        }
+        assert_eq!(count(&conn, "sources"), 2);
+        assert_eq!(count(&conn, "channels"), 2);
     }
 }

@@ -232,7 +232,7 @@ pub async fn get_m3u8_from_link(source: Source, wipe: bool) -> Result<()> {
         .inspect_err(|e| log::log(format!("{:?}", e)))?;
     let mut file = std::fs::File::create(get_tmp_path())?;
     while let Some(chunk) = response.chunk().await? {
-        file.write(&chunk)?;
+        file.write_all(&chunk)?;
     }
     read_m3u8(source, wipe)
 }
