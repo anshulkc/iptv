@@ -234,6 +234,7 @@ fn apply_migrations() -> Result<()> {
               ANALYZE;
             "#,
         ),
+        M::up(crate::history::MIGRATION),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())

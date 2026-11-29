@@ -21,6 +21,7 @@ use {
 
 pub mod bulk_action_type;
 pub mod epg;
+pub mod history;
 pub mod log;
 pub mod m3u;
 pub mod media_type;
