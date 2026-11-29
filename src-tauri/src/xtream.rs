@@ -273,6 +273,7 @@ fn apply_xtream(
     if wipe {
         sql::delete_orphan_groups(tx, source_id)?;
         sql::restore_preserve_snapshot(tx, source_id)?;
+        crate::history::relink_watch_events(tx, source_id)?;
     }
     sql::analyze(tx)?;
     Ok(fail_count)

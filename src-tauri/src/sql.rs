@@ -1913,6 +1913,7 @@ pub fn recreate_indexes(tx: &Transaction, definitions: &[String]) -> Result<()> 
 pub(crate) fn create_test_db() -> rusqlite::Connection {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(TEST_SCHEMA).unwrap();
+    conn.execute_batch(crate::history::MIGRATION).unwrap();
     conn
 }
 
