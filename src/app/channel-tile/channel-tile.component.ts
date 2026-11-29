@@ -185,30 +185,38 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     this.imageUrl = original && this.imageUrl !== original ? original : undefined;
   }
 
+  /**
+   * Favourite and hide are applied to the tile at once and confirmed by the
+   * backend afterwards; if the backend refuses, the tile goes back to how it
+   * was. `pendingToggle` keeps a second press from overlapping the first.
+   */
+  private pendingToggle = false;
+
   async favorite() {
-    let call = "favorite_channel";
-    const wasFavorite = this.channel!.favorite;
-    let msg = `Added "${this.channel?.name}" to favorites`;
-    if (wasFavorite) {
-      call = "unfavorite_channel";
-      msg = `Removed "${this.channel?.name}" from favorites`;
-    }
+    const channel = this.channel;
+    if (!channel || this.pendingToggle) return;
+    const wasFavorite = !!channel.favorite;
+    const wasFaded = this.fade;
+    this.pendingToggle = true;
+    channel.favorite = !wasFavorite;
+    if (this.viewMode == ViewMode.Favorites) this.fade = wasFavorite;
+    this.changed();
     try {
-      await invoke(call, { channelId: this.channel!.id });
-      this.channel!.favorite = !wasFavorite;
-      this.changed();
-      if (wasFavorite) {
-        if (this.viewMode == ViewMode.Favorites)
-          this.fade = true;
-        this.toastr.success(`${msg} (updates on reload)`);
-      } else {
-        if (this.viewMode == ViewMode.Favorites)
-          this.fade = false;
-        this.toastr.success(msg);
-      }
+      await invoke(wasFavorite ? "unfavorite_channel" : "favorite_channel", {
+        channelId: channel.id,
+      });
+      this.toastr.success(
+        wasFavorite
+          ? `Removed "${channel.name}" from favorites`
+          : `Added "${channel.name}" to favorites`,
+      );
     } catch (e) {
-      this.error.handleError(e, `Failed to add/remove "${this.channel?.name}" to/from favorites`);
+      channel.favorite = wasFavorite;
+      this.fade = wasFaded;
+      this.error.handleError(e, `Failed to add/remove "${channel.name}" to/from favorites`);
     }
+    this.pendingToggle = false;
+    this.changed();
   }
 
   async removeFromHistory() {
@@ -222,25 +230,26 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   }
 
   async hide() {
-    const isGroup = this.channel?.media_type === MediaType.group;
-    const hide = !this.channel!.hidden;
-
-    const command = isGroup ? "hide_group" : "hide_channel";
-    const args = { id: this.channel!.id, hidden: hide };
-
-    const action = hide ? "Hidden" : "Unhidden";
-    const type = isGroup ? "group " : "";
-    const msg = `${action} ${type}"${this.channel?.name}"`;
-
+    const channel = this.channel;
+    if (!channel || this.pendingToggle) return;
+    const isGroup = channel.media_type === MediaType.group;
+    const wasHidden = !!channel.hidden;
+    const wasFaded = this.fade;
+    const hide = !wasHidden;
+    this.pendingToggle = true;
+    channel.hidden = hide;
+    this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
+    this.changed();
     try {
-      await invoke(command, args);
-      this.channel!.hidden = hide;
-      this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
-      this.changed();
-      this.toastr.success(`${msg} (updates on reload)`);
+      await invoke(isGroup ? "hide_group" : "hide_channel", { id: channel.id, hidden: hide });
+      this.toastr.success(`${hide ? "Hidden" : "Unhidden"} ${isGroup ? "group " : ""}"${channel.name}"`);
     } catch (e) {
-      this.error.handleError(e, `Failed to hide/unhide "${this.channel?.name}"`);
+      channel.hidden = wasHidden;
+      this.fade = wasFaded;
+      this.error.handleError(e, `Failed to hide/unhide "${channel.name}"`);
     }
+    this.pendingToggle = false;
+    this.changed();
   }
 
   async record() {
