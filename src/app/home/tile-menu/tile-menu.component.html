@@ -1,0 +1,33 @@
+<div #anchor style="visibility: hidden; position: fixed" [matMenuTriggerFor]="tileMenu" (menuClosed)="onClosed()">
+</div>
+
+<!-- Items that do not apply are left out (not just hidden) so that keyboard
+     focus always lands on a usable entry. -->
+<mat-menu #tileMenu="matMenu">
+  <ng-template matMenuContent>
+    <ng-container *ngIf="tile as t">
+      <ng-container *ngIf="t.viewMode == viewModeEnum.History; else notHistory">
+        <button mat-menu-item (click)="t.removeFromHistory()">Remove</button>
+      </ng-container>
+      <ng-template #notHistory>
+        <button *ngIf="!isGroupOrSeason(t)" mat-menu-item (click)="t.favorite()">
+          {{ isFavorite ? "Unfavorite" : "Favorite" }}
+        </button>
+        <button *ngIf="!t.isCustom()" mat-menu-item (click)="t.hide()">
+          {{ isHidden ? "Unhide" : "Hide" }}
+        </button>
+      </ng-template>
+      <button *ngIf="t.isLivestream()" mat-menu-item (click)="t.record()">Record</button>
+      <button *ngIf="t.isMovie() && !downloading" mat-menu-item (click)="t.downloadVod()">Download</button>
+      <button *ngIf="t.isMovie() && downloading" mat-menu-item (click)="t.cancelDownload()">
+        Cancel download
+      </button>
+      <button *ngIf="t.showEPG()" mat-menu-item (click)="t.showEPGModal()">EPG</button>
+      <button *ngIf="t.isCustom()" mat-menu-item (click)="t.edit()">Edit</button>
+      <button *ngIf="t.isCustom()" mat-menu-item (click)="t.share()">Share</button>
+      <button *ngIf="t.isLivestream()" mat-menu-item (click)="t.openRestreamModal()">Re-stream</button>
+      <button *ngIf="!isGroupOrSeason(t)" mat-menu-item (click)="t.copyURL()">Copy URL</button>
+      <button *ngIf="t.isCustom()" mat-menu-item (click)="t.delete()">Delete</button>
+    </ng-container>
+  </ng-template>
+</mat-menu>

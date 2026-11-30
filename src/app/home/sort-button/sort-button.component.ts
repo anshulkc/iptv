@@ -16,8 +16,11 @@ export class SortButtonComponent {
 
   click(event: MouseEvent) {
     event.preventDefault();
-    this.menuTopLeftPosition.x = event.clientX;
-    this.menuTopLeftPosition.y = event.clientY;
+    // A click made with the keyboard carries no pointer position.
+    const fromKeyboard = event.detail === 0;
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    this.menuTopLeftPosition.x = fromKeyboard ? rect.left : event.clientX;
+    this.menuTopLeftPosition.y = fromKeyboard ? rect.bottom : event.clientY;
     if (this.memory.currentContextMenu?.menuOpen) this.memory.currentContextMenu.closeMenu();
     this.memory.currentContextMenu = this.matMenuTrigger;
     this.matMenuTrigger.openMenu();

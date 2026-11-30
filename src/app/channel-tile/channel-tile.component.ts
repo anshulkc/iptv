@@ -1,13 +1,18 @@
 import {
   AfterViewInit,
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
   Component,
   ElementRef,
+  EventEmitter,
   Input,
+  OnChanges,
   OnDestroy,
+  Output,
   Renderer2,
+  SimpleChanges,
   ViewChild,
 } from "@angular/core";
-import { MatMenuTrigger } from "@angular/material/menu";
 import { Channel } from "../models/channel";
 import { MemoryService } from "../memory.service";
 import { MediaType } from "../models/mediaType";
@@ -31,13 +36,18 @@ import { NodeType, fromMediaType } from "../models/nodeType";
 
 import { ViewMode } from "../models/viewMode";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { nameInitials, tileImageUrl } from "./tile-image";
+import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
 
 @Component({
   selector: "app-channel-tile",
   templateUrl: "./channel-tile.component.html",
   styleUrl: "./channel-tile.component.css",
+  // Every state change that does not come from an @Input or from an event in
+  // this component's own template must call changed().
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ChannelTileComponent implements OnDestroy, AfterViewInit {
+export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
   constructor(
     public memory: MemoryService,
     private toastr: ToastrService,
@@ -46,21 +56,43 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
     private el: ElementRef,
     private renderer: Renderer2,
     private download: DownloadService,
+    private cdr: ChangeDetectorRef,
   ) { }
   @Input() channel?: Channel;
   @Input() id!: number;
   @Input() viewMode: number = 0;
-  @ViewChild(MatMenuTrigger, { static: true }) matMenuTrigger!: MatMenuTrigger;
-  menuTopLeftPosition = { x: 0, y: 0 };
-  showImage: boolean = true;
+  /** Asks the grid to open the shared action menu for this tile. */
+  @Output() openMenu = new EventEmitter<TileMenuRequest>();
+  @ViewChild("tile", { static: true }) tileElement!: ElementRef<HTMLElement>;
+  sourceName = "";
+  /** What the tile image loads right now; undefined shows the initials. */
+  imageUrl?: string;
+  initials = "";
   starting: boolean = false;
-  alreadyExistsInFav = false;
-  alreadyHidden = false;
-  downloading = false;
-  mediaTypeEnum = MediaType;
-  viewModeEnum = ViewMode;
   subscriptions: Subscription[] = [];
   fade = false;
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes["channel"]) {
+      this.imageUrl = tileImageUrl(this.channel?.image);
+      this.initials = nameInitials(this.channel?.name);
+      this.sourceName = this.channel?.source_id
+        ? this.memory.Sources.get(this.channel.source_id)?.name || ""
+        : "";
+      // A fresh row from the backend already reflects favourite/hidden state.
+      if (!changes["channel"].firstChange) this.fade = false;
+    }
+  }
+
+  /** Schedules a re-render after state changed outside the template. */
+  private changed() {
+    this.cdr.markForCheck();
+  }
+
+  focusTile() {
+    const element = this.tileElement?.nativeElement;
+    if (element?.isConnected) element.focus({ preventScroll: true });
+  }
 
   ngAfterViewInit(): void {
     this.getExistingDownload();
@@ -125,59 +157,94 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
       if (!file) return;
     }
     this.starting = true;
+    this.changed();
     this.memory.SetFocus.next(this.id);
+    // Recorded as playback starts, not after `play` resolves: that only
+    // happens when the player closes, and the entry was lost if the app quit
+    // first.
+    invoke("add_last_watched", { id: this.channel?.id }).catch((e) => {
+      console.error(e);
+      this.error.handleError(e);
+    });
     try {
       await invoke("play", { channel: this.channel, record: record, recordPath: file });
     } catch (e) {
       this.error.handleError(e);
     }
-    invoke("add_last_watched", { id: this.channel?.id }).catch((e) => {
-      console.error(e);
-      this.error.handleError(e);
-    });
     this.starting = false;
+    this.changed();
+  }
+
+  /**
+   * Enter plays on key-up, but only if the key went down on this tile. When
+   * Enter picks a menu entry or closes a dialog, focus returns here before
+   * the key is released, and that release must not start playback.
+   */
+  enterArmed = false;
+
+  onEnterDown(event: Event) {
+    // Auto-repeat of a key that went down elsewhere does not count.
+    this.enterArmed = !(event as KeyboardEvent).repeat;
+  }
+
+  onEnterUp() {
+    if (!this.enterArmed) return;
+    this.enterArmed = false;
+    this.click();
+  }
+
+  /** Opens the action menu next to the tile, for keyboard and remote use. */
+  openMenuFromKeyboard() {
+    if (this.channel?.media_type == MediaType.season) return;
+    const rect = this.tileElement.nativeElement.getBoundingClientRect();
+    this.openMenu.emit({ tile: this, x: rect.left + 24, y: rect.bottom - 8 });
   }
 
   onRightClick(event: MouseEvent) {
     if (this.channel?.media_type == MediaType.season) return;
-    this.alreadyExistsInFav = this.channel!.favorite!;
-    this.alreadyHidden = this.channel!.hidden!;
-    this.downloading = this.isDownloading();
     event.preventDefault();
-    this.menuTopLeftPosition.x = event.clientX;
-    this.menuTopLeftPosition.y = event.clientY;
-    if (this.memory.currentContextMenu?.menuOpen) this.memory.currentContextMenu.closeMenu();
-    this.memory.currentContextMenu = this.matMenuTrigger;
-    this.matMenuTrigger.openMenu();
+    this.openMenu.emit({ tile: this, x: event.clientX, y: event.clientY });
   }
 
-  onError(event: Event) {
-    this.showImage = false;
+  onImageError() {
+    // A rewritten (smaller) URL gets one retry with the provider's own URL
+    // before giving up and showing the initials.
+    const original = this.channel?.image?.trim();
+    this.imageUrl = original && this.imageUrl !== original ? original : undefined;
   }
+
+  /**
+   * Favourite and hide are applied to the tile at once and confirmed by the
+   * backend afterwards; if the backend refuses, the tile goes back to how it
+   * was. `pendingToggle` keeps a second press from overlapping the first.
+   */
+  private pendingToggle = false;
 
   async favorite() {
-    let call = "favorite_channel";
-    const wasFavorite = this.channel!.favorite;
-    let msg = `Added "${this.channel?.name}" to favorites`;
-    if (wasFavorite) {
-      call = "unfavorite_channel";
-      msg = `Removed "${this.channel?.name}" from favorites`;
-    }
+    const channel = this.channel;
+    if (!channel || this.pendingToggle) return;
+    const wasFavorite = !!channel.favorite;
+    const wasFaded = this.fade;
+    this.pendingToggle = true;
+    channel.favorite = !wasFavorite;
+    if (this.viewMode == ViewMode.Favorites) this.fade = wasFavorite;
+    this.changed();
     try {
-      await invoke(call, { channelId: this.channel!.id });
-      this.channel!.favorite = !wasFavorite;
-      if (wasFavorite) {
-        if (this.viewMode == ViewMode.Favorites)
-          this.fade = true;
-        this.toastr.success(`${msg} (updates on reload)`);
-      } else {
-        if (this.viewMode == ViewMode.Favorites)
-          this.fade = false;
-        this.toastr.success(msg);
-      }
+      await invoke(wasFavorite ? "unfavorite_channel" : "favorite_channel", {
+        channelId: channel.id,
+      });
+      this.toastr.success(
+        wasFavorite
+          ? `Removed "${channel.name}" from favorites`
+          : `Added "${channel.name}" to favorites`,
+      );
     } catch (e) {
-      this.error.handleError(e, `Failed to add/remove "${this.channel?.name}" to/from favorites`);
+      channel.favorite = wasFavorite;
+      this.fade = wasFaded;
+      this.error.handleError(e, `Failed to add/remove "${channel.name}" to/from favorites`);
     }
+    this.pendingToggle = false;
+    this.changed();
   }
 
   async removeFromHistory() {
@@ -191,24 +258,26 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
   }
 
   async hide() {
-    const isGroup = this.channel?.media_type === MediaType.group;
-    const hide = !this.channel!.hidden;
-
-    const command = isGroup ? "hide_group" : "hide_channel";
-    const args = { id: this.channel!.id, hidden: hide };
-
-    const action = hide ? "Hidden" : "Unhidden";
-    const type = isGroup ? "group " : "";
-    const msg = `${action} ${type}"${this.channel?.name}"`;
-
+    const channel = this.channel;
+    if (!channel || this.pendingToggle) return;
+    const isGroup = channel.media_type === MediaType.group;
+    const wasHidden = !!channel.hidden;
+    const wasFaded = this.fade;
+    const hide = !wasHidden;
+    this.pendingToggle = true;
+    channel.hidden = hide;
+    this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
+    this.changed();
     try {
-      await invoke(command, args);
-      this.channel!.hidden = hide;
-      this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
-      this.toastr.success(`${msg} (updates on reload)`);
+      await invoke(isGroup ? "hide_group" : "hide_channel", { id: channel.id, hidden: hide });
+      this.toastr.success(`${hide ? "Hidden" : "Unhidden"} ${isGroup ? "group " : ""}"${channel.name}"`);
     } catch (e) {
-      this.error.handleError(e, `Failed to hide/unhide "${this.channel?.name}"`);
+      channel.hidden = wasHidden;
+      this.fade = wasFaded;
+      this.error.handleError(e, `Failed to hide/unhide "${channel.name}"`);
     }
+    this.pendingToggle = false;
+    this.changed();
   }
 
   async record() {
@@ -233,11 +302,6 @@ export class ChannelTileComponent implements OnDestroy, AfterViewInit {
       !this.isCustom() &&
       this.memory.XtreamSourceIds.has(this.channel.source_id!)
     );
-  }
-
-  getSourceName(): string {
-    if (!this.channel?.source_id) return "";
-    return this.memory.Sources.get(this.channel.source_id)?.name || "";
   }
 
   async showEPGModal() {
