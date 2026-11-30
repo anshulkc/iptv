@@ -349,6 +349,11 @@ export class CatalogService {
     return all;
   }
 
+  /** Everything the user has hidden, of any kind. */
+  hiddenItems(): Promise<Channel[]> {
+    return this.allPages((page) => this.search({ view_type: ViewMode.Hidden, page }));
+  }
+
   /** Whether a source with this name exists already. */
   sourceNameExists(name: string): Promise<boolean> {
     return invoke<boolean>("source_name_exists", { name });

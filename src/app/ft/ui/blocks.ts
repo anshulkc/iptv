@@ -22,6 +22,8 @@ export interface CollectionItem {
   item: Item;
   /** Text for the right-hand side of the line, instead of the item's facts. */
   meta?: string;
+  /** Listed because it was watched. */
+  history?: boolean;
 }
 
 /** A short set of items, one line each. Long lists use ft-virtual-collection. */
@@ -31,7 +33,7 @@ export interface CollectionItem {
   imports: [LineComponent],
   template: `
     @for (entry of list(); track entry.item.id) {
-      <ft-line [item]="entry.item" [k]="k()" [meta]="entry.meta ?? ''" />
+      <ft-line [item]="entry.item" [k]="k()" [meta]="entry.meta ?? ''" [history]="!!entry.history" />
     }
   `,
   host: { class: "block" },

@@ -33,5 +33,6 @@
   @for (kind of kinds; track kind) {
     <button ftNav [k]="'br' + kind" [meta]="count(kind)" (click)="browse(kind)">Browse {{ words[kind] }} by category</button>
   }
+  <button ftNav k="hidden" (click)="openHidden()">Hidden</button>
   <button ftNav k="settings" (click)="openSettings()">Settings</button>
 </ft-group>

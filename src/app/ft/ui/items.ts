@@ -4,6 +4,8 @@ import { ActionMenuService } from "../actions/action-menu.service";
 import { ActivationService } from "../activation.service";
 import { DetailsService } from "../details/details.service";
 import { ItemDetailsComponent } from "../details/item-details.component";
+import { GuidePanelComponent } from "../guide/guide-panel.component";
+import { LibraryService } from "../data/library.service";
 import { Item, displayName, kindOf } from "../models";
 import { HlComponent } from "./hl.component";
 
@@ -73,11 +75,12 @@ export class ThumbComponent {
 @Component({
   selector: "ft-line",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ThumbComponent, HlComponent, ItemDetailsComponent],
+  imports: [ThumbComponent, HlComponent, ItemDetailsComponent, GuidePanelComponent],
   template: `
     <button
       type="button"
       class="ft-ln"
+      [class.ft-gone]="change() === 'hidden'"
       data-f
       data-menu
       [attr.data-k]="key()"
@@ -87,12 +90,15 @@ export class ThumbComponent {
     >
       <ft-thumb [item]="item()" />
       <span class="ft-tt"><ft-hl [text]="name()" /></span>
-      <span class="ft-mm">{{ meta() || facts() }}</span>
+      <span class="ft-mm">{{ change() ? (change() === "hidden" ? "Hidden" : "Shown again") : meta() || facts() }}</span>
     </button>
     @if (panel(); as open) {
       @switch (open.panel) {
         @case ("details") {
           <ft-item-details [opened]="open.item" [lineKey]="key()" />
+        }
+        @case ("guide") {
+          <ft-guide-panel [opened]="open.item" [lineKey]="key()" />
         }
       }
     }
@@ -112,6 +118,11 @@ export class LineComponent {
   readonly meta = input("");
   /** The best match of a search: Enter in the search line activates it. */
   readonly top = input(false);
+  /** Listed because it was watched: its menu offers removing it from the history. */
+  readonly history = input(false);
+  private library = inject(LibraryService);
+  /** Hidden or shown again since this list was loaded. */
+  protected readonly change = computed(() => this.library.changeOf(this.item()));
 
   protected readonly key = computed(() => this.k() + this.item().id);
   protected readonly name = computed(() => displayName(this.item()));
@@ -126,7 +137,7 @@ export class LineComponent {
 
   protected openMenu(event: MouseEvent) {
     event.preventDefault();
-    this.menu.open(this.item(), this.element.nativeElement, event);
+    this.menu.open(this.item(), this.element.nativeElement, event, { history: this.history() });
   }
 }
 
@@ -165,6 +176,7 @@ export class NavLineComponent {
     <button
       type="button"
       class="ft-poster"
+      [class.ft-gone]="library.changeOf(item()) === 'hidden'"
       data-f
       data-menu
       [attr.data-k]="key()"
@@ -190,6 +202,7 @@ export class PosterComponent {
   protected activation = inject(ActivationService);
   private menu = inject(ActionMenuService);
   private details = inject(DetailsService);
+  protected library = inject(LibraryService);
   private element = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly item = input.required<Item>();

@@ -1,0 +1,50 @@
+@switch (state().status) {
+  @case ("loading") {
+    <p class="ft-fix ft-fix-below">Getting the programme guide from the provider…</p>
+  }
+  @case ("error") {
+    <ft-notice class="ft-notice-below" message="The programme guide could not be loaded." (retry)="load()" />
+  }
+  @case ("ready") {
+    @if (days().length === 0) {
+      <p class="ft-fix ft-fix-below">The provider has no programme guide for this channel.</p>
+    } @else {
+      <div class="ft-opts">
+        @for (option of days(); track option.start) {
+          <button type="button" data-f [attr.data-k]="'gd' + option.start" class="ft-pick" [attr.aria-pressed]="option.start === day()" (click)="chooseDay(option)">
+            {{ option.label }}
+          </button>
+        }
+      </div>
+      <ol class="ft-pgs">
+        @for (programme of programmes(); track programme.epg_id) {
+          <li class="ft-pg" [class.ft-pg-now]="programme.now_playing">
+            <span class="ft-pg-time">{{ time(programme) }}</span>
+            <span class="ft-pg-title">
+              {{ programme.title }}
+              @if (programme.now_playing) {
+                <span class="ft-pg-flag">now</span>
+              }
+            </span>
+            @if (canCatchUp(programme)) {
+              <span class="ft-pg-acts">
+                <button type="button" data-f [attr.data-k]="'gp' + programme.epg_id" class="ft-act" (click)="playCatchUp(programme)">Play</button>
+                @if (downloads.isDownloading(downloadId(programme))) {
+                  <button type="button" data-f [attr.data-k]="'gc' + programme.epg_id" class="ft-act" (click)="downloads.cancel(downloadId(programme))">Cancel download</button>
+                } @else {
+                  <button type="button" data-f [attr.data-k]="'gl' + programme.epg_id" class="ft-act" (click)="download(programme)">Download</button>
+                }
+              </span>
+            }
+            @if (programme.now_playing && programme.description) {
+              <p class="ft-pg-about">{{ programme.description }}</p>
+            }
+          </li>
+        }
+      </ol>
+    }
+  }
+}
+<div class="ft-acts ft-acts-end">
+  <button type="button" data-f data-k="x" class="ft-act" (click)="close()">Close</button>
+</div>

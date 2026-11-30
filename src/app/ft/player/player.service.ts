@@ -36,7 +36,10 @@ export class PlayerService {
     const entry: NowPlaying = { channel, detail, title, recording: !!recordPath };
     this.current.set(entry);
     // Recorded as playback starts: `play` only resolves when the player closes.
-    invoke("add_last_watched", { id: channel.id }).catch((e) => console.error(e));
+    // (A catch-up programme is not a catalogue entry and has no id to record.)
+    if (channel.id != null && channel.id >= 0) {
+      invoke("add_last_watched", { id: channel.id }).catch((e) => console.error(e));
+    }
     try {
       await invoke("play", {
         channel,

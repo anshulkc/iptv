@@ -3,7 +3,7 @@ import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
 import { BrowseSelection, CatalogService, Category } from "../data/catalog.service";
-import { KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
+import { Item, KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
 import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { LayoutSwitchComponent, NavLineComponent } from "../ui/items";
 import { ViewPrefsService } from "../view-prefs.service";
@@ -163,3 +163,38 @@ export class BrowseItemsComponent {
     this.router.navigateByUrl(`/browse/${this.kind}`);
   }
 }
+
+/**
+ * What the user has hidden, of any kind, in the same line format. Unhide
+ * from an item's menu.
+ */
+@Component({
+  selector: "ft-hidden-list",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
+  template: `
+    <ft-group label="Hidden">
+      <button ftNav k="bk" [meta]="total() == null ? '' : total()!.toLocaleString()" (click)="up()">← Back</button>
+      <ft-virtual-collection [load]="loader" layout="lines" k="h" (totalChange)="total.set($event)">
+        <p empty class="ft-fix">Nothing is hidden. Hide an item from its menu and it stays out of lists and search.</p>
+      </ft-virtual-collection>
+    </ft-group>
+  `,
+  host: { class: "block" },
+})
+export class HiddenListComponent {
+  private router = inject(Router);
+  private catalog = inject(CatalogService);
+  protected readonly total = signal<number | null>(null);
+  /** Hidden lists are short: fetched once, then served from memory. */
+  private all: Promise<Item[]> | undefined;
+  protected readonly loader: RangeLoader = async (offset, limit) => {
+    const all = await (this.all ??= this.catalog.hiddenItems().then((items) => items.map((item) => ({ ...item, hidden: true }))));
+    return { items: all.slice(offset, offset + limit), total: all.length };
+  };
+
+  protected up() {
+    this.router.navigateByUrl("/");
+  }
+}
+

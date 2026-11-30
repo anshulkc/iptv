@@ -46,7 +46,7 @@ export class ActionMenuComponent {
   });
   protected readonly actions = computed<ItemAction[]>(() => {
     const open = this.menu.state();
-    return open ? this.itemActions.actionsFor(open.item, open.openerKey) : [];
+    return open ? this.itemActions.actionsFor(open.item, open.openerKey, open.context) : [];
   });
   /** Where the panel sits: the requested point, moved to stay inside the window. */
   protected readonly position = signal({ x: 0, y: 0 });

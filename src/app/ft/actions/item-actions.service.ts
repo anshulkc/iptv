@@ -5,6 +5,10 @@ import { ToastService } from "../../toast/toast.service";
 import { ActivationService } from "../activation.service";
 import { DownloadsService } from "../data/downloads.service";
 import { FavoritesService } from "../data/favorites.service";
+import { LibraryService } from "../data/library.service";
+import { DetailsService } from "../details/details.service";
+import { MemoryService } from "../../memory.service";
+import { ItemContext } from "./action-menu.service";
 import { Item, displayName, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
 
@@ -29,9 +33,12 @@ export class ItemActionsService {
   private error = inject(ErrorService);
   private player = inject(PlayerService);
   private downloads = inject(DownloadsService);
+  private library = inject(LibraryService);
+  private details = inject(DetailsService);
+  private memory = inject(MemoryService);
 
   /** @param key focus key of the item's line, where panels expand */
-  actionsFor(item: Item, key: string | null): ItemAction[] {
+  actionsFor(item: Item, key: string | null, context: ItemContext = {}): ItemAction[] {
     const kind = kindOf(item);
     const favorite = this.favorites.isFavorite(item);
     const actions: ItemAction[] = [
@@ -54,6 +61,10 @@ export class ItemActionsService {
       },
     ];
     if (kind === "live") {
+      // Only Xtream sources carry a guide.
+      if (key && this.memory.XtreamSourceIds.has(item.source_id!)) {
+        actions.push({ id: "guide", label: "Programme guide", run: () => this.details.show(item, key, "guide") });
+      }
       actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
     }
     if (kind === "movie" && item.id != null && item.url) {
@@ -68,6 +79,11 @@ export class ItemActionsService {
     if (kind !== "series" && item.url) {
       actions.push({ id: "copy-url", label: "Copy stream address", run: () => this.copyUrl(item) });
     }
+    if (context.history) {
+      actions.push({ id: "unwatch", label: "Remove from history", warn: true, run: () => this.library.removeFromHistory(item) });
+    }
+    const hidden = this.library.isHidden(item);
+    actions.push({ id: "hide", label: hidden ? "Unhide" : "Hide", warn: !hidden, run: () => this.library.setHidden(item, !hidden) });
     return actions;
   }
 

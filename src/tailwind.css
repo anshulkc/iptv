@@ -1130,6 +1130,84 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-ink);
   }
 
+  /* Hidden since its list was loaded: still there, stepped back. */
+  .ft-gone .ft-tt,
+  .ft-gone .ft-poster-title {
+    color: var(--ft-mut);
+    text-decoration: line-through;
+    text-decoration-color: var(--ft-rule);
+  }
+
+  .ft-gone :is(.ft-th, .ft-poster-art) {
+    opacity: 0.35;
+  }
+
+  /* A channel's programmes for one day. */
+  .ft-pgs {
+    margin: 0.7rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ft-pg {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 1rem;
+    padding: 0.28rem 0;
+    color: var(--ft-mut);
+  }
+
+  .ft-pg-time {
+    flex: none;
+    width: 3rem;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ft-pg-title {
+    flex: 1;
+    min-width: 0;
+    font: 400 1.02rem/1.3 var(--ft-serif);
+  }
+
+  .ft-pg-now .ft-pg-title {
+    color: var(--ft-ink);
+  }
+
+  .ft-pg-flag {
+    margin-left: 0.5rem;
+    color: var(--ft-accent);
+    font: 500 0.7rem var(--ft-sans);
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+
+  .ft-pg-acts {
+    display: flex;
+    flex: none;
+    gap: 1rem;
+    /* Ends where the lines' meta ends. */
+    margin-right: 1.2rem;
+    font-size: 0.8rem;
+  }
+
+  .ft-pg-acts .ft-act {
+    padding: 0;
+    font-weight: 400;
+  }
+
+  .ft-pg-about {
+    flex-basis: 100%;
+    max-width: 30rem;
+    margin: 0.15rem 0 0.3rem 4rem;
+    font: italic 400 0.92rem/1.45 var(--ft-serif);
+  }
+
+  .ft-acts-end {
+    margin: 0.9rem 0 0;
+  }
+
   .ft-raw {
     margin-top: 1.6rem;
     color: var(--ft-mut);

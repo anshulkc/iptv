@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, u
 import { Router } from "@angular/router";
 import { CatalogService } from "../data/catalog.service";
 import { DownloadsService } from "../data/downloads.service";
+import { LibraryService } from "../data/library.service";
 import { FT_OPTIONS } from "../ft-options";
 import { HomeRow, Item, KIND_WORD, MEDIA_KINDS, MediaKind } from "../models";
 import { PlayerService } from "../player/player.service";
@@ -33,6 +34,7 @@ export class HomeListComponent {
   private catalog = inject(CatalogService);
   private player = inject(PlayerService);
   protected downloads = inject(DownloadsService);
+  private library = inject(LibraryService);
   private router = inject(Router);
 
   protected readonly state = signal<State>({ status: "loading" });
@@ -63,6 +65,7 @@ export class HomeListComponent {
           (continueRow?.channels ?? []).map((item: Item, at) => ({
             item,
             meta: progressLine(continueRow?.progress?.[at], now).text,
+            history: true,
           })),
           FT_OPTIONS.home.continue,
         ),
@@ -77,6 +80,12 @@ export class HomeListComponent {
     this.load();
     this.countEverything();
     // What was just watched belongs at the top of Continue.
+    let first = true;
+    effect(() => {
+      this.library.historyRevision();
+      if (!first) untracked(() => this.load(true));
+      first = false;
+    });
     let wasPlaying = false;
     effect(() => {
       const playing = !!this.player.nowPlaying();
@@ -112,6 +121,10 @@ export class HomeListComponent {
 
   protected browse(kind: MediaKind) {
     this.router.navigateByUrl(`/browse/${kind}`);
+  }
+
+  protected openHidden() {
+    this.router.navigateByUrl("/hidden");
   }
 
   protected openSettings() {

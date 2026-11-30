@@ -1,5 +1,5 @@
 import { Routes } from "@angular/router";
-import { BrowseCategoriesComponent, BrowseItemsComponent } from "./ft/browse/browse";
+import { BrowseCategoriesComponent, BrowseItemsComponent, HiddenListComponent } from "./ft/browse/browse";
 import { HomeListComponent } from "./ft/home/home-list.component";
 import { SettingsViewComponent } from "./ft/settings/settings-view.component";
 import { SetupViewComponent } from "./ft/setup/setup-view.component";
@@ -28,6 +28,7 @@ export const routes: Routes = [
       { path: "", pathMatch: "full", component: HomeListComponent },
       { path: "browse/:kind", component: BrowseCategoriesComponent },
       { path: "browse/:kind/:cat", component: BrowseItemsComponent },
+      { path: "hidden", component: HiddenListComponent },
     ],
   },
   { path: "**", redirectTo: "" },
