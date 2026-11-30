@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, untracked } from "@angular/core";
 import { ActionMenuService } from "../actions/action-menu.service";
+import { DownloadControlComponent, DownloadMarkComponent } from "../downloads/download-bits";
 import { ItemAction, ItemActionsService } from "../actions/item-actions.service";
 import { PaneService } from "../pane/pane.service";
 import { feedName, tidyCase, titleOf } from "../ui/describe";
@@ -14,7 +15,7 @@ import { NoticeComponent } from "../ui/basics";
 import { DetailsService } from "./details.service";
 
 /** Action ids shown as links beside the main action. */
-const SHOWN_ACTIONS = /^(guide|record|download|cancel-download|family|follow-.*|unfollow-.*)$/;
+const SHOWN_ACTIONS = /^(guide|record|download|cancel-download|retry-download|show-download|family|follow-.*|unfollow-.*)$/;
 
 type Load<T> = { status: "loading" } | { status: "error" } | { status: "ready"; value: T };
 
@@ -26,7 +27,7 @@ type Load<T> = { status: "loading" } | { status: "error" } | { status: "ready"; 
 @Component({
   selector: "ft-item-details",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NoticeComponent],
+  imports: [NoticeComponent, DownloadControlComponent, DownloadMarkComponent],
   templateUrl: "./item-details.component.html",
   // No zone of its own: the panel is part of the list it sits in, so Down
   // from the line goes into it and Down from its last row goes on.

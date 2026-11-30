@@ -4,7 +4,8 @@ import { ErrorService } from "../../error.service";
 import { writeText } from "../../ipc";
 import { ToastService } from "../../toast/toast.service";
 import { ActivationService } from "../activation.service";
-import { DownloadsService } from "../data/downloads.service";
+import { Router } from "@angular/router";
+import { DownloadsStore } from "../downloads/downloads.store";
 import { FavoritesService } from "../data/favorites.service";
 import { LibraryService } from "../data/library.service";
 import { LivePrefsService, teamsOf } from "../data/live-prefs.service";
@@ -37,7 +38,8 @@ export class ItemActionsService {
   private toast = inject(ToastService);
   private error = inject(ErrorService);
   private player = inject(PlayerService);
-  private downloads = inject(DownloadsService);
+  private downloads = inject(DownloadsStore);
+  private router = inject(Router);
   private library = inject(LibraryService);
   private livePrefs = inject(LivePrefsService);
   private details = inject(DetailsService);
@@ -76,12 +78,17 @@ export class ItemActionsService {
       actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
       if (key) actions.push({ id: "restream", label: "Re-stream", run: () => this.details.show(item, key, "restream") });
     }
+    // Films are saved for offline watching through the download queue. (Episodes have their own link in a series' details.)
     if (kind === "movie" && item.id != null && item.url) {
-      const id = String(item.id);
-      if (this.downloads.isDownloading(id)) {
-        actions.push({ id: "cancel-download", label: "Cancel download", run: () => this.downloads.cancel(id) });
+      const download = this.downloads.of(item);
+      if (!download) {
+        actions.push({ id: "download", label: "Download", run: () => this.downloads.enqueue(item) });
+      } else if (download.state === "failed") {
+        actions.push({ id: "retry-download", label: "Retry download", run: () => this.downloads.retry(download) });
+      } else if (download.state === "done" || download.state === "missing") {
+        actions.push({ id: "show-download", label: "Show in Downloads", run: () => void this.router.navigateByUrl("/downloads") });
       } else {
-        actions.push({ id: "download", label: "Download", run: () => this.downloads.start(id, titleOf(item), item) });
+        actions.push({ id: "cancel-download", label: "Cancel download", run: () => this.downloads.cancel(download) });
       }
     }
     // A series has no address of its own; its episodes do.

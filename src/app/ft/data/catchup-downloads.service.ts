@@ -16,17 +16,23 @@ export interface DownloadEntry {
 }
 
 /**
- * Films (and catch-up programmes) being saved to disk. The list is what the
- * Downloads section of the home list shows.
+ * Catch-up programmes being saved to disk from the guide, on the older
+ * `download` command. Films and episodes use the download queue instead
+ * (downloads/downloads.store.ts).
  */
 @Injectable({ providedIn: "root" })
-export class DownloadsService {
+export class CatchupDownloadsService {
   private error = inject(ErrorService);
   private toast = inject(ToastService);
   private memory = inject(MemoryService);
   private readonly list = signal<DownloadEntry[]>([]);
   readonly downloads = this.list.asReadonly();
   readonly active = computed(() => this.list().length > 0);
+
+  /** 0 to 100 for a download in progress. */
+  progressOf(id: string): number {
+    return this.list().find((entry) => entry.id === id)?.progress ?? 0;
+  }
 
   isDownloading(id: string): boolean {
     return this.list().some((entry) => entry.id === id);

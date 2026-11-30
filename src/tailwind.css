@@ -1940,6 +1940,123 @@ html.ft body[data-kbd] input[data-f]:focus {
     font-weight: 400;
   }
 
+  /* Downloaded, or on its way: an arrow and a word. */
+  .ft-dl {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.3rem;
+    color: var(--ft-mut);
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+
+  .ft-dl i {
+    font-style: normal;
+    font-weight: 600;
+  }
+
+  .ft-dl[data-state="done"] {
+    color: var(--ft-ink);
+  }
+
+  .ft-dl[data-state="done"] i {
+    color: var(--ft-accent);
+  }
+
+  .ft-dl[data-state="failed"],
+  .ft-dl[data-state="missing"] {
+    color: var(--ft-warn);
+  }
+
+  .ft-dl-link {
+    border-radius: 0 !important;
+    padding: 0.2rem 0;
+  }
+
+  .ft-cd .ft-dl {
+    display: flex;
+    margin-top: 0.2rem;
+    font-size: 0.7rem;
+  }
+
+  .ft-dl-line:empty {
+    display: none;
+  }
+
+  .ft-dl-line .ft-dl {
+    margin-top: 0.3rem;
+    font-size: 0.84rem;
+  }
+
+  /* Episodes: one per row, its Download link at the right. */
+  .ft-eps {
+    display: grid;
+  }
+
+  .ft-ep {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    box-shadow: inset 0 -1px 0 var(--ft-rule);
+  }
+
+  .ft-ep > .ft-pick {
+    flex: 1;
+    min-width: 0;
+    padding: 0.38rem 0;
+    text-align: left;
+  }
+
+  .ft-dl-ctl {
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: 0.6rem;
+  }
+
+  .ft-dl-ctl .ft-act-quiet {
+    margin-right: 0;
+  }
+
+  /* A download in the queue or the library: what it is, how it stands, what can be done. */
+  .ft-dq {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 1.2rem;
+    padding: 0.55rem 0;
+  }
+
+  .ft-dq + .ft-dq {
+    box-shadow: inset 0 1px 0 var(--ft-rule);
+  }
+
+  .ft-dq-text {
+    flex: 1;
+    min-width: min(14rem, 100%);
+  }
+
+  .ft-dq-text .ft-tt {
+    white-space: normal;
+  }
+
+  .ft-dq-text .ft-pb {
+    max-width: 22rem;
+  }
+
+  .ft-dq-acts {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 1.1rem;
+    font-size: 0.86rem;
+  }
+
+  .ft-dq[data-state="missing"] .ft-tt {
+    color: var(--ft-mut);
+  }
+
   /* Jump to a letter in a list sorted by name. */
   .ft-az {
     display: flex;

@@ -9,6 +9,7 @@ import { GuidePanelComponent } from "../guide/guide-panel.component";
 import { LibraryService } from "../data/library.service";
 import { CatalogService } from "../data/catalog.service";
 import { Item, displayName, kindOf } from "../models";
+import { DownloadMarkComponent } from "../downloads/download-bits";
 import { NowService } from "../now.service";
 import { PaneService } from "../pane/pane.service";
 import { describe, slotPlate, titleOf } from "./describe";
@@ -85,7 +86,7 @@ export class ThumbComponent {
 @Component({
   selector: "ft-line",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ThumbComponent, HlComponent, ItemDetailsComponent, GuidePanelComponent, CustomPanelComponent],
+  imports: [ThumbComponent, HlComponent, ItemDetailsComponent, GuidePanelComponent, CustomPanelComponent, DownloadMarkComponent],
   template: `
     <button
       type="button"
@@ -120,6 +121,7 @@ export class ThumbComponent {
         @if (info().note) {
           <span>{{ info().note }}</span>
         }
+        <ft-dl-mark [item]="item()" />
       </span>
     </button>
     @if (panel(); as open) {
@@ -227,7 +229,7 @@ export class NavLineComponent {
 @Component({
   selector: "ft-poster",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [HlComponent, ThumbComponent],
+  imports: [HlComponent, ThumbComponent, DownloadMarkComponent],
   template: `
     <button
       type="button"
@@ -252,6 +254,7 @@ export class NavLineComponent {
       @if (percent(); as done) {
         <span class="ft-pb"><i [style.width.%]="done"></i></span>
       }
+      <ft-dl-mark [item]="item()" />
     </button>
   `,
   host: { class: "block min-w-0", "(contextmenu)": "openMenu($event)", "(focusin)": "preview()", "(mouseenter)": "preview(true)" },

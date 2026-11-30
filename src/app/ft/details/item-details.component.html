@@ -20,6 +20,10 @@
   }
 </div>
 
+@if (!isSeries() && !isLive()) {
+  <p class="ft-dl-line"><ft-dl-mark [item]="item()" [long]="true" /></p>
+}
+
 @if (variants().length > 1) {
   <div class="ft-lbl" id="version-label">{{ opened().event ? "Feeds" : "Versions" }}</div>
   <div class="ft-opts ft-opts-col" role="radiogroup" aria-labelledby="version-label">
@@ -69,11 +73,14 @@
             <ft-notice class="ft-notice-below" message="The episodes could not be loaded." (retry)="retry()" />
           }
           @case ("ready") {
-            <div class="ft-opts">
+            <div class="ft-eps">
               @for (episode of $any(episodes()).value; track episode.id) {
-                <button type="button" data-f [attr.data-k]="'ep' + episode.id" class="ft-pick" (click)="playEpisode(episode)">
-                  {{ episodeName(episode) }}
-                </button>
+                <div class="ft-ep">
+                  <button type="button" data-f [attr.data-k]="'ep' + episode.id" class="ft-pick" (click)="playEpisode(episode)">
+                    {{ episodeName(episode) }}
+                  </button>
+                  <ft-dl-control [item]="episode" k="ed" />
+                </div>
               } @empty {
                 <p class="ft-fix ft-fix-below">No episodes in this season.</p>
               }

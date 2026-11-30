@@ -31,6 +31,7 @@
                 <button type="button" data-f [attr.data-k]="'gp' + programme.epg_id" class="ft-act" (click)="playCatchUp(programme)">Play</button>
                 @if (downloads.isDownloading(downloadId(programme))) {
                   <button type="button" data-f [attr.data-k]="'gc' + programme.epg_id" class="ft-act" (click)="downloads.cancel(downloadId(programme))">Cancel download</button>
+                  <span class="ft-dl" role="status"><i aria-hidden="true">↓</i>{{ downloads.progressOf(downloadId(programme)) }}%</span>
                 } @else {
                   <button type="button" data-f [attr.data-k]="'gl' + programme.epg_id" class="ft-act" (click)="download(programme)">Download</button>
                 }

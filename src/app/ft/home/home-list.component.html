@@ -52,16 +52,20 @@
   }
 }
 
-@if (downloads.active()) {
-  <ft-group label="Downloads">
-    @for (download of downloads.downloads(); track download.id) {
-      <div class="ft-ln ft-ln-static">
-        <span class="ft-tt">{{ download.name }}</span>
-        <span class="ft-mm" role="status">{{ download.progress }}%</span>
-        <button type="button" data-f [attr.data-k]="'dl' + download.id" class="ft-act" (click)="downloads.cancel(download.id)">Cancel</button>
-        <span class="ft-progress" [style.width.%]="download.progress" aria-hidden="true"></span>
+@if (downloads.worthShowing()) {
+  <ft-group label="Downloads" [sub]="downloads.queue().length ? downloads.queue().length + ' in the queue' : 'recently saved'">
+    @for (download of downloads.queue().slice(0, 3); track download.id) {
+      <div class="ft-dq" [attr.data-state]="download.state">
+        <div class="ft-dq-text">
+          <div class="ft-tt">{{ download.kind === 3 && download.series_title ? download.series_title + " · " + download.title : download.title }}</div>
+          <div class="ft-r2" role="status">{{ label(download) }}</div>
+          @if (download.state === "downloading" || download.state === "paused") {
+            <span class="ft-pb"><i [style.width.%]="percent(download) ?? 0"></i></span>
+          }
+        </div>
       </div>
     }
+    <button ftNav k="dlall" (click)="go('/downloads')">{{ downloads.queue().length ? "All downloads" : "Open Downloads" }}</button>
   </ft-group>
 }
 
@@ -81,6 +85,7 @@
       </div>
     </div>
   }
+  <button ftNav k="downloads" (click)="go('/downloads')">Downloads</button>
   <button ftNav k="history" (click)="go('/history')">History</button>
   <button ftNav k="hidden" (click)="openHidden()">Hidden</button>
   <button ftNav k="hiddencats" (click)="go('/hidden-categories')">Hidden categories</button>

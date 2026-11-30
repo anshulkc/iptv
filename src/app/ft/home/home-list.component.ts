@@ -1,7 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked } from "@angular/core";
 import { Router } from "@angular/router";
 import { CatalogService } from "../data/catalog.service";
-import { DownloadsService } from "../data/downloads.service";
+import { percentOf, stateLabel } from "../downloads/downloads";
+import { DownloadsStore } from "../downloads/downloads.store";
 import { CustomListsService } from "../custom/custom-lists.service";
 import { LibraryService } from "../data/library.service";
 import { LivePrefsService } from "../data/live-prefs.service";
@@ -60,7 +61,9 @@ type State = { status: "loading" } | { status: "error" } | { status: "ready"; ro
 export class HomeListComponent {
   private catalog = inject(CatalogService);
   private player = inject(PlayerService);
-  protected downloads = inject(DownloadsService);
+  protected downloads = inject(DownloadsStore);
+  protected readonly label = stateLabel;
+  protected readonly percent = percentOf;
   private library = inject(LibraryService);
   private router = inject(Router);
   private pane = inject(PaneService);

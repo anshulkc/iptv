@@ -3,7 +3,7 @@ import { LatestGuard } from "../../home/search-pipeline";
 import { invoke } from "../../ipc";
 import { EPG } from "../../models/epg";
 import { MediaType } from "../../models/mediaType";
-import { DownloadsService } from "../data/downloads.service";
+import { CatchupDownloadsService } from "../data/catchup-downloads.service";
 import { DetailsService } from "../details/details.service";
 import { FocusService } from "../focus/focus.service";
 import { Item } from "../models";
@@ -44,7 +44,7 @@ function clock(seconds: number): string {
   host: { class: "ft-ex block", "data-expansion": "" },
 })
 export class GuidePanelComponent {
-  protected downloads = inject(DownloadsService);
+  protected downloads = inject(CatchupDownloadsService);
   private details = inject(DetailsService);
   private player = inject(PlayerService);
   private focus = inject(FocusService);

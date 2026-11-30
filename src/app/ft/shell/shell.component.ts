@@ -16,6 +16,7 @@ import { SearchViewComponent } from "../search/search-view.component";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersComponent } from "../filters/filters.component";
 import { CustomListsService } from "../custom/custom-lists.service";
+import { DownloadsStore } from "../downloads/downloads.store";
 import { FiltersService } from "../filters/filters.service";
 import { PaneService } from "../pane/pane.service";
 import { PreviewPaneComponent } from "../pane/preview-pane.component";
@@ -68,6 +69,7 @@ export class ShellComponent implements OnDestroy {
   protected search = inject(SearchService);
   protected prefs = inject(ViewPrefsService);
   private filters = inject(FiltersService);
+  private downloads = inject(DownloadsStore);
   private customLists = inject(CustomListsService);
   protected pane = inject(PaneService);
 
@@ -94,8 +96,14 @@ export class ShellComponent implements OnDestroy {
         else if (!active) this.pane.clear();
       });
     });
+    // Going to another page from a search result (a link to Downloads, say) leaves the search.
+    let path = this.router.url.split(/[?#]/)[0];
     this.router.events.subscribe((event) => {
-      if (event instanceof NavigationEnd && !this.search.active()) this.pane.clear();
+      if (!(event instanceof NavigationEnd)) return;
+      const next = event.urlAfterRedirects.split(/[?#]/)[0];
+      if (next !== path && this.search.active()) this.setQuery("", false);
+      path = next;
+      if (!this.search.active()) this.pane.clear();
     });
     // A custom channel or category changed: search results and the pane may be stale.
     let customSeen = this.customLists.revision();
@@ -141,6 +149,8 @@ export class ShellComponent implements OnDestroy {
       }
       // Lines say which category an item is in.
       this.catalog.loadCategoryNames();
+      // What is downloaded, for the marks on items; followed from here on.
+      this.downloads.load();
       if (settings.zoom) getCurrentWebview().setZoom(Math.trunc(settings.zoom * 100) / 10000);
       if (sources.some((s) => s.source_type === 2) && !sessionStorage.getItem("epgCheckedOnStart")) {
         sessionStorage.setItem("epgCheckedOnStart", "true");
