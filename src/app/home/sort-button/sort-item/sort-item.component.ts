@@ -1,4 +1,4 @@
-import { Component, Input } from "@angular/core";
+import { Component, Input, ChangeDetectionStrategy } from "@angular/core";
 import { SortType, getSortTypeText } from "../../../models/sortType";
 import { MemoryService } from "../../../memory.service";
 
@@ -6,6 +6,7 @@ import { MemoryService } from "../../../memory.service";
     selector: "app-sort-item",
     templateUrl: "./sort-item.component.html",
     styleUrl: "./sort-item.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class SortItemComponent {

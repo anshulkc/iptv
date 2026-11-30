@@ -1,4 +1,4 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { Group } from '../models/group';
 import { ErrorService } from '../error.service';
@@ -9,6 +9,7 @@ import { MemoryService } from '../memory.service';
     selector: 'app-edit-group-modal',
     templateUrl: './edit-group-modal.component.html',
     styleUrl: './edit-group-modal.component.css',
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class EditGroupModalComponent {

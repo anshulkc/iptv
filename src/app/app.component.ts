@@ -1,10 +1,11 @@
-import { Component, HostListener } from "@angular/core";
+import { Component, HostListener, ChangeDetectionStrategy } from "@angular/core";
 import { DownloadService } from "./download.service";
 
 @Component({
     selector: "app-root",
     templateUrl: "./app.component.html",
     styleUrl: "./app.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class AppComponent {

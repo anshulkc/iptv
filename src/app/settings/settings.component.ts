@@ -1,4 +1,4 @@
-import { Component, ElementRef, HostListener, ViewChild } from "@angular/core";
+import { Component, ElementRef, HostListener, ViewChild, ChangeDetectionStrategy } from "@angular/core";
 import { debounceTime, distinctUntilChanged, fromEvent, map, Subscription } from "rxjs";
 import { Settings } from "../models/settings";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,6 +15,7 @@ import { SORT_TYPES, SortType, getSortTypeText } from "../models/sortType";
     selector: "app-settings",
     templateUrl: "./settings.component.html",
     styleUrl: "./settings.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class SettingsComponent {

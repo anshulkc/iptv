@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { NgbActiveModal, NgbTypeaheadSelectItemEvent } from '@ng-bootstrap/ng-bootstrap';
 import { debounceTime, distinctUntilChanged, filter, from, map, Observable, switchMap } from 'rxjs';
 import { IdName } from '../models/idName';
@@ -12,6 +12,7 @@ import { MemoryService } from '../memory.service';
     selector: 'app-delete-group-modal',
     templateUrl: './delete-group-modal.component.html',
     styleUrl: './delete-group-modal.component.css',
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class DeleteGroupModalComponent {

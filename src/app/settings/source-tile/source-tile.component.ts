@@ -1,4 +1,4 @@
-import { Component, Input } from "@angular/core";
+import { Component, Input, ChangeDetectionStrategy } from "@angular/core";
 import { Source } from "../../models/source";
 import { SourceType } from "../../models/sourceType";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,6 +15,7 @@ import { sanitizeFileName } from "../../utils";
     selector: "app-source-tile",
     templateUrl: "./source-tile.component.html",
     styleUrl: "./source-tile.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class SourceTileComponent {

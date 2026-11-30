@@ -1,4 +1,4 @@
-import { Component, NgZone, OnDestroy, OnInit } from "@angular/core";
+import { Component, NgZone, OnDestroy, OnInit, ChangeDetectionStrategy } from "@angular/core";
 import { Channel } from "../models/channel";
 import { invoke } from "@tauri-apps/api/core";
 import { ErrorService } from "../error.service";
@@ -13,6 +13,7 @@ import { CHANNEL_EXTENSION } from "../models/extensions";
     selector: "app-restream-modal",
     templateUrl: "./restream-modal.component.html",
     styleUrl: "./restream-modal.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class RestreamModalComponent implements OnInit, OnDestroy {

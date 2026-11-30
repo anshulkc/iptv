@@ -1,4 +1,4 @@
-import { Component } from "@angular/core";
+import { Component, ChangeDetectionStrategy } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,6 +8,7 @@ import { MemoryService } from "../memory.service";
     selector: "app-import-modal",
     templateUrl: "./import-modal.component.html",
     styleUrl: "./import-modal.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class ImportModalComponent {

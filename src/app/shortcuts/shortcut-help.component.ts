@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output } from "@angular/core";
+import { Component, EventEmitter, Input, Output, ChangeDetectionStrategy } from "@angular/core";
 import { Shortcut } from "./shortcuts";
 
 /** The F1 overlay listing every shortcut of the current screen. */
@@ -24,6 +24,7 @@ import { Shortcut } from "./shortcuts";
       </div>
     </div>
     `,
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class ShortcutHelpComponent {

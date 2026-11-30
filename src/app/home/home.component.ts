@@ -8,6 +8,7 @@ import {
   QueryList,
   ViewChild,
   ViewChildren,
+  ChangeDetectionStrategy
 } from "@angular/core";
 import { Router } from "@angular/router";
 import { Shortcut, findShortcut, isTextEntry } from "../shortcuts/shortcuts";
@@ -66,6 +67,7 @@ import { ChannelTileComponent } from "../channel-tile/channel-tile.component";
             transition("hidden => visible", [animate("250ms ease-in")]),
         ]),
     ],
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class HomeComponent implements AfterViewInit, OnDestroy {

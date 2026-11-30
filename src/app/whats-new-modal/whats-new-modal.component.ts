@@ -1,4 +1,4 @@
-import { Component } from "@angular/core";
+import { Component, ChangeDetectionStrategy } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { MemoryService } from "../memory.service";
 import { open } from "@tauri-apps/plugin-shell";
@@ -7,6 +7,7 @@ import { open } from "@tauri-apps/plugin-shell";
     selector: "app-whats-new-modal",
     templateUrl: "./whats-new-modal.component.html",
     styleUrl: "./whats-new-modal.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class WhatsNewModalComponent {

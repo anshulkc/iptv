@@ -1,4 +1,4 @@
-import { Component, Input, NgZone, OnDestroy } from "@angular/core";
+import { Component, Input, NgZone, OnDestroy, ChangeDetectionStrategy } from "@angular/core";
 import { EPG } from "../../models/epg";
 import { MemoryService } from "../../memory.service";
 import { invoke } from "@tauri-apps/api/core";
@@ -16,6 +16,7 @@ import { getDateFormatted, getExtension, sanitizeFileName } from "../../utils";
     selector: "app-epg-modal-item",
     templateUrl: "./epg-modal-item.component.html",
     styleUrl: "./epg-modal-item.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class EpgModalItemComponent implements OnDestroy {

@@ -1,4 +1,4 @@
-import { Component, OnInit } from "@angular/core";
+import { Component, OnInit, ChangeDetectionStrategy } from "@angular/core";
 import { DownloadService } from "../download.service";
 import { Download } from "../models/download";
 
@@ -6,6 +6,7 @@ import { Download } from "../models/download";
     selector: "app-download-manager",
     templateUrl: "./download-manager.component.html",
     styleUrl: "./download-manager.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class DownloadManagerComponent implements OnInit {

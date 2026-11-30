@@ -1,4 +1,4 @@
-import { Component, HostListener } from "@angular/core";
+import { Component, HostListener, ChangeDetectionStrategy } from "@angular/core";
 import { Router } from "@angular/router";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
 import { ToastService } from "../toast/toast.service";
@@ -15,6 +15,7 @@ import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-del
     selector: "app-setup",
     templateUrl: "./setup.component.html",
     styleUrl: "./setup.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class SetupComponent {

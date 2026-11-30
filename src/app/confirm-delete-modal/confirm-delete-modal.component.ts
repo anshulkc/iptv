@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { ErrorService } from '../error.service';
 import { invoke } from '@tauri-apps/api/core';
@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
     selector: 'app-confirm-delete-modal',
     templateUrl: './confirm-delete-modal.component.html',
     styleUrl: './confirm-delete-modal.component.css',
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class ConfirmDeleteModalComponent {

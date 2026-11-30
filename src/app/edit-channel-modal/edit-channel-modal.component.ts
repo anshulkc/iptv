@@ -1,4 +1,4 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy } from '@angular/core';
 import { NgbActiveModal, NgbTypeaheadSelectItemEvent } from '@ng-bootstrap/ng-bootstrap';
 import { CustomChannel } from '../models/customChannel';
 import { MediaType } from '../models/mediaType';
@@ -14,6 +14,7 @@ import { ErrorService } from '../error.service';
     selector: 'app-edit-channel-modal',
     templateUrl: './edit-channel-modal.component.html',
     styleUrl: './edit-channel-modal.component.css',
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class EditChannelModalComponent implements OnInit {

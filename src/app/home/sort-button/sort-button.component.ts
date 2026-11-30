@@ -1,4 +1,4 @@
-import { Component, Input, ViewChild } from "@angular/core";
+import { Component, Input, ViewChild, ChangeDetectionStrategy } from "@angular/core";
 import { MemoryService } from "../../memory.service";
 import { MatMenuTrigger } from "@angular/material/menu";
 import { SORT_TYPES, SortType } from "../../models/sortType";
@@ -7,6 +7,7 @@ import { SORT_TYPES, SortType } from "../../models/sortType";
     selector: "app-sort-button",
     templateUrl: "./sort-button.component.html",
     styleUrl: "./sort-button.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class SortButtonComponent {

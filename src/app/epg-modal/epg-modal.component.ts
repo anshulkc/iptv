@@ -1,4 +1,4 @@
-import { Component, OnInit } from "@angular/core";
+import { Component, OnInit, ChangeDetectionStrategy } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { EPG } from "../models/epg";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,6 +8,7 @@ import { MemoryService } from "../memory.service";
     selector: "app-epg-modal",
     templateUrl: "./epg-modal.component.html",
     styleUrl: "./epg-modal.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class EpgModalComponent implements OnInit {

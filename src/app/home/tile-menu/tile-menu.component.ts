@@ -1,4 +1,4 @@
-import { Component, ElementRef, ViewChild } from "@angular/core";
+import { Component, ElementRef, ViewChild, ChangeDetectionStrategy } from "@angular/core";
 import { MatMenuTrigger } from "@angular/material/menu";
 import { take } from "rxjs";
 import { MemoryService } from "../../memory.service";
@@ -20,6 +20,7 @@ export interface TileMenuRequest {
 @Component({
     selector: "app-tile-menu",
     templateUrl: "./tile-menu.component.html",
+    changeDetection: ChangeDetectionStrategy.Eager,
     standalone: false
 })
 export class TileMenuComponent {
