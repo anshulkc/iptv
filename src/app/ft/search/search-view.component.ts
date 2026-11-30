@@ -1,67 +1,51 @@
-import { ScrollingModule } from "@angular/cdk/scrolling";
 import { ChangeDetectionStrategy, Component, computed, inject, output } from "@angular/core";
 import { CatalogService } from "../data/catalog.service";
-import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
-import { Channel } from "../../models/channel";
 import { FT_OPTIONS } from "../ft-options";
-import { KIND_LABEL, KIND_TAB, MEDIA_KINDS, MediaKind, TAB_KIND, TabId, kindOf } from "../models";
-import { CollectionComponent, CollectionSkeletonComponent, EmptyComponent, NoticeComponent, SectionComponent } from "../ui/blocks";
+import { CategoryMatch, Item, KIND_LABEL, KIND_WORD, MEDIA_KINDS, MediaKind, kindOf } from "../models";
+import { CollectionComponent, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { HlComponent } from "../ui/hl.component";
-import { TopResultComponent } from "../ui/items";
-import { CategoryMatch } from "../models";
+import { LineComponent, NavLineComponent, itemFacts } from "../ui/items";
+import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
 import { SearchService } from "./search.service";
 
 interface GroupView {
   kind: MediaKind;
-  tab: Exclude<TabId, "home">;
   label: string;
-  /** Count as shown, for example "12" or "36+". */
-  count: string;
+  total: number;
   /** Items shown in the grouped view (the top result is not repeated). */
-  items: Channel[];
-  showAll: boolean;
+  items: Item[];
+  /** Text of the line that shows the whole group, or "" when it all fits. */
+  more: string;
 }
 
-/** The search results page: it replaces the routed page while a query is typed. */
+/** The search results: they take the place of the list while a query is typed. */
 @Component({
   selector: "ft-search-view",
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    ScrollingModule,
-    VirtualCollectionComponent,
-    SectionComponent,
+    GroupComponent,
     CollectionComponent,
-    CollectionSkeletonComponent,
+    LinesSkeletonComponent,
     NoticeComponent,
-    EmptyComponent,
     HlComponent,
-    TopResultComponent,
+    LineComponent,
+    NavLineComponent,
+    VirtualCollectionComponent,
   ],
   templateUrl: "./search-view.component.html",
+  host: { class: "block" },
 })
 export class SearchViewComponent {
   protected search = inject(SearchService);
   private catalog = inject(CatalogService);
-  /** Leave search for a section, optionally on one category. */
-  readonly goTo = output<{ tab: Exclude<TabId, "home">; categoryId?: number }>();
-  readonly showAll = output<void>();
-  /** Run one of the recent searches. */
-  readonly recent = output<string>();
+  /** Leave search for a place in the browse tree (a path). */
+  readonly goTo = output<string>();
 
+  protected readonly kinds = MEDIA_KINDS;
   protected readonly labels = KIND_LABEL;
-  protected readonly layouts = FT_OPTIONS.layouts;
-  protected readonly sections: { tab: Exclude<TabId, "home">; label: string }[] = [
-    { tab: "live", label: "Live" },
-    { tab: "movies", label: "Movies" },
-    { tab: "series", label: "Series" },
-  ];
+  protected readonly words = KIND_WORD;
 
   readonly result = this.search.result;
-  /** The kind the results are limited to, or null for all kinds. */
-  readonly scopeKind = computed<MediaKind | null>(() => {
-    const scope = this.search.scope();
-    return scope === "home" ? null : TAB_KIND[scope];
-  });
   readonly totalAll = computed(() => {
     const result = this.result();
     return result ? MEDIA_KINDS.reduce((sum, kind) => sum + result.groups[kind].total, 0) : 0;
@@ -81,14 +65,14 @@ export class SearchViewComponent {
     return MEDIA_KINDS.map((kind): GroupView => {
       const group = result.groups[kind];
       const rest = group.items.filter((item) => item.id !== top?.id);
-      const limit = kind === "live" ? FT_OPTIONS.groupedLiveResults : rest.length;
+      const items = rest.slice(0, FT_OPTIONS.searchGroupSize);
+      const hidden = group.total - items.length - (top && kindOf(top) === kind ? 1 : 0);
       return {
         kind,
-        tab: KIND_TAB[kind],
         label: KIND_LABEL[kind],
-        count: String(group.total),
-        items: rest.slice(0, limit),
-        showAll: group.total > (kind === "live" ? FT_OPTIONS.groupedLiveResults : 1),
+        total: group.total,
+        items,
+        more: hidden > 0 ? `All ${group.total.toLocaleString()} ${KIND_WORD[kind]}` : "",
       };
     })
       .filter((group) => group.items.length > 0)
@@ -97,7 +81,7 @@ export class SearchViewComponent {
 
   /** Changes only when the query or the kind does, so the list is not restarted needlessly. */
   private readonly scopedKey = computed(() => {
-    const kind = this.scopeKind();
+    const kind = this.search.scope();
     const requested = this.result()?.requested;
     return kind && requested ? `${kind}\n${requested}` : null;
   });
@@ -108,33 +92,22 @@ export class SearchViewComponent {
     const [kind, requested] = key.split("\n") as [MediaKind, string];
     return (offset, limit, includeTotal) => this.catalog.searchRange(requested, kind, offset, limit, includeTotal);
   });
-
-  readonly scoped = computed(() => {
+  protected readonly scopedTotal = computed(() => {
+    const kind = this.search.scope();
     const result = this.result();
-    const kind = this.scopeKind();
-    return result && kind ? result.groups[kind] : null;
+    return kind && result ? result.groups[kind].total : 0;
   });
 
-  protected plural(count: number, word: string): string {
-    return `${count} ${word}${count === 1 ? "" : "s"}`;
+  protected topMeta(top: Item): string {
+    const hint = kindOf(top) === "live" ? "Enter to watch" : "Enter to open";
+    return [hint, itemFacts(top)].filter(Boolean).join(" · ");
   }
 
   protected openCategory(category: CategoryMatch) {
-    this.goTo.emit({ tab: KIND_TAB[category.kind ?? "live"], categoryId: category.id });
+    this.goTo.emit(`/browse/${category.kind ?? "live"}/${category.id}`);
   }
 
-  protected categoryWord(category: CategoryMatch): string {
-    return category.kind === "live"
-      ? "channels"
-      : category.kind === "movie"
-        ? "movies"
-        : category.kind === "series"
-          ? "series"
-          : "items";
-  }
-
-  protected topLine(top: Channel): string {
-    const kind = kindOf(top);
-    return kind === "live" ? "Live channel" : kind === "movie" ? "Movie" : "Series";
+  protected categoryCount(category: CategoryMatch): string {
+    return category.count == null ? "" : category.count.toLocaleString();
   }
 }

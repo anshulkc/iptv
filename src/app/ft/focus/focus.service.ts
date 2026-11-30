@@ -103,7 +103,8 @@ export class FocusService {
     if (!current || !elements.includes(current)) {
       // Nothing sensible is focused: start in the main area.
       const start =
-        elements.find((el) => el.closest('[data-zone="content"],[data-zone="sheet"]')) ?? elements[0];
+        elements.find((el) => el.closest('[data-zone="list"],[data-zone="content"],[data-zone="sheet"]')) ??
+        elements[0];
       this.focus(start);
       return;
     }

@@ -9,8 +9,8 @@ export class DetailsService {
   /** `data-k` of the control that opened the sheet, to return focus to. */
   openerKey: string | null = null;
 
-  open(channel: Channel) {
-    this.openerKey = (document.activeElement as HTMLElement | null)?.dataset?.["k"] ?? null;
+  open(channel: Channel, key?: string) {
+    this.openerKey = key ?? (document.activeElement as HTMLElement | null)?.dataset?.["k"] ?? null;
     this.current.set(channel);
   }
 

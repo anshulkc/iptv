@@ -9,6 +9,8 @@ export interface NowPlaying {
   detail?: string;
   /** Title for the bar when it is not the channel's own name. */
   title?: string;
+  /** The stream is also being written to a file. */
+  recording?: boolean;
 }
 
 /**

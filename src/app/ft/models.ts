@@ -25,26 +25,23 @@ export function kindOf(channel: Pick<Channel, "media_type">): MediaKind | undefi
   }
 }
 
-/** Top-bar tabs; "home" reads "All" while a search is active. */
-export type TabId = "home" | "live" | "movies" | "series";
-
-export const TAB_KIND: Record<Exclude<TabId, "home">, MediaKind> = {
-  live: "live",
-  movies: "movie",
-  series: "series",
-};
-
-export const KIND_TAB: Record<MediaKind, Exclude<TabId, "home">> = {
-  live: "live",
-  movie: "movies",
-  series: "series",
-};
-
+/** How each kind is named in the interface. */
 export const KIND_LABEL: Record<MediaKind, string> = {
-  live: "Live",
-  movie: "Movies",
+  live: "Channels",
+  movie: "Films",
   series: "Series",
 };
+
+/** The same in running text: "Browse films by category", "All 15 films". */
+export const KIND_WORD: Record<MediaKind, string> = {
+  live: "channels",
+  movie: "films",
+  series: "series",
+};
+
+export function isMediaKind(value: unknown): value is MediaKind {
+  return value === "live" || value === "movie" || value === "series";
+}
 
 /**
  * A channel, film or series as the browse API returns it: the stored row

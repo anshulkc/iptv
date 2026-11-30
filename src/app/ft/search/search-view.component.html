@@ -1,89 +1,69 @@
-<div cdkVirtualScrollingElement data-zone="content" class="ft-page">
-  <div class="ft-page-inner" [class.ft-stale]="search.pending() && !!result()">
-    @if (search.failed()) {
-      <ft-notice message="Search did not answer." (retry)="search.retry()" />
+<div [class.ft-stale]="search.pending() && !!result()">
+  @if (search.failed()) {
+    <ft-notice message="The search did not answer." (retry)="search.retry()" />
+  }
+
+  @if (result(); as r) {
+    @if (r.correctedFrom) {
+      <p class="ft-fix">Showing results for <b>{{ r.query }}</b>. Nothing matched “{{ r.correctedFrom }}”.</p>
+    }
+    @if (!r.indexReady) {
+      <p class="ft-fix">The search index is being rebuilt, so some results may be missing for a moment.</p>
     }
 
-    @if (result(); as r) {
-      @if (r.correctedFrom) {
-        <p class="ft-note">
-          Showing results for <b>{{ r.query }}</b>. Nothing matched “{{ r.correctedFrom }}”.
-        </p>
+    @if (nothingFound()) {
+      <div class="ft-zero">
+        <h2>Nothing matches “{{ typed() }}”</h2>
+        <p>Try fewer words or another spelling. Or browse instead:</p>
+        <div class="ft-links">
+          @for (kind of kinds; track kind) {
+            <button type="button" data-f [attr.data-k]="'z' + kind" class="ft-link" (click)="goTo.emit('/browse/' + kind)">
+              {{ labels[kind] }}
+            </button>
+          }
+        </div>
+      </div>
+    } @else if (search.scope(); as kind) {
+      <ft-group [label]="labels[kind]">
+        <button ftNav k="xback" [meta]="scopedTotal().toLocaleString()" (click)="search.scope.set(null)">← All results</button>
+        @if (scopedTotal() > 0) {
+          @if (scopedLoader(); as load) {
+            <ft-virtual-collection [load]="load" layout="lines" k="x" />
+          }
+        } @else {
+          <p class="ft-fix">No {{ words[kind] }} match “{{ typed() }}”.</p>
+        }
+      </ft-group>
+    } @else {
+      @if (r.top; as top) {
+        <ft-group label="Top result">
+          <ft-line [item]="top" k="t" [top]="true" [meta]="topMeta(top)" />
+        </ft-group>
       }
-      @if (!r.indexReady) {
-        <p class="ft-note">The search index is being rebuilt, so some results may be missing for a moment.</p>
+      @for (group of groups(); track group.kind) {
+        <ft-group [label]="group.label">
+          <ft-collection [items]="group.items" k="r" />
+          @if (group.more) {
+            <button ftNav [k]="'x' + group.kind" (click)="search.scope.set(group.kind)">{{ group.more }}</button>
+          }
+        </ft-group>
       }
-
-      @if (nothingFound()) {
-        <ft-empty [heading]="'No matches for “' + typed() + '”'" text="Try fewer words or a shorter spelling, or browse a section.">
-          <div class="ft-chips">
-            @for (section of sections; track section.tab) {
-              <button type="button" data-f [attr.data-k]="'e' + section.tab" class="ft-chip" (click)="goTo.emit({ tab: section.tab })">
-                Browse {{ section.label }}
+      @if (r.categories.length) {
+        <ft-group label="Categories">
+          <div class="ft-links">
+            @for (category of r.categories; track category.id; let i = $index) {
+              <button type="button" data-f [attr.data-k]="'rc' + i" class="ft-link" (click)="openCategory(category)">
+                <ft-hl [text]="category.name" />
+                @if (categoryCount(category)) {
+                  <small>{{ categoryCount(category) }}</small>
+                }
               </button>
             }
           </div>
-          @if (search.recents().length) {
-            <div class="ft-label ft-label-spaced">Recent searches</div>
-            <div class="ft-chips">
-              @for (q of search.recents(); track q; let i = $index) {
-                <button type="button" data-f [attr.data-k]="'er' + i" class="ft-chip" (click)="recent.emit(q)">{{ q }}</button>
-              }
-            </div>
-          }
-        </ft-empty>
-      } @else if (scopeKind(); as kind) {
-        @if (scoped(); as group) {
-          @if (group.total > 0) {
-            <ft-section [heading]="labels[kind]" [count]="plural(group.total, 'result')" [level]="1">
-              @if (scopedLoader(); as load) {
-                <ft-virtual-collection [load]="load" [layout]="layouts.list[kind]" k="c" />
-              }
-            </ft-section>
-          } @else {
-            <ft-empty [heading]="'No ' + labels[kind].toLowerCase() + ' match “' + typed() + '”'" [text]="plural(totalAll(), 'result') + ' in other sections.'">
-              <div class="ft-chips">
-                <button type="button" data-f data-k="eall" class="ft-chip" (click)="showAll.emit()">Show all results</button>
-              </div>
-            </ft-empty>
-          }
-        }
-      } @else {
-        @if (r.top; as top) {
-          <ft-section heading="Top result">
-            <button ftTopResult [channel]="top" [line]="topLine(top)"></button>
-          </ft-section>
-        }
-        @for (group of groups(); track group.kind) {
-          <ft-section
-            [heading]="group.label"
-            [count]="group.count"
-            [actionLabel]="group.showAll ? 'Show all ' + group.count : ''"
-            [actionKey]="'more' + group.kind"
-            (action)="search.scope.set(group.tab)"
-          >
-            <ft-collection [items]="group.items" [layout]="layouts.searchGroup[group.kind]" k="r" />
-          </ft-section>
-        }
-        @if (r.categories.length) {
-          <ft-section heading="Categories" [count]="r.categories.length">
-            <div class="ft-chips">
-              @for (category of r.categories; track category.id; let i = $index) {
-                <button type="button" data-f [attr.data-k]="'rc' + i" class="ft-chip" (click)="openCategory(category)">
-                  <ft-hl [text]="category.name" />
-                  @if (category.count != null) {
-                    <small>{{ category.count }} {{ categoryWord(category) }}</small>
-                  }
-                </button>
-              }
-            </div>
-          </ft-section>
-        }
+        </ft-group>
       }
-    } @else if (search.pending()) {
-      <ft-section heading="Searching…">
-        <ft-collection-skeleton layout="rows" [count]="8" />
-      </ft-section>
     }
-  </div>
+  } @else if (search.pending()) {
+    <ft-group label="Searching"><ft-lines-skeleton [count]="4" /></ft-group>
+  }
 </div>

@@ -1,0 +1,24 @@
+@switch (state().status) {
+  @case ("loading") {
+    <ft-group label="Continue"><ft-lines-skeleton [count]="3" /></ft-group>
+  }
+  @case ("error") {
+    <ft-notice message="Your list could not be loaded." (retry)="load()" />
+  }
+  @case ("ready") {
+    @for (group of groups(); track group.key) {
+      <ft-group [label]="group.label">
+        <ft-collection [items]="group.items" [k]="group.key" />
+      </ft-group>
+    } @empty {
+      <p class="ft-fix">Nothing watched yet. Type to search, or start below.</p>
+    }
+  }
+}
+
+<ft-group label="Everything else">
+  @for (kind of kinds; track kind) {
+    <button ftNav [k]="'br' + kind" [meta]="count(kind)" (click)="browse(kind)">Browse {{ words[kind] }} by category</button>
+  }
+  <button ftNav k="settings" (click)="openSettings()">Settings</button>
+</ft-group>

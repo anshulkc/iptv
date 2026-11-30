@@ -1,0 +1,154 @@
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from "@angular/core";
+import { toSignal } from "@angular/core/rxjs-interop";
+import { ActivatedRoute, Router } from "@angular/router";
+import { map } from "rxjs";
+import { BrowseSelection, CatalogService, Category } from "../data/catalog.service";
+import { KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
+import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
+import { NavLineComponent } from "../ui/items";
+import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
+
+/** Path segment for "everything of this kind" and for the favourites. */
+const ALL = "all";
+const FAVOURITES = "fav";
+
+function kindOfRoute(route: ActivatedRoute): MediaKind {
+  const kind = route.snapshot.paramMap.get("kind");
+  return isMediaKind(kind) ? kind : "live";
+}
+
+/** Browsing, step one: the categories of a kind, each a plain line with its count. */
+@Component({
+  selector: "ft-browse-categories",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [GroupComponent, NavLineComponent, LinesSkeletonComponent, NoticeComponent],
+  template: `
+    <ft-group [label]="label">
+      <button ftNav k="bk" (click)="up()">← Back to your things</button>
+      <button ftNav k="call" [name]="true" [meta]="total()" (click)="open('all')">All {{ word }}</button>
+      <button ftNav k="cfav" [name]="true" (click)="open('fav')">{{ kind === "live" ? "Favourites" : "My list" }}</button>
+      @switch (status()) {
+        @case ("loading") {
+          <ft-lines-skeleton [count]="6" />
+        }
+        @case ("error") {
+          <ft-notice message="The categories could not be loaded." (retry)="load()" />
+        }
+        @default {
+          @for (category of categories(); track category.id) {
+            <button ftNav [k]="'bc' + category.id" [name]="true" [meta]="category.count?.toLocaleString() ?? ''" (click)="open(category.id)">
+              {{ category.name }}
+            </button>
+          }
+        }
+      }
+    </ft-group>
+  `,
+  host: { class: "block" },
+})
+export class BrowseCategoriesComponent {
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private catalog = inject(CatalogService);
+
+  protected readonly kind = kindOfRoute(this.route);
+  protected readonly label = KIND_LABEL[this.kind];
+  protected readonly word = KIND_WORD[this.kind];
+  protected readonly categories = signal<Category[]>([]);
+  protected readonly status = signal<"loading" | "ready" | "error">("loading");
+  protected readonly total = signal("");
+
+  constructor() {
+    this.load();
+    this.catalog.total(this.kind).then(
+      (total) => this.total.set(total.toLocaleString()),
+      (e) => console.error(e),
+    );
+  }
+
+  protected async load() {
+    this.status.set("loading");
+    try {
+      this.categories.set(await this.catalog.categories(this.kind));
+      this.status.set("ready");
+    } catch (e) {
+      console.error(e);
+      this.status.set("error");
+    }
+  }
+
+  protected up() {
+    this.router.navigateByUrl("/");
+  }
+
+  protected open(category: number | "all" | "fav") {
+    this.router.navigateByUrl(`/browse/${this.kind}/${category}`);
+  }
+}
+
+/** Browsing, step two: one category's items, in the same line format, as a windowed list. */
+@Component({
+  selector: "ft-browse-items",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
+  template: `
+    <ft-group [label]="title()">
+      <button ftNav k="bk" [meta]="countLine()" (click)="up()">← {{ kindLabel }}</button>
+      <ft-virtual-collection [load]="loader()" layout="lines" k="b" (totalChange)="total.set($event)">
+        <p empty class="ft-fix">
+          @if (selection() === "fav") {
+            Nothing here yet. Open an item's menu and add it.
+          } @else {
+            Nothing in this category.
+          }
+        </p>
+      </ft-virtual-collection>
+    </ft-group>
+  `,
+  host: { class: "block" },
+})
+export class BrowseItemsComponent {
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private catalog = inject(CatalogService);
+
+  protected readonly kind = kindOfRoute(this.route);
+  protected readonly kindLabel = KIND_LABEL[this.kind];
+  private readonly param = toSignal(this.route.paramMap.pipe(map((params) => params.get("cat"))), {
+    initialValue: this.route.snapshot.paramMap.get("cat"),
+  });
+  protected readonly selection = computed<BrowseSelection>(() => {
+    const param = this.param();
+    if (param === FAVOURITES) return "fav";
+    const id = Number(param);
+    return param && param !== ALL && Number.isInteger(id) ? id : "*";
+  });
+  /** A new selection gives a new loader, which restarts the list. */
+  protected readonly loader = computed<RangeLoader>(() => {
+    const selection = this.selection();
+    return (offset, limit, includeTotal) => this.catalog.browseRange(this.kind, selection, offset, limit, includeTotal);
+  });
+  private readonly categories = signal<Category[]>([]);
+  protected readonly total = signal<number | null>(null);
+  protected readonly title = computed(() => {
+    const selection = this.selection();
+    if (selection === "*") return `All ${KIND_WORD[this.kind]}`;
+    if (selection === "fav") return this.kind === "live" ? "Favourites" : "My list";
+    return this.categories().find((c) => c.id === selection)?.name ?? "";
+  });
+  protected readonly countLine = computed(() => {
+    const total = this.total();
+    return total === null ? "" : total.toLocaleString();
+  });
+
+  constructor() {
+    this.catalog.categories(this.kind).then(
+      (categories) => this.categories.set(categories),
+      (e) => console.error(e),
+    );
+  }
+
+  protected up() {
+    this.router.navigateByUrl(`/browse/${this.kind}`);
+  }
+}

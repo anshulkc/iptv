@@ -7,17 +7,7 @@
 
 @switch (status()) {
   @case ("loading") {
-    <div [class]="gridClass()" aria-hidden="true">
-      @for (_ of probeSlots.slice(0, columns() * skeletonRows.length); track $index) {
-        @if (layout() === "rows") {
-          <div class="ft-skeleton-row"><div class="ft-skeleton ft-skeleton-art"></div><div class="ft-skeleton ft-skeleton-line"></div></div>
-        } @else if (layout() === "tiles") {
-          <div class="ft-skeleton ft-skeleton-tile"></div>
-        } @else {
-          <div class="ft-skeleton ft-skeleton-poster"></div>
-        }
-      }
-    </div>
+    <ft-lines-skeleton [count]="6" />
   }
   @case ("error") {
     <ft-notice message="This list could not be loaded." (retry)="retry()" />
@@ -26,7 +16,7 @@
     @if (total() === 0) {
       <ng-content select="[empty]" />
     } @else {
-      <cdk-virtual-scroll-viewport [itemSize]="rowHeight()" [minBufferPx]="rowHeight() * 3" [maxBufferPx]="rowHeight() * 6">
+      <cdk-virtual-scroll-viewport [itemSize]="rowHeight()" [minBufferPx]="rowHeight() * 6" [maxBufferPx]="rowHeight() * 12">
         <div
           *cdkVirtualFor="let row of rowIndexes(); trackBy: trackRow"
           [class]="gridClass()"
@@ -37,23 +27,9 @@
         >
           @for (cell of cells(row); track cell.index) {
             @if (cell.item; as item) {
-              @switch (layout()) {
-                @case ("rows") {
-                  <ft-channel-row [channel]="item" [k]="k()" />
-                }
-                @case ("tiles") {
-                  <button ftTile [channel]="item" [k]="k()" [poster]="kind(item) !== 'live'"></button>
-                }
-                @default {
-                  <button ftPoster [channel]="item" [k]="k()"></button>
-                }
-              }
-            } @else if (layout() === "rows") {
-              <div data-placeholder class="ft-skeleton-row"><div class="ft-skeleton ft-skeleton-art"></div><div class="ft-skeleton ft-skeleton-line"></div></div>
-            } @else if (layout() === "tiles") {
-              <div data-placeholder class="ft-skeleton ft-skeleton-tile"></div>
+              <ft-line [item]="item" [k]="k()" />
             } @else {
-              <div data-placeholder class="ft-skeleton ft-skeleton-poster"></div>
+              <div data-placeholder class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-skeleton-text"></span></div>
             }
           }
         </div>

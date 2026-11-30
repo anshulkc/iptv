@@ -1,23 +1,12 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
 import { LatestGuard, searchDebounceMs } from "../../home/search-pipeline";
 import { CatalogService } from "../data/catalog.service";
-import { FT_OPTIONS } from "../ft-options";
-import { GroupedSearch, TabId } from "../models";
+import { GroupedSearch, MediaKind } from "../models";
 import { queryTokens } from "./highlight";
 
-const RECENTS_KEY = "ft.recentSearches";
 /** Queries this short match a large part of the catalogue and are the slow case. */
 const SHORT_QUERY = 2;
 const SHORT_QUERY_DEBOUNCE_MS = 250;
-
-function loadRecents(): string[] {
-  try {
-    const stored = JSON.parse(localStorage.getItem(RECENTS_KEY) ?? "[]");
-    return Array.isArray(stored) ? stored.filter((q) => typeof q === "string") : [];
-  } catch {
-    return [];
-  }
-}
 
 /** How long to wait after a keystroke; one- and two-letter queries wait longer. */
 export function debounceFor(query: string, lastQueryMs?: number): number {
@@ -40,13 +29,12 @@ export class SearchService {
   readonly query = signal("");
   /** True while there is something to search for; the results then replace the page. */
   readonly active = computed(() => this.query().trim().length > 0);
-  /** Which results are shown: "home" means all kinds. */
-  readonly scope = signal<TabId>("home");
+  /** The one kind the results are limited to ("All N films"), or null for all kinds. */
+  readonly scope = signal<MediaKind | null>(null);
   /** Results for the latest query that has answered. Kept while a newer one is running. */
   readonly result = signal<GroupedSearch | null>(null);
   readonly pending = signal(false);
   readonly failed = signal<unknown>(null);
-  readonly recents = signal<string[]>(loadRecents());
   /** Words to highlight in result names. Empty when no search is shown. */
   readonly tokens = computed(() => {
     const result = this.active() ? this.result() : null;
@@ -56,7 +44,7 @@ export class SearchService {
   setQuery(text: string) {
     const wasActive = this.active();
     this.query.set(text);
-    if (!wasActive && this.active()) this.scope.set("home");
+    if (!wasActive && this.active()) this.scope.set(null);
     clearTimeout(this.timer);
     const query = text.trim();
     if (!query) {
@@ -101,26 +89,5 @@ export class SearchService {
       this.failed.set(e);
     }
     this.pending.set(false);
-  }
-
-  /** Remembers the current query; called when a result is played or opened. */
-  remember() {
-    const query = this.query().trim();
-    if (!query) return;
-    this.saveRecents([query, ...this.recents().filter((q) => q !== query)]);
-  }
-
-  removeRecent(query: string) {
-    this.saveRecents(this.recents().filter((q) => q !== query));
-  }
-
-  private saveRecents(list: string[]) {
-    const recents = list.slice(0, FT_OPTIONS.recentSearches);
-    this.recents.set(recents);
-    try {
-      localStorage.setItem(RECENTS_KEY, JSON.stringify(recents));
-    } catch {
-      // Storage may be unavailable; recents then last for the session only.
-    }
   }
 }

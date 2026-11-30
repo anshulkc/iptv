@@ -56,7 +56,8 @@
   --ft-acc: var(--ft-accent);
   --ft-acc-ink: var(--ft-page);
   --ft-live: var(--ft-warn);
-  --ft-root-size: 16px;
+  /* The whole interface scales gently with the window, as in the reference. */
+  --ft-root-size: clamp(14px, 0.55vw + 9.6px, 20px);
   --ft-font: var(--ft-sans);
   --ft-font-mono: var(--ft-mono);
   --ft-focus-width: 0.1rem;
@@ -804,3 +805,446 @@ html.ft body[data-kbd] input[data-f]:focus {
     height: auto;
   }
 }
+
+/* ------------------------------------------------------------------------
+   Quiet: one left-offset column, the search line on top, everything else a
+   list of lines beneath it. Ported from the chosen design reference.
+   ------------------------------------------------------------------------ */
+@layer components {
+  /* The page: it scrolls as a whole. */
+  .ft-app {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    background: var(--ft-page);
+    color: var(--ft-ink);
+  }
+
+  .ft-col {
+    position: relative;
+    max-width: 37rem;
+    margin-right: 1.25rem;
+    margin-left: clamp(1.25rem, 19vw, 22rem);
+    padding: clamp(1.6rem, 11vh, 7rem) 0 6rem;
+  }
+
+  /* A wider column, for the poster view. */
+  .ft-col-wide {
+    max-width: 62rem;
+  }
+
+  html.ft mark {
+    background: none;
+    color: var(--ft-accent);
+    font-style: italic;
+    font-weight: inherit;
+  }
+
+  /* Now playing: one quiet line above the search line. */
+  .ft-np {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    margin-bottom: 1.4rem;
+    color: var(--ft-mut);
+    font-size: 0.84rem;
+  }
+
+  .ft-np::before {
+    flex: none;
+    align-self: center;
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background: var(--ft-accent);
+    content: "";
+  }
+
+  .ft-np b {
+    overflow: hidden;
+    color: var(--ft-ink);
+    font: 500 1rem var(--ft-serif);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ft-np span {
+    flex: none;
+  }
+
+  .ft-np .ft-act {
+    flex: none;
+    margin-left: auto;
+    padding: 0.1rem 0.3rem;
+    font-weight: 400;
+    text-decoration-color: currentColor;
+    text-underline-offset: 0.2em;
+  }
+
+  /* The search line. */
+  .ft-search {
+    display: block;
+    margin-bottom: 1.6rem;
+    border-bottom: 1px solid var(--ft-ink);
+  }
+
+  .ft-search input {
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    padding: 0.2rem 0 0.35rem;
+    color: inherit;
+    font: 400 clamp(1.7rem, 3.4vw, 2.7rem) / 1.25 var(--ft-serif);
+    letter-spacing: -0.01em;
+    caret-color: var(--ft-accent);
+    outline: 0;
+  }
+
+  .ft-search input::placeholder {
+    color: var(--ft-mut);
+    font-style: italic;
+    opacity: 0.75;
+  }
+
+  .ft-search:focus-within {
+    border-bottom-color: var(--ft-accent);
+    box-shadow: 0 1px 0 var(--ft-accent);
+  }
+
+  /* A group of lines with its label hanging in the left margin. */
+  .ft-grp {
+    display: block;
+    position: relative;
+    margin-bottom: 1.3rem;
+  }
+
+  .ft-gl {
+    position: absolute;
+    right: 100%;
+    width: 8rem;
+    margin-right: 1.4rem;
+    color: var(--ft-mut);
+    font-size: 0.72rem;
+    line-height: 2.9rem;
+    letter-spacing: 0.09em;
+    text-align: right;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  /* One line: a small mark, a serif title, quiet meta at the right. */
+  .ft-ln {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    width: 100%;
+    min-height: 2.9rem;
+    margin-left: -0.6rem;
+    border-left: 0.14rem solid transparent;
+    border-radius: 0 !important;
+    padding: 0.3rem 0.6rem;
+    text-align: left;
+  }
+
+  .ft-tt {
+    overflow: hidden;
+    font: 400 1.14rem/1.2 var(--ft-serif);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ft-mm {
+    flex: none;
+    max-width: 48%;
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--ft-mut);
+    font-size: 0.8rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ft-ln:hover {
+    background: var(--ft-wash);
+  }
+
+  body[data-kbd] .ft-ln:focus,
+  .ft-ln[aria-expanded="true"] {
+    border-left-color: var(--ft-accent);
+    background: var(--ft-wash);
+    outline: 0;
+  }
+
+  /* A line that leads somewhere rather than naming an item. */
+  .ft-ln-more .ft-tt {
+    color: var(--ft-mut);
+    font: 400 0.86rem var(--ft-sans);
+  }
+
+  .ft-ln-more .ft-tt-name {
+    color: var(--ft-ink);
+    font: 400 1.14rem var(--ft-serif);
+  }
+
+  /* The mark at the start of a line: a channel logo or a sliver of poster. */
+  .ft-th {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 1.25rem;
+    overflow: hidden;
+    border-radius: 0.1rem;
+    background: var(--ft-wash);
+    color: var(--ft-mut);
+    font: 600 0.6rem/1 var(--ft-sans);
+    aspect-ratio: 2 / 3;
+  }
+
+  .ft-th-ident {
+    border-radius: 0.2rem;
+    aspect-ratio: 1;
+  }
+
+  .ft-th img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .ft-th-ident img {
+    object-fit: contain;
+  }
+
+  /* Details, expanded under an item's line. */
+  .ft-ex {
+    margin-left: -0.6rem;
+    border-left: 0.14rem solid var(--ft-accent);
+    padding: 0.5rem 0 1.2rem 2.75rem;
+  }
+
+  .ft-plot {
+    max-width: 30rem;
+    margin-bottom: 0.8rem;
+    color: var(--ft-mut);
+    font: italic 400 1.02rem/1.45 var(--ft-serif);
+  }
+
+  .ft-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 1.2rem;
+    margin-bottom: 0.4rem;
+  }
+
+  /* A text action: underlined, the primary one in the accent. */
+  .ft-act {
+    border-radius: 0 !important;
+    padding: 0.2rem 0;
+    font-weight: 500;
+    text-decoration: underline;
+    text-decoration-color: var(--ft-rule);
+    text-underline-offset: 0.25em;
+  }
+
+  .ft-act-pri {
+    color: var(--ft-accent);
+    font-weight: 600;
+    text-decoration-color: currentColor;
+  }
+
+  .ft-act-warn {
+    color: var(--ft-warn);
+  }
+
+  .ft-act:disabled {
+    color: var(--ft-mut);
+    text-decoration: none;
+  }
+
+  .ft-lbl {
+    margin: 0.9rem 0 0.2rem;
+    color: var(--ft-mut);
+    font-size: 0.7rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+
+  .ft-opts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 1.1rem;
+  }
+
+  /* One choice among several: a version, a season, an episode. */
+  .ft-ex .ft-opt,
+  .ft-pick {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    width: auto;
+    border-radius: 0 !important;
+    padding: 0.2rem 0;
+    color: var(--ft-mut);
+  }
+
+  .ft-pick small {
+    font-size: 0.72rem;
+  }
+
+  .ft-pick[aria-checked="true"],
+  .ft-pick[aria-current="true"],
+  .ft-pick[aria-pressed="true"] {
+    box-shadow: 0 0.1rem 0 var(--ft-accent);
+    color: var(--ft-ink);
+  }
+
+  .ft-pick:hover {
+    color: var(--ft-ink);
+  }
+
+  .ft-raw {
+    margin-top: 0.9rem;
+    color: var(--ft-mut);
+    font: 0.7rem/1.5 var(--ft-mono);
+    overflow-wrap: anywhere;
+  }
+
+  /* "Showing results for …" and other asides, in serif italic. */
+  .ft-fix {
+    margin-bottom: 1rem;
+    color: var(--ft-mut);
+    font: italic 400 1rem var(--ft-serif);
+  }
+
+  .ft-fix b {
+    color: var(--ft-ink);
+    font-style: normal;
+    font-weight: 500;
+  }
+
+  .ft-zero h2 {
+    margin-bottom: 0.4rem;
+    font: 400 1.5rem/1.2 var(--ft-serif);
+  }
+
+  .ft-zero p {
+    max-width: 30rem;
+    color: var(--ft-mut);
+  }
+
+  /* A row of text links (categories, ways onward). */
+  .ft-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.2rem;
+    padding: 0.75rem 0;
+  }
+
+  .ft-link {
+    border-radius: 0 !important;
+    padding: 0.15rem 0;
+    text-decoration: underline;
+    text-decoration-color: var(--ft-rule);
+    text-underline-offset: 0.25em;
+  }
+
+  .ft-link small {
+    margin-left: 0.35rem;
+    color: var(--ft-mut);
+  }
+
+  /* Something failed: said plainly, with a way to try again. */
+  .ft-col .ft-notice,
+  .ft-notice.ft-quiet {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 1.2rem;
+    max-width: none;
+    margin: 0 0 1rem;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    padding: 0;
+    color: var(--ft-warn);
+    font: italic 400 1rem var(--ft-serif);
+  }
+
+  .ft-col .ft-notice .ft-act {
+    color: var(--ft-ink);
+    font: 500 0.92rem var(--ft-sans);
+  }
+
+  /* Placeholder lines while a list loads. */
+  .ft-ln-skeleton {
+    pointer-events: none;
+  }
+
+  .ft-ln-skeleton:hover {
+    background: none;
+  }
+
+  .ft-skeleton-text {
+    width: 11rem;
+    height: 0.7rem;
+    background: var(--ft-wash);
+    animation: ft-pulse 1.6s ease-in-out infinite;
+  }
+
+  .ft-ln-skeleton .ft-th {
+    animation: ft-pulse 1.6s ease-in-out infinite;
+  }
+
+  .ft-lines {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The foot of the column: how to move, said once. */
+  .ft-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.2rem;
+    margin-top: 2.2rem;
+    border-top: 1px solid var(--ft-rule);
+    padding-top: 0.8rem;
+    color: var(--ft-mut);
+    font-size: 0.76rem;
+  }
+
+  @media (max-width: 46rem) {
+    .ft-gl {
+      position: static;
+      width: auto;
+      margin: 0 0 0.1rem;
+      line-height: 1.6;
+      text-align: left;
+    }
+
+    .ft-col {
+      margin-left: 1.25rem;
+    }
+  }
+}
+
+/* Focus in the Quiet look. A focused line gets the wash and the accent rule
+   (above) and no ring; small text controls get a thin accent outline, links
+   turn accent. Shown after key use only. */
+html.ft body[data-kbd] .ft-ln:focus {
+  outline: 0;
+}
+
+html.ft body[data-kbd] :is(.ft-act, .ft-pick, .ft-lk):focus {
+  border-radius: 0.15rem;
+  outline: 0.1rem solid var(--ft-accent);
+  outline-offset: 0.15rem;
+}
+
+html.ft body[data-kbd] .ft-link:focus {
+  color: var(--ft-accent);
+  outline: 0;
+  text-decoration-color: currentColor;
+}
+

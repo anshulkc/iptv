@@ -108,6 +108,7 @@ export class CatalogService {
   private memory = inject(MemoryService);
   private library?: Promise<Library>;
   private categoryCache = new Map<MediaKind, Promise<Category[]>>();
+  private totalCache = new Map<MediaKind, Promise<number>>();
   /** Series whose episode list was fetched from the provider in this session. */
   private episodesFetched = new Map<number, Promise<void>>();
 
@@ -137,6 +138,7 @@ export class CatalogService {
   invalidate() {
     this.library = undefined;
     this.categoryCache.clear();
+    this.totalCache.clear();
   }
 
   private async enabledSourceIds(): Promise<number[]> {
@@ -285,6 +287,17 @@ export class CatalogService {
     };
     const page = await invoke<BrowsePage>("browse", { request });
     return { items: page.items ?? [], total: page.total };
+  }
+
+  /** How many titles of one kind there are in all (versions collapsed). Counted once. */
+  total(kind: MediaKind): Promise<number> {
+    let cached = this.totalCache.get(kind);
+    if (!cached) {
+      cached = this.browseRange(kind, "*", 0, 1, true).then((range) => range.total ?? 0);
+      this.totalCache.set(kind, cached);
+      cached.catch(() => this.totalCache.delete(kind));
+    }
+    return cached;
   }
 
   /** Every version of a title (qualities, languages), the given one included. */

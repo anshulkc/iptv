@@ -1,6 +1,6 @@
 import { Routes } from "@angular/router";
-import { BrowseViewComponent } from "./ft/browse/browse-view.component";
-import { HomeViewComponent } from "./ft/home/home-view.component";
+import { BrowseCategoriesComponent, BrowseItemsComponent } from "./ft/browse/browse";
+import { HomeListComponent } from "./ft/home/home-list.component";
 import { SettingsViewComponent } from "./ft/settings/settings-view.component";
 import { SetupViewComponent } from "./ft/setup/setup-view.component";
 import { ShellComponent } from "./ft/shell/shell.component";
@@ -9,10 +9,10 @@ import { SettingsComponent } from "./settings/settings.component";
 import { SetupComponent } from "./setup/setup.component";
 
 export const routes: Routes = [
-  // Screens not rebuilt yet. They keep the old look, outside the new shell.
   { path: "setup", component: SetupViewComponent },
-  { path: "legacy/setup", component: SetupComponent },
   { path: "settings", component: SettingsViewComponent },
+  // The classic interface: what has not been rebuilt lives here.
+  { path: "legacy/setup", component: SetupComponent },
   { path: "legacy/settings", component: SettingsComponent },
   { path: "legacy", component: HomeComponent },
   // Developer page for the design tokens and spartan/ui setup; not linked from the app.
@@ -20,15 +20,14 @@ export const routes: Routes = [
     path: "ui-kit",
     loadComponent: () => import("./ui-kit/ui-kit.component").then((m) => m.UiKitComponent),
   },
-  // The new interface.
+  // The interface: one column, the search line, and a list beneath it.
   {
     path: "",
     component: ShellComponent,
     children: [
-      { path: "", pathMatch: "full", component: HomeViewComponent },
-      { path: "live", component: BrowseViewComponent, data: { kind: "live" } },
-      { path: "movies", component: BrowseViewComponent, data: { kind: "movie" } },
-      { path: "series", component: BrowseViewComponent, data: { kind: "series" } },
+      { path: "", pathMatch: "full", component: HomeListComponent },
+      { path: "browse/:kind", component: BrowseCategoriesComponent },
+      { path: "browse/:kind/:cat", component: BrowseItemsComponent },
     ],
   },
   { path: "**", redirectTo: "" },

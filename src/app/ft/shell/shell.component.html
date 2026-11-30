@@ -1,30 +1,42 @@
-<ft-top-bar
-  [query]="search.query()"
-  [searching]="search.active()"
-  [tabs]="tabs()"
-  [currentTab]="currentTab()"
-  [recents]="search.recents()"
-  [showRecents]="showRecents()"
-  [blocked]="!!details.detail()"
-  (queryChange)="onSearchInput($event)"
-  (clear)="setQuery('', true)"
-  (tabChosen)="selectTab($event)"
-  (recentChosen)="setQuery($event, true)"
-  (recentRemoved)="search.removeRecent($event)"
-  (settings)="openSettings()"
-/>
+<div #scroller class="ft-app" cdkVirtualScrollingElement>
+  <div class="ft-col">
+    <ft-now-playing />
 
-<main class="flex min-h-0 overflow-hidden" [attr.inert]="details.detail() ? '' : null">
-  @if (search.active()) {
-    <ft-search-view class="flex min-w-0 flex-1" (goTo)="goTo($event.tab, $event.categoryId)" (showAll)="search.scope.set('home')" (recent)="setQuery($event, true)" />
-  }
-  <!-- The page stays alive under the search results, so leaving search
-       returns to it exactly as it was (scroll position, loaded lists). -->
-  <div class="flex min-w-0 flex-1" [style.display]="search.active() ? 'none' : null">
-    <router-outlet />
+    <label class="ft-search" data-zone="search">
+      <input
+        #q
+        data-f
+        data-k="q"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="What do you want to watch?"
+        aria-label="Search everything"
+        [value]="search.query()"
+        (input)="onSearchInput(q.value)"
+      />
+    </label>
+
+    <div data-zone="list">
+      @if (search.active()) {
+        <ft-search-view (goTo)="goTo($event)" />
+      }
+      <!-- The page stays alive under the search results, so leaving search
+           returns to it exactly as it was. -->
+      <div [style.display]="search.active() ? 'none' : null">
+        <router-outlet />
+      </div>
+    </div>
+
+    <footer class="ft-foot">
+      <span>↑ ↓ move</span>
+      <span>Enter opens</span>
+      <span>Hold Enter for more</span>
+      <span>Esc goes back</span>
+      <span>or just type</span>
+    </footer>
   </div>
-</main>
+</div>
 
-<ft-now-playing />
 <ft-details-sheet />
 <ft-action-menu />

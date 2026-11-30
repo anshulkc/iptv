@@ -13,9 +13,9 @@ import {
   untracked,
   viewChild,
 } from "@angular/core";
-import { Item, kindOf } from "../models";
-import { CollectionLayout, NoticeComponent } from "./blocks";
-import { ChannelRowComponent, PosterComponent, TileComponent } from "./items";
+import { Item } from "../models";
+import { CollectionLayout, LinesSkeletonComponent, NoticeComponent } from "./blocks";
+import { LineComponent } from "./items";
 import { PagedWindow } from "./paged-window";
 
 /** Fetches a slice of the list; `total` is expected when it was asked for. */
@@ -47,7 +47,7 @@ interface Cell {
 @Component({
   selector: "ft-virtual-collection",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ScrollingModule, TileComponent, PosterComponent, ChannelRowComponent, NoticeComponent],
+  imports: [ScrollingModule, LineComponent, LinesSkeletonComponent, NoticeComponent],
   templateUrl: "./virtual-collection.component.html",
   host: { class: "block" },
 })
@@ -77,23 +77,12 @@ export class VirtualCollectionComponent implements OnDestroy {
   private resize?: ResizeObserver;
   private rangeSub?: { unsubscribe(): void };
 
-  protected readonly gridClass = computed(() => {
-    switch (this.layout()) {
-      case "rows":
-        return "ft-rows";
-      case "tiles":
-        return "ft-tiles";
-      default:
-        return "ft-grid";
-    }
-  });
+  protected readonly gridClass = computed(() => (this.layout() === "posters" ? "ft-posters" : "ft-lines"));
   protected readonly probeSlots = Array.from({ length: 48 });
-  protected readonly skeletonRows = Array.from({ length: 4 });
   protected readonly rowIndexes = computed(() => {
     const rows = Math.ceil(this.total() / this.columns());
     return Array.from({ length: rows }, (_, i) => i);
   });
-  protected readonly kind = kindOf;
 
   constructor() {
     // A new loader (another category, say): start over.

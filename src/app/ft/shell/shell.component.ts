@@ -1,16 +1,7 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  OnDestroy,
-  computed,
-  inject,
-  signal,
-  viewChild,
-} from "@angular/core";
-import { toSignal } from "@angular/core/rxjs-interop";
-import { NavigationEnd, Router, RouterOutlet } from "@angular/router";
+import { ScrollingModule } from "@angular/cdk/scrolling";
+import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, inject, viewChild } from "@angular/core";
+import { Router, RouterOutlet } from "@angular/router";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { filter, map } from "rxjs";
 import { ErrorService } from "../../error.service";
 import { invoke } from "../../ipc";
 import { ToastService } from "../../toast/toast.service";
@@ -22,13 +13,9 @@ import { DetailsSheetComponent } from "../details/details-sheet.component";
 import { FocusService } from "../focus/focus.service";
 import { Direction } from "../focus/spatial";
 import { useFtLook } from "../ft-look";
-import { FT_OPTIONS } from "../ft-options";
-import { KIND_TAB, MEDIA_KINDS, TabId } from "../models";
-import { PlayerService } from "../player/player.service";
 import { SearchService } from "../search/search.service";
 import { SearchViewComponent } from "../search/search-view.component";
 import { NowPlayingComponent } from "./now-playing.component";
-import { TopBarComponent } from "./top-bar.component";
 
 /** How long Enter is held before the action menu opens instead of the item. */
 const HOLD_FOR_MENU_MS = 550;
@@ -40,22 +27,19 @@ const ARROWS: Record<string, Direction> = {
   ArrowRight: "right",
 };
 
-function tabOfUrl(url: string): TabId {
-  const first = url.split(/[?#]/)[0].split("/").filter(Boolean)[0];
-  return first === "live" || first === "movies" || first === "series" ? first : "home";
-}
-
 /**
- * The frame of the new interface: top bar (search, section tabs, settings),
- * the routed page, and the now-playing bar. It also owns the keyboard: arrow
- * movement, the back chain and the ways into search.
+ * The frame of the interface: one column with the now-playing line, the
+ * search line and, beneath it, a list. The list is the routed page (the
+ * user's own things, or a category being browsed) until something is typed;
+ * then it is the search results. The shell also owns the keyboard: arrow
+ * movement, the step-back chain and the ways into search.
  */
 @Component({
   selector: "ft-shell",
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ScrollingModule,
     RouterOutlet,
-    TopBarComponent,
     SearchViewComponent,
     NowPlayingComponent,
     DetailsSheetComponent,
@@ -63,12 +47,10 @@ function tabOfUrl(url: string): TabId {
   ],
   templateUrl: "./shell.component.html",
   host: {
-    class: "grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden",
     "(document:keydown)": "onKeyDown($event)",
     "(document:keyup)": "onKeyUp($event)",
     "(document:mousedown)": "onMouseDown()",
     "(document:focusin)": "onFocusIn($event)",
-    "(document:focusout)": "onFocusOut()",
   },
 })
 export class ShellComponent implements OnDestroy {
@@ -77,52 +59,14 @@ export class ShellComponent implements OnDestroy {
   private error = inject(ErrorService);
   private toast = inject(ToastService);
   private focus = inject(FocusService);
-  private player = inject(PlayerService);
-  protected details = inject(DetailsService);
   private menu = inject(ActionMenuService);
-  /** An Enter press on an item that has a menu: held long enough, it opens the menu. */
-  private heldEnter: { element: HTMLElement; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  protected details = inject(DetailsService);
   protected search = inject(SearchService);
 
-  private readonly topBar = viewChild.required(TopBarComponent);
-
-  private readonly url = toSignal(
-    this.router.events.pipe(
-      filter((event) => event instanceof NavigationEnd),
-      map(() => this.router.url),
-    ),
-    { initialValue: this.router.url },
-  );
-  /** The section the route shows. */
-  readonly routeTab = computed(() => tabOfUrl(this.url()));
-  /** The highlighted tab: the search scope while searching, else the section. */
-  readonly currentTab = computed(() => (this.search.active() ? this.search.scope() : this.routeTab()));
-  readonly tabs = computed(() => {
-    const result = this.search.active() ? this.search.result() : null;
-    const count = (id: TabId): string | null => {
-      if (!result) return null;
-      const groups =
-        id === "home" ? MEDIA_KINDS.map((k) => result.groups[k]) : [result.groups[MEDIA_KINDS.find((k) => KIND_TAB[k] === id)!]];
-      return String(groups.reduce((sum, group) => sum + group.total, 0));
-    };
-    return (
-      [
-        ["home", this.search.active() ? "All" : "Home"],
-        ["live", "Live"],
-        ["movies", "Movies"],
-        ["series", "Series"],
-      ] as [TabId, string][]
-    ).map(([id, label]) => ({ id, label, count: count(id) }));
-  });
-
-  private readonly searchFocused = signal(false);
-  readonly showRecents = computed(
-    () =>
-      this.searchFocused() &&
-      !this.search.active() &&
-      this.search.recents().length > 0 &&
-      !this.details.detail(),
-  );
+  private readonly box = viewChild.required<ElementRef<HTMLInputElement>>("q");
+  private readonly scroller = viewChild.required<ElementRef<HTMLElement>>("scroller");
+  /** An Enter press on an item that has a menu: held long enough, it opens the menu. */
+  private heldEnter: { element: HTMLElement; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
   constructor() {
     useFtLook();
@@ -143,10 +87,7 @@ export class ShellComponent implements OnDestroy {
         return;
       }
       if (settings.zoom) getCurrentWebview().setZoom(Math.trunc(settings.zoom * 100) / 10000);
-      if (
-        sources.some((s) => s.source_type === 2) &&
-        !sessionStorage.getItem("epgCheckedOnStart")
-      ) {
+      if (sources.some((s) => s.source_type === 2) && !sessionStorage.getItem("epgCheckedOnStart")) {
         sessionStorage.setItem("epgCheckedOnStart", "true");
         invoke("on_start_check_epg").catch((e) => console.error(e));
       }
@@ -164,64 +105,43 @@ export class ShellComponent implements OnDestroy {
     }
   }
 
-  // ---- top bar ----
+  // ---- the search line ----
 
-  onSearchInput(value: string) {
+  protected onSearchInput(value: string) {
+    this.details.close();
     this.search.setQuery(value);
-    document.querySelector('[data-zone="content"]')?.scrollTo({ top: 0 });
+    this.scroller().nativeElement.scrollTop = 0;
   }
 
-  /** Sets the query from code (a recent search, Clear) and optionally focuses the box. */
-  setQuery(query: string, focusBox: boolean) {
-    this.topBar().searchBox.value = query;
+  /** Sets the query from code and optionally focuses the search line. */
+  protected setQuery(query: string, focusBox: boolean) {
+    this.box().nativeElement.value = query;
     this.search.setQuery(query);
-    if (focusBox) this.topBar().searchBox.focus();
+    if (focusBox) this.box().nativeElement.focus();
   }
 
-  selectTab(tab: TabId) {
-    if (this.search.active()) {
-      if (FT_OPTIONS.tabsAreSearchScopes) {
-        this.search.scope.set(tab);
-        return;
-      }
-      this.setQuery("", false);
-    }
-    this.router.navigateByUrl(tab === "home" ? "/" : `/${tab}`);
-  }
-
-  openSettings() {
-    this.router.navigateByUrl("/settings");
-  }
-
-  /** Leaves search and opens a section, optionally on one category. */
-  goTo(tab: Exclude<TabId, "home">, categoryId?: number) {
+  /** Leaves search for a place in the browse tree. */
+  protected goTo(path: string) {
     this.setQuery("", false);
-    this.router.navigate([`/${tab}`], {
-      queryParams: categoryId == null ? {} : { cat: categoryId },
-    });
+    this.router.navigateByUrl(path).then(() => this.focusList());
+  }
+
+  private focusList() {
+    requestAnimationFrame(() => this.focus.focus(this.focus.first('[data-zone="list"]')));
   }
 
   // ---- keyboard ----
 
-  onMouseDown() {
+  protected onMouseDown() {
     delete document.body.dataset["kbd"];
   }
 
-  onFocusIn(event: FocusEvent) {
+  protected onFocusIn(event: FocusEvent) {
     this.focus.noteFocus(event.target);
-    this.searchFocused.set(this.topBar().ownsSearchFocus(event.target as Element));
-  }
-
-  onFocusOut() {
-    // The next focusin (if any) follows at once; decide after it.
-    setTimeout(() =>
-      this.searchFocused.set(this.topBar().ownsSearchFocus(document.activeElement)),
-    );
   }
 
   private focusSearch() {
-    if (this.details.detail()) this.details.close();
-    const box = this.topBar().searchBox;
+    const box = this.box().nativeElement;
     box.focus();
     box.select();
   }
@@ -237,38 +157,31 @@ export class ShellComponent implements OnDestroy {
       return;
     }
     if (this.search.active()) {
-      this.setQuery("", true);
+      if (this.search.scope()) this.search.scope.set(null);
+      else this.setQuery("", true);
       return;
     }
-    const active = document.activeElement as HTMLElement | null;
-    const box = this.topBar().searchBox;
-    if (active?.closest('[data-zone="content"]')) {
-      const category = document.querySelector<HTMLElement>('[data-zone="side"] [aria-current="true"]');
-      if (category) {
-        this.focus.focus(category);
-        return;
-      }
+    // One level up in the browse tree: items, categories, the user's own things.
+    const path = this.router.url.split(/[?#]/)[0].split("/").filter(Boolean);
+    if (path.length > 0) {
+      const up = path[0] === "browse" && path.length > 2 ? `/browse/${path[1]}` : "/";
+      this.router.navigateByUrl(up).then(() => this.focusList());
+      return;
     }
-    if (active === box) {
+    const box = this.box().nativeElement;
+    if (document.activeElement === box) {
       box.blur();
-      this.focus.focus(this.focus.first('[data-zone="content"]') ?? this.focus.first("main"));
-      return;
-    }
-    if (this.routeTab() !== "home") {
-      this.router.navigateByUrl("/").then(() =>
-        requestAnimationFrame(() => this.focus.focus(this.focus.first("main"))),
-      );
+      this.focusList();
     }
   }
 
-  onKeyDown(event: KeyboardEvent) {
+  protected onKeyDown(event: KeyboardEvent) {
     const key = event.key;
-    const box = this.topBar().searchBox;
+    const box = this.box().nativeElement;
     const inBox = event.target === box;
     const target = event.target as HTMLElement | null;
-    // Another text field (none in the shell today) keeps its keys.
-    const inOtherField =
-      !inBox && !!target?.matches?.("input, textarea, select, [contenteditable]");
+    // Another text field keeps its keys.
+    const inOtherField = !inBox && !!target?.matches?.("input, textarea, select, [contenteditable]");
     document.body.dataset["kbd"] = "1";
 
     if ((key === "k" && (event.metaKey || event.ctrlKey)) || (key === "/" && !inBox && !inOtherField)) {
@@ -307,8 +220,10 @@ export class ShellComponent implements OnDestroy {
     const direction = ARROWS[key];
     if (inBox) {
       if (key === "Enter") {
+        // The top result, else the first line.
         const first =
-          this.focus.byKey("top") ?? this.focus.first('ft-search-view [data-zone="content"]');
+          document.querySelector<HTMLElement>('[data-zone="list"] [data-top]') ??
+          this.focus.first('[data-zone="list"]');
         if (this.search.active() && first) {
           event.preventDefault();
           first.click();
@@ -317,18 +232,7 @@ export class ShellComponent implements OnDestroy {
       }
       if (direction === "down") {
         event.preventDefault();
-        const recent = this.focus.first('[data-zone="pop"]');
-        if (recent) this.focus.focus(recent);
-        else this.focus.move("down");
-        return;
-      }
-      if (
-        direction === "right" &&
-        box.selectionStart === box.value.length &&
-        box.selectionEnd === box.value.length
-      ) {
-        event.preventDefault();
-        this.focus.move("right");
+        this.focus.move("down");
       }
       return;
     }
@@ -337,11 +241,11 @@ export class ShellComponent implements OnDestroy {
       this.focus.move(direction);
       return;
     }
-    // Type anywhere to search: the key itself lands in the box.
-    if (key.length === 1 && key !== " " && !this.details.detail() && !this.menu.state()) box.focus();
+    // Type anywhere to search: the key itself lands in the search line.
+    if (key.length === 1 && key !== " " && !this.menu.state()) box.focus();
   }
 
-  onKeyUp(event: KeyboardEvent) {
+  protected onKeyUp(event: KeyboardEvent) {
     if (event.key !== "Enter" || !this.heldEnter) return;
     const { element, timer } = this.heldEnter;
     this.heldEnter = null;
