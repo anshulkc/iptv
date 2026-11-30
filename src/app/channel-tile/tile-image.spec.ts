@@ -13,6 +13,12 @@ describe("tileImageUrl", () => {
     );
   });
 
+  it("requests another size when asked", () => {
+    expect(tileImageUrl("https://image.tmdb.org/t/p/original/abc.jpg", "w342")).toBe(
+      "https://image.tmdb.org/t/p/w342/abc.jpg",
+    );
+  });
+
   it("leaves every other URL alone", () => {
     const urls = [
       "http://provider.example:8080/images/logo.png",

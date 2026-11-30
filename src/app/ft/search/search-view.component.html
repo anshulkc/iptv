@@ -1,0 +1,169 @@
+<div data-zone="content" class="flex-1 overflow-auto px-[1.15rem] pt-6 pb-12">
+  <div class="mx-auto max-w-[86rem] transition-opacity duration-100" [class.opacity-60]="search.pending() && !!result()">
+    @if (search.failed()) {
+      <div class="mb-6 flex flex-wrap items-center gap-3 rounded-ft-card border border-ft-live/40 bg-ft-live/10 px-4 py-3" role="alert">
+        <span>Search did not answer.</span>
+        <button type="button" data-f data-k="retry" class="ft-btn px-[.9rem] py-[.4rem] text-[.9rem]" (click)="search.retry()">Try again</button>
+      </div>
+    }
+
+    @if (result(); as r) {
+      @if (r.correctedQuery) {
+        <p class="-mt-[.2rem] mb-[1.4rem] text-[.92rem] text-ft-mut">
+          Showing results for <b class="text-ft-text">{{ r.correctedQuery }}</b>. Nothing matched “{{ typed() }}”.
+        </p>
+      }
+
+      @if (nothingFound()) {
+        <div class="max-w-[34rem] py-10">
+          <h2 class="mb-2 text-[1.35rem] font-[650]">No matches for “{{ typed() }}”</h2>
+          <p class="mb-[1.4rem] text-ft-mut">Try fewer words or a shorter spelling, or browse a section.</p>
+          <div class="flex flex-wrap gap-2">
+            @for (tab of sections; track tab) {
+              <button type="button" data-f [attr.data-k]="'e' + tab" class="ft-chip" (click)="goTo.emit({ tab })">
+                Browse {{ tab === "live" ? "Live" : tab === "movies" ? "Movies" : "Series" }}
+              </button>
+            }
+          </div>
+          @if (search.recents().length) {
+            <div class="ft-label mt-[1.4rem] mb-[.6rem]">Recent searches</div>
+            <div class="flex flex-wrap gap-2">
+              @for (q of search.recents(); track q; let i = $index) {
+                <button type="button" data-f [attr.data-k]="'er' + i" class="ft-chip" (click)="recent.emit(q)">{{ q }}</button>
+              }
+            </div>
+          }
+        </div>
+      } @else if (scopeKind(); as kind) {
+        @if (scoped(); as group) {
+          @if (group.items.length) {
+            <div class="ft-hd">
+              <h1>{{ labels[kind] }}</h1>
+              <span class="ft-n">{{ plural(group.total, "result", group.totalIsLowerBound) }}</span>
+            </div>
+            @if (kind === "live") {
+              <div class="ft-rows">
+                @for (item of group.items; track item.id) {
+                  <ft-channel-row [channel]="item" k="c" />
+                }
+              </div>
+            } @else {
+              <div class="ft-grid">
+                @for (item of group.items; track item.id) {
+                  <button ftPoster [channel]="item" k="p"></button>
+                }
+              </div>
+            }
+            @if (group.totalIsLowerBound) {
+              <button
+                type="button"
+                data-f
+                data-k="more"
+                class="ft-btn mt-6 px-[1.1rem] py-[.65rem]"
+                [disabled]="search.loadingMore() === kind"
+                (click)="search.loadMore(kind)"
+              >
+                {{ search.loadingMore() === kind ? "Loading…" : "Show more" }}
+              </button>
+            }
+          } @else {
+            <div class="max-w-[34rem] py-10">
+              <h2 class="mb-2 text-[1.35rem] font-[650]">No {{ labels[kind].toLowerCase() }} match “{{ typed() }}”</h2>
+              <p class="mb-[1.4rem] text-ft-mut">{{ plural(totalAll(), "result") }} in other sections.</p>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" data-f data-k="eall" class="ft-chip" (click)="showAll.emit()">Show all results</button>
+              </div>
+            </div>
+          }
+        }
+      } @else {
+        @if (r.top; as top) {
+          <section class="mb-[2.2rem]">
+            <div class="ft-hd"><h2>Top result</h2></div>
+            <button
+              type="button"
+              data-f
+              data-k="top"
+              class="flex w-full max-w-[44rem] items-center gap-4 border border-ft-line bg-ft-raise p-[.8rem] text-left hover:brightness-115"
+              (click)="activation.activate(top)"
+            >
+              <ft-art
+                [image]="top.image"
+                [name]="top.name"
+                [shape]="kindOf(top) === 'live' ? 'logo' : 'poster'"
+                [class]="kindOf(top) === 'live' ? 'size-[3.6rem] text-[1.1rem]' : 'w-[3.6rem] text-[1.1rem]'"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="ft-t text-[1.15rem]"><ft-hl [text]="top.name" /></span>
+                <span class="ft-s">{{ topLine(top) }}</span>
+              </span>
+              <span class="ml-auto flex flex-none items-center gap-2 text-[.85rem] text-ft-mut">
+                <kbd class="ft-kbd">Enter</kbd>{{ kindOf(top) === "live" ? "Play" : "Open" }}
+              </span>
+            </button>
+          </section>
+        }
+        @for (group of groups(); track group.kind) {
+          <section class="mb-[2.2rem]">
+            <div class="ft-hd">
+              <h2>{{ group.label }}</h2>
+              <span class="ft-n">{{ group.count }}</span>
+              @if (group.showAll) {
+                <button type="button" data-f [attr.data-k]="'more' + group.kind" class="ft-more" (click)="search.scope.set(group.tab)">
+                  Show all {{ group.count }}
+                </button>
+              }
+            </div>
+            @if (group.kind === "live") {
+              <div class="ft-rows">
+                @for (item of group.items; track item.id) {
+                  <ft-channel-row [channel]="item" k="r" />
+                }
+              </div>
+            } @else {
+              <div class="ft-grid ft-grid-one">
+                @for (item of group.items; track item.id) {
+                  <button ftPoster [channel]="item" k="r"></button>
+                }
+              </div>
+            }
+          </section>
+        }
+        @if (r.categories.length) {
+          <section class="mb-[2.2rem]">
+            <div class="ft-hd">
+              <h2>Categories</h2>
+              <span class="ft-n">{{ r.categories.length }}</span>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              @for (category of r.categories; track category.id; let i = $index) {
+                <button
+                  type="button"
+                  data-f
+                  [attr.data-k]="'rc' + i"
+                  class="ft-chip"
+                  (click)="goTo.emit({ tab: category.kind === 'movie' ? 'movies' : category.kind === 'series' ? 'series' : 'live', categoryId: category.id })"
+                >
+                  <ft-hl [text]="category.name" />
+                  @if (category.count != null) {
+                    <small>{{ category.count }} {{ category.kind === "live" ? "channels" : category.kind === "movie" ? "movies" : category.kind === "series" ? "series" : "items" }}</small>
+                  }
+                </button>
+              }
+            </div>
+          </section>
+        }
+      }
+    } @else if (search.pending()) {
+      <div class="ft-hd"><h2 class="text-ft-dim">Searching…</h2></div>
+      <div class="ft-rows" aria-hidden="true">
+        @for (_ of skeleton; track $index) {
+          <div class="flex items-center gap-[.8rem] px-[.55rem] py-2">
+            <div class="size-[2.6rem] flex-none animate-pulse rounded-ft-art bg-ft-raise"></div>
+            <div class="h-3 w-48 animate-pulse rounded bg-ft-raise"></div>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</div>

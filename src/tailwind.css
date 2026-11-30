@@ -138,6 +138,234 @@ html.ft body {
   -webkit-font-smoothing: antialiased;
 }
 
+html.ft,
+html.ft body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* Keyboard and remote focus ring, as in the mock: shown on any control that
+   takes part in arrow movement, but only after a key was used (the shell
+   sets data-kbd on <body> on keydown and clears it on mousedown). */
+html.ft [data-f] {
+  outline: 0;
+}
+
+html.ft body[data-kbd] [data-f]:focus {
+  outline: var(--ft-focus-width) solid var(--ft-acc);
+  outline-offset: var(--ft-focus-offset);
+}
+
+html.ft body[data-kbd] input[data-f]:focus {
+  outline: 0;
+}
+
+/* Small shared pieces of the new screens. */
+@layer components {
+  html.ft [data-f]:not(input) {
+    border-radius: var(--radius-ft-card);
+  }
+
+  .ft-art {
+    display: grid;
+    flex: none;
+    place-items: center;
+    overflow: hidden;
+    border-radius: var(--radius-ft-art);
+    background: linear-gradient(155deg, hsl(var(--h, 200) 30% 30%), hsl(var(--h, 200) 34% 17%));
+    color: hsl(var(--h, 200) 40% 84%);
+    font-size: 0.82rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+
+  .ft-art-poster {
+    aspect-ratio: 2 / 3;
+  }
+
+  .ft-art-image:not(.ft-art-poster) {
+    background: var(--ft-raise-2);
+  }
+
+  .ft-t,
+  .ft-s {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ft-t {
+    font-weight: 570;
+  }
+
+  .ft-s {
+    color: var(--ft-mut);
+    font-size: 0.84rem;
+  }
+
+  .ft-label {
+    color: var(--ft-dim);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .ft-kbd {
+    border: 1px solid var(--ft-line);
+    border-radius: var(--radius-ft-kbd);
+    background: var(--ft-panel);
+    padding: 0.2rem 0.35rem;
+    color: var(--ft-mut);
+    font: 500 0.72rem/1 var(--ft-font-mono);
+  }
+
+  html.ft mark {
+    background: none;
+    color: var(--ft-acc);
+    font-weight: 650;
+  }
+
+  .ft-tab {
+    padding: 0.5rem 0.8rem;
+    color: var(--ft-mut);
+    font-weight: 550;
+    white-space: nowrap;
+  }
+
+  .ft-tab:hover {
+    color: var(--ft-text);
+  }
+
+  .ft-tab[aria-current="true"] {
+    background: var(--ft-raise-2);
+    color: var(--ft-text);
+  }
+
+  .ft-tab small {
+    margin-left: 0.3rem;
+    color: var(--ft-dim);
+    font-size: 0.8em;
+    font-weight: 500;
+  }
+
+  @media (max-width: 52rem) {
+    .ft-tab {
+      padding: 0.5rem 0.55rem;
+    }
+  }
+
+  /* Section heading: title, a count, and an action pushed to the right. */
+  .ft-hd {
+    display: flex;
+    align-items: baseline;
+    gap: 0.8rem;
+    margin: 0 0 1rem;
+  }
+
+  .ft-hd h1,
+  .ft-hd h2 {
+    font-size: 1.3rem;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  .ft-hd h2 {
+    font-size: 1.05rem;
+  }
+
+  .ft-n {
+    color: var(--ft-dim);
+    font-size: 0.88rem;
+  }
+
+  .ft-more {
+    margin-left: auto;
+    padding: 0.2rem 0.5rem;
+    color: var(--ft-mut);
+    font-size: 0.88rem;
+  }
+
+  .ft-more:hover {
+    color: var(--ft-text);
+  }
+
+  .ft-chip {
+    border: 1px solid var(--ft-line);
+    border-radius: 2rem !important;
+    padding: 0.4rem 0.75rem;
+    color: var(--ft-mut);
+    font-size: 0.9rem;
+  }
+
+  .ft-chip:hover {
+    color: var(--ft-text);
+  }
+
+  .ft-chip small {
+    margin-left: 0.3rem;
+    color: var(--ft-dim);
+  }
+
+  .ft-btn {
+    border-radius: 0.55rem;
+    background: var(--ft-raise-2);
+    font-weight: 600;
+  }
+
+  .ft-btn-primary {
+    background: var(--ft-acc);
+    color: var(--ft-acc-ink);
+  }
+
+  .ft-btn:disabled {
+    opacity: 0.6;
+  }
+
+  /* Lists: compact tiles, channel rows, poster grid. */
+  .ft-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    gap: 0.6rem;
+  }
+
+  .ft-rows {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(24rem, 1fr));
+    gap: 0.15rem 1.2rem;
+  }
+
+  @media (max-width: 52rem) {
+    .ft-rows {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .ft-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(7.4rem, 1fr));
+    gap: 1.3rem 1rem;
+  }
+
+  /* A poster grid cut to its first line; what does not fit is not shown. */
+  .ft-grid-one {
+    grid-template-rows: auto;
+    grid-auto-rows: 0;
+    row-gap: 0;
+    overflow: hidden;
+    /* Room for the focus ring inside the clipped box. The bottom has none,
+       or the next line would show through; the items carry it instead. */
+    margin: -0.35rem -0.35rem 0;
+    padding: 0.35rem 0.35rem 0;
+  }
+
+  .ft-grid-one > * {
+    margin-bottom: 0.35rem;
+  }
+}
+
 @layer base {
   /* The part of Tailwind's preflight the components rely on, limited to the
      new shell. */
