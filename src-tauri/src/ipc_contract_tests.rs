@@ -67,6 +67,11 @@ fn app() -> (tauri::App<MockRuntime>, Webview) {
             abort_download,
             is_container,
             get_epg_ids,
+            get_live_preferences,
+            set_live_preferences,
+            suggest_live_preferences,
+            list_followable,
+            hide_group,
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -1418,6 +1423,297 @@ fn download_reports_progress_under_the_id_the_frontend_listens_for() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The family the frontend derives from a slot to follow it
+/// (item-actions.service.ts:98): `slot.replace(/\s*\d+\s*$/, "").trim()`.
+fn frontend_family(slot: &str) -> String {
+    static TRAILING_NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\s*\d+\s*$").unwrap());
+    TRAILING_NUMBER.replace(slot, "").trim().to_string()
+}
+
+fn events_request(source_ids: &[i64], family: Value, personalise: bool, limit: u32) -> Value {
+    // catalog.service.ts:291-303
+    json!({ "request": {
+        "source_ids": source_ids,
+        "states": ["live", "upcoming"],
+        "upcoming_hours": null,
+        "family": family,
+        "prefixes": [],
+        "personalise": personalise,
+        "only_preferred": false,
+        "offset": 0,
+        "limit": limit,
+        "collapse_variants": true
+    }})
+}
+
+/// Removes the stored live preferences when a test ends, pass or fail.
+struct NoLivePreferences;
+impl Drop for NoLivePreferences {
+    fn drop(&mut self) {
+        let _ = live_prefs::set_live_preferences(Default::default());
+    }
+}
+
+/// The personal-Live calls of live-prefs.service.ts, and the round trip of
+/// a family name: read from a slot by the frontend, stored, sent back as a
+/// filter, and returned as the reason an event was moved up.
+#[test]
+fn live_preferences_and_families_round_trip() {
+    let _guard = db_test();
+    let _reset = NoLivePreferences;
+    let (_app, webview) = app();
+    let name = "contract-personal";
+    let source_id = add_source(&webview, name);
+    let now = chrono::Utc::now().timestamp();
+    let on_air = written(now - 20 * 60);
+    let names = [
+        format!("US - NBA GAME 09 : HAWKS @ KNICKS {on_air}"),
+        format!("US - ESPN+ 471 : WARRIORS @ KINGS {on_air}"),
+        format!("UK - DAZN PPV 21 : SMITH VS PRICE {on_air}"),
+        format!("US - UFC 03 : BFL 89 – {on_air}"),
+        "US - ESPN HD".to_string(),
+        "UK - BBC ONE FHD".to_string(),
+    ];
+    sql::do_tx(|tx| {
+        for (i, channel) in names.iter().enumerate() {
+            let url = format!("http://example.invalid/{name}/{i}.ts");
+            sql::insert_channel(tx, test_channel(channel, &url, source_id, 0))?;
+        }
+        sql::analyze(tx)
+    })
+    .unwrap();
+
+    // live-prefs.service.ts:106: three lists, always present.
+    let none = json!({ "preferred_prefixes": [], "followed_families": [], "followed_teams": [] });
+    assert_eq!(ok(&webview, "get_live_preferences", json!({})), none);
+
+    // live-prefs.service.ts:168-169 with the system locale, and with none.
+    for country in [json!("en-US"), Value::Null] {
+        let suggestions = ok(
+            &webview,
+            "suggest_live_preferences",
+            json!({ "request": { "source_ids": [source_id], "country": country } }),
+        );
+        assert!(suggestions["country_prefixes"].is_array());
+        for prefix in items(&suggestions["prefixes"]) {
+            assert!(prefix["prefix"].is_string());
+            assert!(prefix["channels"].is_u64() && prefix["events"].is_u64());
+        }
+        assert!(!items(&suggestions["families"]).is_empty());
+        for family in items(&suggestions["families"]) {
+            assert!(family["name"].is_string());
+            assert!(family["events"].is_u64());
+            assert!(family["live"].is_u64() && family["upcoming"].is_u64());
+        }
+        for list in ["prefixes", "families", "teams"] {
+            assert!(suggestions["learned"][list].is_array());
+        }
+        assert_eq!(suggestions["preferences"], none);
+    }
+
+    // live-prefs.service.ts:172-179: the country picker (filters.component.ts:216),
+    // the welcome page (welcome.component.ts:182) and a team lookup (line 146).
+    // `prefixes` is undefined, so absent, unless countries are chosen.
+    for request in [
+        json!({ "source_ids": [source_id], "team_query": null, "limit": 200 }),
+        json!({ "source_ids": [source_id], "prefixes": ["US"], "team_query": null, "limit": 200 }),
+        json!({ "source_ids": [source_id], "team_query": "KNICKS", "limit": 50 }),
+    ] {
+        let followable = ok(&webview, "list_followable", json!({ "request": request }));
+        for prefix in items(&followable["prefixes"]) {
+            assert!(prefix["prefix"].is_string());
+        }
+        for family in items(&followable["families"]) {
+            assert!(family["name"].is_string() && family["events"].is_u64());
+        }
+        for team in items(&followable["teams"]) {
+            assert!(team["name"].is_string());
+            assert!(team["upcoming"].is_u64() && team["channels"].is_u64());
+        }
+    }
+    let teams = ok(
+        &webview,
+        "list_followable",
+        json!({ "request": { "source_ids": [source_id], "team_query": "KNICKS", "limit": 50 } }),
+    );
+    assert!(
+        items(&teams["teams"])
+            .iter()
+            .any(|team| team["name"] == "KNICKS")
+    );
+
+    // Every event: the family the frontend reads from its slot is the family
+    // the backend lists, filters by, stores and gives back as the reason.
+    let all = ok(
+        &webview,
+        "list_events",
+        events_request(&[source_id], Value::Null, true, 120),
+    );
+    assert_eq!(all["total"], 4);
+    let listed: Vec<String> = items(&all["families"])
+        .iter()
+        .map(|family| family["name"].as_str().unwrap().to_string())
+        .collect();
+    for item in items(&all["items"]) {
+        assert_item(item);
+        let slot = item["event"]["slot"].as_str().unwrap();
+        let family = frontend_family(slot);
+        assert!(listed.contains(&family), "{family:?} not in {listed:?}");
+        let of_family = ok(
+            &webview,
+            "list_events",
+            events_request(&[source_id], json!(family), true, 120),
+        );
+        assert_eq!(of_family["total"], 1, "{family}");
+        assert_eq!(of_family["items"][0]["id"], item["id"]);
+
+        // live-prefs.service.ts:120 with the object of lines 131-135.
+        let stored = ok(
+            &webview,
+            "set_live_preferences",
+            json!({ "preferences": {
+                "preferred_prefixes": [],
+                "followed_families": [family],
+                "followed_teams": []
+            }}),
+        );
+        // `followsFamily` compares with `includes`: the text must come back unchanged.
+        assert_eq!(stored["followed_families"], json!([family]));
+        assert_eq!(ok(&webview, "get_live_preferences", json!({})), stored);
+        let personal = ok(
+            &webview,
+            "list_events",
+            events_request(&[source_id], Value::Null, true, 120),
+        );
+        let first = &personal["items"][0];
+        assert_eq!(first["id"], item["id"], "{family}");
+        assert_eq!(first["reason"], "family");
+        assert_eq!(first["reason_name"], json!(family));
+        // Switched off (home-list.component.ts:129, browse.ts:411): no reasons.
+        let plain = ok(
+            &webview,
+            "list_events",
+            events_request(&[source_id], Value::Null, false, 120),
+        );
+        assert!(
+            items(&plain["items"])
+                .iter()
+                .all(|item| item.get("reason").is_none())
+        );
+    }
+
+    // The welcome page saves all three lists at once (welcome.component.ts:239).
+    let stored = ok(
+        &webview,
+        "set_live_preferences",
+        json!({ "preferences": {
+            "preferred_prefixes": ["UK"],
+            "followed_families": ["NBA GAME"],
+            "followed_teams": ["KNICKS"]
+        }}),
+    );
+    assert_eq!(stored["preferred_prefixes"], json!(["UK"]));
+    let personal = ok(
+        &webview,
+        "list_events",
+        events_request(&[source_id], Value::Null, true, 120),
+    );
+    let reasons: Vec<(&str, &str)> = items(&personal["items"])
+        .iter()
+        .filter_map(|item| Some((item.get("reason")?.as_str()?, item["reason_name"].as_str()?)))
+        .collect();
+    assert!(reasons.contains(&("team", "KNICKS")), "{reasons:?}");
+    assert!(reasons.contains(&("country", "UK")), "{reasons:?}");
+    // Only the user's countries: a request the interface can make
+    // (catalog.service.ts:298).
+    let mut only = events_request(&[source_id], Value::Null, true, 120);
+    only["request"]["only_preferred"] = json!(true);
+    let only = ok(&webview, "list_events", only);
+    assert_eq!(only["total"], 1);
+    assert_eq!(only["items"][0]["prefix"], "UK");
+
+    ok(&webview, "delete_source", json!({ "id": source_id }));
+}
+
+/// Calls reported by the feature branches that are still in progress, in
+/// the shapes they said they send.
+#[test]
+fn calls_reported_by_the_feature_branches_are_accepted() {
+    let _guard = db_test();
+    let (_app, webview) = app();
+    let name = "contract-reported";
+    let catalog = seed(add_source(&webview, name), name);
+    let source_id = catalog.source_id;
+
+    // The history list: every kind, view 3, nothing else.
+    let film = ok(
+        &webview,
+        "browse",
+        json!({ "request": { "source_ids": [source_id], "media_types": [1], "limit": 1 } }),
+    )["items"][0]
+        .clone();
+    ok(&webview, "add_last_watched", json!({ "id": film["id"] }));
+    let history_request = json!({ "request": {
+        "source_ids": [source_id],
+        "media_types": [0, 1, 2],
+        "view": 3,
+        "offset": 0,
+        "limit": 120,
+        "include_total": true
+    }});
+    let history = ok(&webview, "browse", history_request.clone());
+    assert_eq!(history["total"], 1);
+    assert_item(&history["items"][0]);
+    assert_eq!(history["items"][0]["id"], film["id"]);
+    ok(&webview, "remove_from_history", json!({ "id": film["id"] }));
+    assert_eq!(ok(&webview, "browse", history_request.clone())["total"], 0);
+    ok(&webview, "add_last_watched", json!({ "id": film["id"] }));
+    ok(&webview, "clear_history", json!({}));
+    assert_eq!(ok(&webview, "browse", history_request)["total"], 0);
+
+    // Hidden categories: listed by `search`, unhidden with `hide_group`.
+    let hidden_request = json!({ "filters": {
+        "source_ids": [source_id],
+        "view_type": 4,
+        "media_types": [0, 1, 2],
+        "page": 1,
+        "use_keywords": false,
+        "sort": 2
+    }});
+    ok(
+        &webview,
+        "hide_group",
+        json!({ "id": catalog.hidden_group, "hidden": true }),
+    );
+    let hidden = ok(&webview, "search", hidden_request.clone());
+    assert_eq!(items(&hidden).len(), 1);
+    assert_eq!(hidden[0]["media_type"], 3);
+    assert_eq!(hidden[0]["id"], catalog.hidden_group);
+    ok(
+        &webview,
+        "hide_group",
+        json!({ "id": catalog.hidden_group, "hidden": false }),
+    );
+    assert_eq!(items(&ok(&webview, "search", hidden_request)).len(), 0);
+
+    assert!(ok(&webview, "get_epg_ids", json!({})).is_array());
+    // `add_epg` and `remove_epg` take the real app handle (they start the
+    // notification thread), so they cannot be registered here. Their
+    // arguments are `epg: EPGNotify` and `epg_id: String` (`epgId` on the
+    // wire, like `channelId` above); the object is checked against the type.
+    let notify: EPGNotify = serde_json::from_value(json!({
+        "epg_id": "98765",
+        "title": "Evening News",
+        "start_timestamp": 1_796_005_200_i64,
+        "channel_name": "US - ESPN HD"
+    }))
+    .unwrap();
+    assert_eq!(notify.epg_id, "98765");
+
+    ok(&webview, "delete_source", json!({ "id": source_id }));
+}
+
 /// Replaces everything in a reply that could carry a provider address:
 /// stream URLs hold the account's credentials, and images may be served by
 /// the provider. A series keeps its url, which is only its numeric id.
@@ -1594,10 +1890,168 @@ fn capture_real_copy_replies() {
     fixture.insert("get_home_rows".into(), rows);
     println!("variant_count differs from get_variants for {mismatched} of {checked} listed items");
 
+    fixture.insert(
+        "get_live_preferences".into(),
+        timed("get_live_preferences", json!({})),
+    );
+    let mut suggestions = timed(
+        "suggest_live_preferences",
+        json!({ "request": { "source_ids": source_ids, "country": "en-US" } }),
+    );
+    truncate(&mut suggestions["prefixes"], 4);
+    truncate(&mut suggestions["families"], 4);
+    for list in ["prefixes", "families", "teams"] {
+        truncate(&mut suggestions["learned"][list], 3);
+    }
+    fixture.insert("suggest_live_preferences".into(), suggestions);
+    let mut followable = timed(
+        "list_followable",
+        json!({ "request": { "source_ids": source_ids, "team_query": null, "limit": 200 } }),
+    );
+    for list in ["prefixes", "families", "teams"] {
+        truncate(&mut followable[list], 4);
+    }
+    fixture.insert("list_followable".into(), followable);
+
     let mut fixture = Value::Object(fixture);
     without_addresses(&mut fixture);
     let text = serde_json::to_string_pretty(&fixture).unwrap();
     assert!(!text.contains("username") && !text.contains("password"));
     std::fs::write(&out, text).unwrap();
     println!("wrote {out}");
+}
+
+/// Two things the frontend works out for itself, checked on a COPY of a
+/// real database: the family of every event slot (item-actions.service.ts:98
+/// against `event_slot::family_label`), and where a letter starts in a list
+/// sorted by name (`letterOffset`, catalog.service.ts:405-427).
+///
+/// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_real_copy_families_and_letters -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn verify_real_copy_families_and_letters() {
+    if std::env::var("OPEN_TV_TEST_DB").is_err() {
+        println!("OPEN_TV_TEST_DB not set, nothing to verify");
+        return;
+    }
+    let _guard = db_test();
+    let (_app, webview) = app();
+    let source_ids: Vec<i64> = items(&ok(&webview, "get_sources", json!({})))
+        .iter()
+        .filter(|source| source["enabled"] == true)
+        .map(|source| source["id"].as_i64().unwrap())
+        .collect();
+    let all_pages = |request: Value| {
+        let mut all = Vec::new();
+        loop {
+            let mut request = request.clone();
+            request["offset"] = json!(all.len());
+            let page = ok(&webview, "browse", json!({ "request": request }));
+            let batch = items(&page["items"]).clone();
+            let done = batch.len() < 200;
+            all.extend(batch);
+            if done {
+                return all;
+            }
+        }
+    };
+
+    // Every event slot there is, whatever its state.
+    let slots: std::collections::BTreeSet<String> = all_pages(json!({
+        "event_states": ["live", "upcoming", "ended", "empty"],
+        "source_ids": source_ids,
+        "media_types": [0],
+        "sort": 2,
+        "limit": 200,
+        "include_total": false,
+        "collapse_variants": false
+    }))
+    .iter()
+    .filter_map(|item| Some(item.get("event")?["slot"].as_str()?.to_string()))
+    .filter(|slot| !slot.is_empty())
+    .collect();
+    let mut differing = Vec::new();
+    let mut families = std::collections::BTreeSet::new();
+    for slot in &slots {
+        let backend = crate::event_slot::family_label(slot);
+        let frontend = frontend_family(slot);
+        families.insert(backend.clone());
+        if crate::search_text::fold(&backend) != crate::search_text::fold(&frontend) {
+            differing.push(format!(
+                "{slot:?}: frontend {frontend:?}, backend {backend:?}"
+            ));
+        }
+    }
+    println!(
+        "{} slots, {} families; the frontend's family differs for {}",
+        slots.len(),
+        families.len(),
+        differing.len()
+    );
+    differing
+        .iter()
+        .take(40)
+        .for_each(|line| println!("  {line}"));
+    // What `set_live_preferences` stores is what was sent.
+    let unchanged = slots
+        .iter()
+        .map(|slot| frontend_family(slot))
+        .all(|family| family.split_whitespace().collect::<Vec<_>>().join(" ") == family);
+    println!("every frontend family is stored unchanged: {unchanged}");
+
+    for (kind, media_type) in [("films", 1), ("series", 2)] {
+        let titles: Vec<String> = all_pages(json!({
+            "source_ids": source_ids,
+            "media_types": [media_type],
+            "view": 0,
+            "group_id": null,
+            "sort": 0,
+            "limit": 200,
+            "include_total": false,
+            "collapse_variants": true
+        }))
+        .iter()
+        .map(|item| {
+            let title = item["title"].as_str().unwrap_or_default();
+            crate::search_text::fold(title).to_uppercase()
+        })
+        .collect();
+        let out_of_order = titles.windows(2).filter(|pair| pair[0] > pair[1]).count();
+        println!(
+            "{kind}: {} titles in name order, {} of them before the title above",
+            titles.len(),
+            out_of_order
+        );
+        let mut wrong = 0;
+        for letter in 'A'..='Z' {
+            let letter = letter.to_string();
+            let (mut low, mut high) = (0, titles.len());
+            while low < high {
+                let middle = (low + high) >> 1;
+                if titles[middle].is_empty() || titles[middle] < letter {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            let landed = titles.get(low).cloned().unwrap_or_default();
+            let with_letter = titles
+                .iter()
+                .filter(|title| title.starts_with(&letter))
+                .count();
+            let before = titles[..low]
+                .iter()
+                .filter(|title| title.starts_with(&letter))
+                .count();
+            if !landed.starts_with(&letter) || before > 0 {
+                wrong += 1;
+                if wrong <= 6 {
+                    println!(
+                        "  {letter}: lands on row {low} ({landed:?}); {before} of {with_letter} titles with that letter are above it"
+                    );
+                }
+            }
+        }
+        println!("{kind}: {wrong} of 26 letters do not land on the first title with that letter");
+    }
 }
