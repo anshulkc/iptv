@@ -57,11 +57,40 @@ pub async fn refresh_source(source: Source) -> Result<()> {
 }
 
 pub async fn refresh_all() -> Result<()> {
-    let sources = sql::get_sources()?;
-    for source in sources {
-        refresh_source(source).await?;
+    refresh_sources(sql::get_sources()?, refresh_source).await
+}
+
+/// Refreshes every enabled source with `refresh`. A source that fails does
+/// not stop the others; the failures are reported together at the end.
+async fn refresh_sources<F, Fut>(sources: Vec<Source>, refresh: F) -> Result<()>
+where
+    F: Fn(Source) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let mut failed: Vec<String> = Vec::new();
+    for source in sources.into_iter().filter(|source| source.enabled) {
+        let name = source.name.clone();
+        if let Err(e) = refresh(source).await {
+            log_refresh(format!(
+                "{:?}",
+                e.context(format!("Failed to refresh source {name}"))
+            ));
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("Failed to refresh: {}", failed.join(", "));
     }
     Ok(())
+}
+
+/// Logs a refresh problem. Tests print instead, so that they never write into
+/// the real application log.
+fn log_refresh(message: String) {
+    #[cfg(not(test))]
+    log(message);
+    #[cfg(test)]
+    eprintln!("{message}");
 }
 
 pub fn get_local_time(timestamp: i64) -> Result<DateTime<Local>> {
@@ -208,11 +237,15 @@ pub async fn handle_max_streams(source: &Source, state: &State<'_, Mutex<AppStat
 /// go to respect the source's stream limit and registers `token`, all under
 /// one lock so two concurrent plays cannot both pass the limit check.
 /// Returns the keys of the evicted entries; their tokens are already cancelled.
+/// `on_evict` runs for each evicted key before its token is cancelled, while
+/// the lock is still held, so the caller can take over whatever the evicted
+/// entry owns before that entry's task reacts to the cancellation.
 pub async fn reserve_play_slot(
     source: &Source,
     key: String,
     token: CancellationToken,
     state: &State<'_, Mutex<AppState>>,
+    on_evict: impl FnMut(&str),
 ) -> Result<Vec<String>> {
     let source_id = source.id.context("no id")?;
     let max_streams = source.max_streams.unwrap_or(1).into();
@@ -223,6 +256,7 @@ pub async fn reserve_play_slot(
         max_streams,
         key,
         token,
+        on_evict,
     ))
 }
 
@@ -232,11 +266,13 @@ fn reserve_slot(
     max_streams: usize,
     key: String,
     token: CancellationToken,
+    mut on_evict: impl FnMut(&str),
 ) -> Vec<String> {
     let slots = play_stop.entry(source_id).or_default();
     let mut evicted = Vec::new();
     // The same channel started twice replaces itself instead of leaking a token.
     if let Some(previous) = slots.shift_remove(&key) {
+        on_evict(&key);
         previous.cancel();
         evicted.push(key.clone());
     }
@@ -244,6 +280,7 @@ fn reserve_slot(
         let Some((oldest_key, oldest)) = slots.shift_remove_index(0) else {
             break;
         };
+        on_evict(&oldest_key);
         oldest.cancel();
         evicted.push(oldest_key);
     }
@@ -404,7 +441,7 @@ mod test_utils {
 
     fn reserve(slots: &mut Slots, max: usize, key: &str) -> (CancellationToken, Vec<String>) {
         let token = CancellationToken::new();
-        let evicted = reserve_slot(slots, 1, max, key.to_string(), token.clone());
+        let evicted = reserve_slot(slots, 1, max, key.to_string(), token.clone(), |_| {});
         (token, evicted)
     }
 
@@ -461,13 +498,95 @@ mod test_utils {
     }
 
     #[test]
+    fn on_evict_sees_each_entry_before_it_is_cancelled() {
+        let mut slots = Slots::new();
+        let (a, _) = reserve(&mut slots, 2, "a");
+        let (b, _) = reserve(&mut slots, 2, "b");
+        let mut seen = Vec::new();
+        let evicted = reserve_slot(
+            &mut slots,
+            1,
+            1,
+            "c".to_string(),
+            CancellationToken::new(),
+            |key| {
+                let token = if key == "a" { &a } else { &b };
+                seen.push((key.to_string(), token.is_cancelled()));
+            },
+        );
+        assert_eq!(evicted, ["a", "b"]);
+        assert_eq!(seen, [("a".to_string(), false), ("b".to_string(), false)]);
+        assert!(a.is_cancelled() && b.is_cancelled());
+    }
+
+    #[test]
     fn sources_do_not_share_slots() {
         let mut slots = Slots::new();
         let (a, _) = reserve(&mut slots, 1, "a");
         let other = CancellationToken::new();
-        let evicted = reserve_slot(&mut slots, 2, 1, "a".to_string(), other);
+        let evicted = reserve_slot(&mut slots, 2, 1, "a".to_string(), other, |_| {});
         assert!(evicted.is_empty());
         assert!(!a.is_cancelled());
+    }
+
+    use super::refresh_sources;
+    use crate::{source_type, types::Source};
+    use anyhow::bail;
+    use std::sync::Mutex;
+
+    fn source(name: &str, enabled: bool) -> Source {
+        Source {
+            id: None,
+            name: name.to_string(),
+            url: None,
+            url_origin: None,
+            username: None,
+            password: None,
+            source_type: source_type::CUSTOM,
+            use_tvg_id: None,
+            enabled,
+            user_agent: None,
+            max_streams: None,
+            stream_user_agent: None,
+            last_updated: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_continues_past_a_failure_and_skips_disabled_sources() {
+        let refreshed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let result = refresh_sources(
+            vec![
+                source("broken", true),
+                source("disabled", false),
+                source("good", true),
+            ],
+            |source| {
+                refreshed.lock().unwrap().push(source.name.clone());
+                async move {
+                    if source.name == "broken" {
+                        bail!("provider unreachable");
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await;
+        assert_eq!(*refreshed.lock().unwrap(), ["broken", "good"]);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("broken") && !error.contains("good"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_succeeds_when_every_enabled_source_does() {
+        let result = refresh_sources(vec![source("a", true), source("b", false)], |_| async {
+            Ok(())
+        })
+        .await;
+        assert!(result.is_ok());
     }
 
     #[test]
