@@ -61,6 +61,7 @@ interface BrowseRequest {
 
 interface BrowsePage {
   total?: number;
+  corrected_from?: string;
   offset: number;
   items: Item[];
 }
@@ -253,6 +254,30 @@ export class CatalogService {
       view: selection === "fav" ? BROWSE_VIEW_FAVORITES : BROWSE_VIEW_ALL,
       group_id: typeof selection === "number" ? selection : null,
       sort: kind === "live" ? SortType.provider : SortType.alphabeticalAscending,
+      offset,
+      limit,
+      include_total: includeTotal,
+      collapse_variants: true,
+    };
+    const page = await invoke<BrowsePage>("browse", { request });
+    return { items: page.items ?? [], total: page.total };
+  }
+
+  /**
+   * A range of the results of a query for one kind, in the same order as
+   * the grouped search and with no limit on how far it goes.
+   */
+  async searchRange(
+    query: string,
+    kind: MediaKind,
+    offset: number,
+    limit: number,
+    includeTotal: boolean,
+  ): Promise<ItemRange> {
+    const request: BrowseRequest = {
+      source_ids: await this.enabledSourceIds(),
+      media_types: [KIND_TO_MEDIA_TYPE[kind]],
+      query,
       offset,
       limit,
       include_total: includeTotal,

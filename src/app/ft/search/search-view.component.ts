@@ -1,4 +1,7 @@
+import { ScrollingModule } from "@angular/cdk/scrolling";
 import { ChangeDetectionStrategy, Component, computed, inject, output } from "@angular/core";
+import { CatalogService } from "../data/catalog.service";
+import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
 import { Channel } from "../../models/channel";
 import { FT_OPTIONS } from "../ft-options";
 import { KIND_LABEL, KIND_TAB, MEDIA_KINDS, MediaKind, TAB_KIND, TabId, kindOf } from "../models";
@@ -24,6 +27,8 @@ interface GroupView {
   selector: "ft-search-view",
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ScrollingModule,
+    VirtualCollectionComponent,
     SectionComponent,
     CollectionComponent,
     CollectionSkeletonComponent,
@@ -36,6 +41,7 @@ interface GroupView {
 })
 export class SearchViewComponent {
   protected search = inject(SearchService);
+  private catalog = inject(CatalogService);
   /** Leave search for a section, optionally on one category. */
   readonly goTo = output<{ tab: Exclude<TabId, "home">; categoryId?: number }>();
   readonly showAll = output<void>();
@@ -87,6 +93,20 @@ export class SearchViewComponent {
     })
       .filter((group) => group.items.length > 0)
       .sort((a, b) => Number(b.kind === topKind) - Number(a.kind === topKind));
+  });
+
+  /** Changes only when the query or the kind does, so the list is not restarted needlessly. */
+  private readonly scopedKey = computed(() => {
+    const kind = this.scopeKind();
+    const requested = this.result()?.requested;
+    return kind && requested ? `${kind}\n${requested}` : null;
+  });
+  /** Fetches ranges of the results of one kind: the whole list, however long. */
+  protected readonly scopedLoader = computed<RangeLoader | null>(() => {
+    const key = this.scopedKey();
+    if (!key) return null;
+    const [kind, requested] = key.split("\n") as [MediaKind, string];
+    return (offset, limit, includeTotal) => this.catalog.searchRange(requested, kind, offset, limit, includeTotal);
   });
 
   readonly scoped = computed(() => {

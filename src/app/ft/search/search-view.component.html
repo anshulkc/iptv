@@ -1,4 +1,4 @@
-<div data-zone="content" class="ft-page">
+<div cdkVirtualScrollingElement data-zone="content" class="ft-page">
   <div class="ft-page-inner" [class.ft-stale]="search.pending() && !!result()">
     @if (search.failed()) {
       <ft-notice message="Search did not answer." (retry)="search.retry()" />
@@ -34,15 +34,10 @@
         </ft-empty>
       } @else if (scopeKind(); as kind) {
         @if (scoped(); as group) {
-          @if (group.items.length) {
+          @if (group.total > 0) {
             <ft-section [heading]="labels[kind]" [count]="plural(group.total, 'result')" [level]="1">
-              <ft-collection [items]="group.items" [layout]="layouts.list[kind]" k="c" />
-              @if (search.loadingScope() === kind) {
-                <p class="ft-note ft-note-below">Loading more results…</p>
-              } @else if (group.items.length < group.total) {
-                <p class="ft-note ft-note-below">
-                  The first {{ group.items.length }} of {{ group.total }} are shown. Add a word to narrow the search.
-                </p>
+              @if (scopedLoader(); as load) {
+                <ft-virtual-collection [load]="load" [layout]="layouts.list[kind]" k="c" />
               }
             </ft-section>
           } @else {

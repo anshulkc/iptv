@@ -1,13 +1,11 @@
-import { Injectable, computed, effect, inject, signal, untracked } from "@angular/core";
+import { Injectable, computed, inject, signal } from "@angular/core";
 import { LatestGuard, searchDebounceMs } from "../../home/search-pipeline";
 import { CatalogService } from "../data/catalog.service";
 import { FT_OPTIONS } from "../ft-options";
-import { GroupedSearch, MediaKind, TAB_KIND, TabId } from "../models";
+import { GroupedSearch, TabId } from "../models";
 import { queryTokens } from "./highlight";
 
 const RECENTS_KEY = "ft.recentSearches";
-/** Most results the backend returns for one kind in one call. */
-export const SCOPED_LIMIT = 200;
 /** Queries this short match a large part of the catalogue and are the slow case. */
 const SHORT_QUERY = 2;
 const SHORT_QUERY_DEBOUNCE_MS = 250;
@@ -35,10 +33,8 @@ export function debounceFor(query: string, lastQueryMs?: number): number {
 export class SearchService {
   private catalog = inject(CatalogService);
   private guard = new LatestGuard();
-  private scopeGuard = new LatestGuard();
   private timer?: ReturnType<typeof setTimeout>;
   private lastQueryMs?: number;
-  private scopedDone = new Set<string>();
 
   /** The text in the search box, exactly as typed. */
   readonly query = signal("");
@@ -50,32 +46,12 @@ export class SearchService {
   readonly result = signal<GroupedSearch | null>(null);
   readonly pending = signal(false);
   readonly failed = signal<unknown>(null);
-  /** The kind whose longer, scoped list is being fetched. */
-  readonly loadingScope = signal<MediaKind | null>(null);
   readonly recents = signal<string[]>(loadRecents());
   /** Words to highlight in result names. Empty when no search is shown. */
   readonly tokens = computed(() => {
     const result = this.active() ? this.result() : null;
     return result ? queryTokens(result.query) : [];
   });
-
-  constructor() {
-    // Limiting the results to one kind shows more of that kind than the
-    // grouped view holds: fetch the longer list once per query and kind.
-    effect(() => {
-      const scope = this.scope();
-      const result = this.result();
-      if (!result || scope === "home" || !this.active()) return;
-      const kind = TAB_KIND[scope];
-      const group = result.groups[kind];
-      if (group.items.length >= Math.min(group.total, SCOPED_LIMIT)) return;
-      // Once per query and kind, whatever comes back.
-      const key = `${result.requested}\n${kind}`;
-      if (this.scopedDone.has(key)) return;
-      this.scopedDone.add(key);
-      untracked(() => this.loadScope(result, kind));
-    });
-  }
 
   setQuery(text: string) {
     const wasActive = this.active();
@@ -117,7 +93,6 @@ export class SearchService {
       const result = await this.catalog.searchGrouped(query);
       if (!this.guard.isCurrent(token)) return;
       this.lastQueryMs = performance.now() - started;
-      this.scopedDone.clear();
       this.result.set(result);
       this.failed.set(null);
     } catch (e) {
@@ -126,22 +101,6 @@ export class SearchService {
       this.failed.set(e);
     }
     this.pending.set(false);
-  }
-
-  private async loadScope(base: GroupedSearch, kind: MediaKind) {
-    const token = this.scopeGuard.next();
-    this.loadingScope.set(kind);
-    try {
-      const scoped = await this.catalog.searchGrouped(base.requested, kind, SCOPED_LIMIT);
-      // Only if the same results are still on screen.
-      if (this.scopeGuard.isCurrent(token) && this.result() === base) {
-        this.result.set({ ...base, groups: { ...base.groups, [kind]: scoped.groups[kind] } });
-      }
-    } catch (e) {
-      console.error(e);
-      if (this.scopeGuard.isCurrent(token)) this.failed.set(e);
-    }
-    if (this.scopeGuard.isCurrent(token)) this.loadingScope.set(null);
   }
 
   /** Remembers the current query; called when a result is played or opened. */
