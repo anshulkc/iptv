@@ -299,9 +299,17 @@ export class SettingsViewComponent {
     }
   }
 
+  /** The backend keeps the stream limit in one byte: a whole number from 1 to 255. */
+  protected readonly streamsError = computed(() => {
+    const draft = this.draft();
+    if (!draft || draft.source_type === SourceType.Custom) return "";
+    const value = draft.max_streams ?? 1;
+    return Number.isInteger(value) && value >= 1 && value <= 255 ? "" : "Enter a whole number from 1 to 255.";
+  });
+
   protected async saveDraft() {
     const draft = this.draft();
-    if (!draft) return;
+    if (!draft || this.streamsError()) return;
     const source: Source = {
       ...draft,
       url: draft.url?.trim(),

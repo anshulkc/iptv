@@ -98,7 +98,10 @@
                     @if (source.source_type !== SourceType.Custom) {
                       <div>
                         <label class="ft-lbl" [for]="'max' + source.id">Streams at the same time</label>
-                        <input class="ft-field ft-field-short" data-f [attr.data-k]="'max' + source.id" [id]="'max' + source.id" type="number" min="1" step="1" [value]="d.max_streams ?? 1" (input)="patchDraft({ max_streams: $any($event.target).valueAsNumber })" />
+                        <input class="ft-field ft-field-short" data-f [attr.data-k]="'max' + source.id" [id]="'max' + source.id" type="number" min="1" max="255" step="1" inputmode="numeric" [value]="d.max_streams ?? 1" (input)="patchDraft({ max_streams: $any($event.target).valueAsNumber })" [attr.aria-invalid]="streamsError() ? true : null" [attr.aria-describedby]="streamsError() ? 'maxerr' + source.id : null" />
+                        @if (streamsError(); as message) {
+                          <p class="ft-err" [id]="'maxerr' + source.id">{{ message }}</p>
+                        }
                         <p class="ft-help">When the limit is reached, opening another stream closes the oldest one.</p>
                       </div>
                     }
@@ -109,7 +112,7 @@
                       </label>
                     }
                     <div class="ft-acts ft-acts-end">
-                      <button type="submit" data-f [attr.data-k]="'save' + source.id" class="ft-act ft-act-pri" [disabled]="!!busy()">Save</button>
+                      <button type="submit" data-f [attr.data-k]="'save' + source.id" class="ft-act ft-act-pri" [disabled]="!!busy() || !!streamsError()">Save</button>
                       <button type="button" data-f [attr.data-k]="'cancel' + source.id" class="ft-act" (click)="draft.set(null)">Cancel</button>
                     </div>
                   </form>
