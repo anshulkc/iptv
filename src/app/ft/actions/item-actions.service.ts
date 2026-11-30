@@ -11,6 +11,7 @@ import { LivePrefsService, teamsOf } from "../data/live-prefs.service";
 import { familyLabel, tidyCase } from "../ui/describe";
 import { DetailsService } from "../details/details.service";
 import { MemoryService } from "../../memory.service";
+import { CustomListsService } from "../custom/custom-lists.service";
 import { ItemContext } from "./action-menu.service";
 import { Item, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
@@ -40,6 +41,7 @@ export class ItemActionsService {
   private livePrefs = inject(LivePrefsService);
   private details = inject(DetailsService);
   private memory = inject(MemoryService);
+  private customLists = inject(CustomListsService);
 
   /** @param key focus key of the item's line, where panels expand */
   actionsFor(item: Item, key: string | null, context: ItemContext = {}): ItemAction[] {
@@ -107,6 +109,11 @@ export class ItemActionsService {
     }
     if (context.history) {
       actions.push({ id: "unwatch", label: "Remove from history", warn: true, run: () => this.library.removeFromHistory(item) });
+    }
+    if (kind !== "series" && this.memory.CustomSourceIds.has(item.source_id!)) {
+      if (key) actions.push({ id: "edit-channel", label: "Edit", run: () => this.details.show(item, key, "edit-channel") });
+      actions.push({ id: "share-channel", label: "Share", run: () => this.customLists.shareChannel(item) });
+      if (key) actions.push({ id: "delete-channel", label: "Delete", warn: true, run: () => this.details.show(item, key, "delete-channel") });
     }
     const hidden = this.library.isHidden(item);
     actions.push({ id: "hide", label: hidden ? "Unhide" : "Hide", run: () => this.library.setHidden(item, !hidden) });
