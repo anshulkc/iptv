@@ -1,12 +1,13 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from "@angular/core";
 import { LatestGuard } from "../../home/search-pipeline";
-import { Category, CatalogService, Facets } from "../data/catalog.service";
+import { Router } from "@angular/router";
+import { Category, CatalogService, EventFamily, Facets } from "../data/catalog.service";
 import { LivePrefsService } from "../data/live-prefs.service";
 import { FocusService } from "../focus/focus.service";
 import { PickerComponent, PickerOption } from "../ui/picker";
 import { MEDIA_KINDS, MediaKind } from "../models";
 import { SearchService } from "../search/search.service";
-import { tidyCategory } from "../ui/describe";
+import { familyLabel, tidyCategory } from "../ui/describe";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "./filters.service";
 
@@ -136,6 +137,20 @@ export class FiltersComponent {
     const chosenFirst = (chips: Chip[]) => [...chips.filter((chip) => chip.on), ...chips.filter((chip) => !chip.on)];
     if (kind === "live") {
       groups.push({ label: "", chips: [{ key: "live", label: "Live events now", live: true, on: this.filters.liveNow(), toggle: () => this.filters.toggleLiveNow() }] });
+      // Families of events on now or soon: each opens the event list for that family.
+      const families = this.families().slice(0, PREFIX_CHOICES);
+      if (families.length && !this.search.active()) {
+        groups.push({
+          label: "Events",
+          chips: families.map((family) => ({
+            key: "f" + family.name,
+            label: familyLabel(family.name),
+            live: family.live > 0,
+            on: false,
+            toggle: () => this.router.navigate(["/events"], { queryParams: { f: family.name } }),
+          })),
+        });
+      }
       const chosen = this.filters.prefixes();
       const mine = this.livePrefs.preferences().preferred_prefixes;
       const present = facets?.prefixes ?? [];
@@ -170,6 +185,9 @@ export class FiltersComponent {
   /** Which "More…" picker is open under the chips. */
   protected readonly picker = signal<"country" | "category" | null>(null);
   private readonly allPrefixes = signal<string[]>([]);
+  private readonly families = signal<EventFamily[]>([]);
+  private familiesAsked = false;
+  private router = inject(Router);
   private readonly allCategories = signal<Category[]>([]);
 
   protected readonly countryOptions = computed<PickerOption[]>(() => {
@@ -221,8 +239,18 @@ export class FiltersComponent {
     this.livePrefs.load();
     // A picker belongs to the kind it was opened for.
     effect(() => {
-      this.filters.kind();
-      untracked(() => this.picker.set(null));
+      const kind = this.filters.kind();
+      untracked(() => {
+        this.picker.set(null);
+        // Once per session: which families have events on or coming up.
+        if (kind === "live" && !this.familiesAsked) {
+          this.familiesAsked = true;
+          this.catalog.events(0, 1, { upcomingHours: 12 }).then(
+            (page) => this.families.set(page.families.filter((family) => family.live + family.upcoming > 0)),
+            (e) => console.error(e),
+          );
+        }
+      });
     });
     // Once per kind, and once per settled query: never per keystroke or page.
     effect(() => {

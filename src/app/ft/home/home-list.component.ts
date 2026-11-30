@@ -115,7 +115,8 @@ export class HomeListComponent {
   private readonly live = signal<Item[]>([]);
   protected readonly liveTotal = signal(0);
   /** The families with most events on air, as ways into the event list. */
-  protected readonly families = signal<{ name: string; label: string }[]>([]);
+  protected readonly families = signal<{ name: string; label: string; live: boolean }[]>([]);
+  protected readonly moreFamilies = signal(false);
   protected readonly entryLabels: Record<MediaKind, string> = { live: "Channels and events", movie: "Films", series: "Series" };
   private liveTimer?: ReturnType<typeof setTimeout>;
   /** The largest categories of each kind, as ways in. */
@@ -130,12 +131,17 @@ export class HomeListComponent {
       this.live.set(items);
       this.liveTotal.set(total);
       this.families.set(
-        [...families]
-          .filter((family) => family.live > 0)
-          .sort((a, b) => b.live - a.live)
+        // In the backend's order, which is the personalised one.
+        families
+          .filter((family) => family.live + family.upcoming > 0)
           .slice(0, FT_OPTIONS.home.families)
-          .map((family) => ({ name: family.name, label: `${familyLabel(family.name)} · ${family.live} live` })),
+          .map((family) => ({
+            name: family.name,
+            live: family.live > 0,
+            label: `${familyLabel(family.name)} · ${family.live > 0 ? `${family.live} live` : `${family.upcoming} soon`}`,
+          })),
       );
+      this.moreFamilies.set(families.length > FT_OPTIONS.home.families);
       // Asked again when one of them starts or ends, and every ten minutes for new ones.
       const now = Date.now() / 1000;
       const changes = items.map((item) => nextEventChange(item.event, now)).filter((t): t is number => t != null);
