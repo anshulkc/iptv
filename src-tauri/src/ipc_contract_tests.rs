@@ -65,6 +65,15 @@ fn app() -> (tauri::App<MockRuntime>, Webview) {
             get_epg,
             download,
             abort_download,
+            enqueue_download,
+            list_downloads,
+            downloads_summary,
+            pause_download,
+            resume_download,
+            retry_download,
+            cancel_download,
+            delete_download,
+            play_download,
             is_container,
             get_epg_ids,
             get_live_preferences,
@@ -2637,4 +2646,180 @@ fn verify_real_copy_families_and_letters() {
             present.difference(&offered).collect::<Vec<_>>()
         );
     }
+}
+
+/// The offline download commands, with the argument names and shapes agreed
+/// with the interface: `enqueue_download { channelId, path }`,
+/// `pause_download` / `resume_download` / `retry_download` /
+/// `cancel_download { id }`, `delete_download { id, deleteFile }`,
+/// `list_downloads`, `downloads_summary`, and the `downloads-changed` event.
+#[test]
+fn offline_downloads_use_the_agreed_arguments_and_shapes() {
+    let _guard = db_test();
+    let (app, webview) = app();
+    let name = "contract-offline";
+    let catalog = seed(add_source(&webview, name), name);
+    let source_id = catalog.source_id;
+    let dir = temp_dir("offline");
+    let conn = sql::get_conn().unwrap();
+    conn.execute("DELETE FROM downloads", []).unwrap();
+    // `downloads_summary` reports the default folder: point it at a scratch
+    // directory instead of the user's Videos folder.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('recordingPath', ?1) \
+         ON CONFLICT(key) DO UPDATE SET value = ?1",
+        [dir.to_string_lossy().to_string()],
+    )
+    .unwrap();
+    let id_of = |name: &str| -> i64 {
+        conn.query_row(
+            "SELECT id FROM channels WHERE source_id = ?1 AND name = ?2",
+            rusqlite::params![source_id, name],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let film = id_of("EN - Solo Film - 2001");
+    let other_film = id_of("EN - Joker - 2019");
+    let live = id_of("US - ESPN HD");
+    let body = vec![9_u8; 48 * 1024];
+    conn.execute(
+        "UPDATE channels SET url = ?2 WHERE id = ?1",
+        rusqlite::params![film, serve_once(body.clone())],
+    )
+    .unwrap();
+
+    let seen = Arc::new(StdMutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    app.listen_any("downloads-changed", move |event| {
+        sink.lock()
+            .unwrap()
+            .push(serde_json::from_str(event.payload()).unwrap());
+    });
+
+    // Nothing runs yet: the queue is started further down.
+    let chosen = dir.join("chosen name.mkv");
+    let queued = ok(
+        &webview,
+        "enqueue_download",
+        json!({ "channelId": other_film, "path": chosen.to_string_lossy() }),
+    );
+    assert_eq!(queued["state"], "queued");
+    assert_eq!(queued["kind"], 1);
+    assert_eq!(queued["channel_id"], other_film);
+    assert_eq!(queued["source_id"], source_id);
+    assert_eq!(queued["title"], "EN - Joker - 2019");
+    assert_eq!(queued["path"], chosen.to_string_lossy().as_ref());
+    assert_eq!(queued["bytes_done"], 0);
+    assert!(queued["created_at"].as_i64().unwrap() > 1_700_000_000);
+    for absent in [
+        "url",
+        "item_key",
+        "bytes_total",
+        "error",
+        "paused_reason",
+        "finished_at",
+    ] {
+        assert!(queued.get(absent).is_none(), "{absent} in {queued}");
+    }
+    let id = queued["id"].as_i64().unwrap();
+    // `path: null` and no `path` at all both mean "pick a name for me"
+    let again = ok(
+        &webview,
+        "enqueue_download",
+        json!({ "channelId": other_film, "path": null }),
+    );
+    assert_eq!(again["id"], id, "the same title is not queued twice");
+    let error = body_error(&webview, "enqueue_download", json!({ "channelId": live }));
+    assert!(
+        error.contains("Live channels cannot be downloaded"),
+        "{error}"
+    );
+
+    let paused = ok(&webview, "pause_download", json!({ "id": id }));
+    assert_eq!(
+        (&paused["state"], &paused["paused_reason"]),
+        (&json!("paused"), &json!("user"))
+    );
+    let resumed = ok(&webview, "resume_download", json!({ "id": id }));
+    assert_eq!(resumed["state"], "queued");
+    assert!(resumed.get("paused_reason").is_none());
+    assert_eq!(
+        ok(&webview, "retry_download", json!({ "id": id }))["state"],
+        "queued"
+    );
+    assert_eq!(
+        ok(&webview, "cancel_download", json!({ "id": id })),
+        Value::Null
+    );
+    assert_eq!(ok(&webview, "list_downloads", json!({})), json!([]));
+    let error = body_error(&webview, "pause_download", json!({ "id": id }));
+    assert!(error.contains("no longer exists"), "{error}");
+
+    // A real transfer from a server on this machine.
+    downloads::engine::start(app.handle().clone());
+    let queued = ok(&webview, "enqueue_download", json!({ "channelId": film }));
+    let id = queued["id"].as_i64().unwrap();
+    let expected_path = dir.join("EN - Solo Film - 2001.mp4");
+    assert_eq!(queued["path"], expected_path.to_string_lossy().as_ref());
+    let started = std::time::Instant::now();
+    let done = loop {
+        let list = ok(&webview, "list_downloads", json!({}));
+        let row = items(&list)[0].clone();
+        if row["state"] == "done" {
+            break row;
+        }
+        assert!(started.elapsed().as_secs() < 15, "never finished: {row}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(done["id"], id);
+    assert_eq!(done["bytes_done"], body.len());
+    assert_eq!(done["bytes_total"], body.len());
+    assert!(done["finished_at"].as_i64().is_some());
+    assert_eq!(std::fs::read(&expected_path).unwrap(), body);
+
+    let events = seen.lock().unwrap().clone();
+    let states: Vec<&str> = events
+        .iter()
+        .filter(|event| event["id"] == id)
+        .map(|event| event["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states.first(), Some(&"queued"));
+    assert!(states.contains(&"downloading"));
+    assert_eq!(states.last(), Some(&"done"));
+    assert!(events.iter().all(|event| event.get("url").is_none()));
+
+    let summary = ok(&webview, "downloads_summary", json!({}));
+    assert_eq!(summary["used_bytes"], body.len());
+    assert_eq!(summary["folder"], dir.to_string_lossy().as_ref());
+    #[cfg(unix)]
+    assert!(summary["free_bytes"].as_u64().unwrap() > 0);
+
+    // `play_download { id }` would start a player for a finished download;
+    // here it only has to reach its body.
+    let error = body_error(&webview, "play_download", json!({ "id": 987_654_321 }));
+    assert!(error.contains("no longer exists"), "{error}");
+
+    // A finished download is deleted, not cancelled.
+    let error = body_error(&webview, "cancel_download", json!({ "id": id }));
+    assert!(error.contains("Delete it instead"), "{error}");
+    assert_eq!(
+        ok(
+            &webview,
+            "delete_download",
+            json!({ "id": id, "deleteFile": true })
+        ),
+        Value::Null
+    );
+    assert!(!expected_path.exists());
+    assert_eq!(ok(&webview, "list_downloads", json!({})), json!([]));
+
+    conn.execute("DELETE FROM settings WHERE key = 'recordingPath'", [])
+        .unwrap();
+    drop(conn);
+    // This app's queue must not pick up another test's downloads.
+    tauri::async_runtime::block_on(downloads::engine::engine(&app.state::<Mutex<AppState>>()))
+        .shut_down();
+    ok(&webview, "delete_source", json!({ "id": source_id }));
+    let _ = std::fs::remove_dir_all(dir);
 }

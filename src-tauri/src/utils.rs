@@ -109,6 +109,7 @@ pub async fn download<R: tauri::Runtime>(
     let source = sql::get_source_from_id(source_id)
         .with_context(|| format!("failed to fetch source with id {}", source_id))?;
 
+    let downloads = state.lock().await.downloads.clone();
     _ = handle_max_streams(&source, &state)
         .await
         .map_err(|e| log(format!("{:?}", e)));
@@ -163,7 +164,7 @@ pub async fn download<R: tauri::Runtime>(
           chunk = response.chunk() => {
                match chunk {
                    Ok(Some(chunk)) => {
-                       if let Err(e) = file.write(&chunk).await {
+                       if let Err(e) = file.write_all(&chunk).await {
                            break Err(e.into());
                        }
                        downloaded += chunk.len() as u64;
@@ -189,6 +190,8 @@ pub async fn download<R: tauri::Runtime>(
     _ = remove_from_play_stop(state, &source_id, &download_id.to_string())
         .await
         .map_err(|e| log(format!("{:?}", e)));
+    // The slot is free again for the offline download queue.
+    downloads.wake();
 
     if let Err(e) = &result {
         if e.to_string() == "download aborted" {
@@ -227,10 +230,66 @@ pub async fn handle_max_streams(source: &Source, state: &State<'_, Mutex<AppStat
         return Ok(());
     }
     let (_, token) = channels
-        .shift_remove_index(0)
+        .shift_remove_index(eviction_index(channels))
         .context("failed to remove channel from indexMap")?;
     token.cancel();
     Ok(())
+}
+
+/// Slot keys of the offline download queue start with this.
+pub const DOWNLOAD_SLOT_PREFIX: &str = "download:";
+
+/// Which slot gives way when a source is full: a queued download if there is
+/// one (it resumes later by itself), else the oldest entry.
+fn eviction_index(slots: &IndexMap<String, CancellationToken>) -> usize {
+    slots
+        .keys()
+        .position(|key| key.starts_with(DOWNLOAD_SLOT_PREFIX))
+        .unwrap_or(0)
+}
+
+/// Takes a stream slot for `key` only if the source has one to spare. Never
+/// evicts anything: this is how a download starts, and a download must not
+/// interrupt what is being watched. Returns whether the slot was taken.
+pub async fn reserve_free_slot(
+    source: &Source,
+    key: String,
+    token: CancellationToken,
+    state: &State<'_, Mutex<AppState>>,
+) -> Result<bool> {
+    let source_id = source.id.context("no id")?;
+    let max_streams = source.max_streams.unwrap_or(1).into();
+    let mut guard = state.lock().await;
+    Ok(reserve_free(
+        &mut guard.play_stop,
+        source_id,
+        max_streams,
+        key,
+        token,
+    ))
+}
+
+fn reserve_free(
+    play_stop: &mut HashMap<i64, IndexMap<String, CancellationToken>>,
+    source_id: i64,
+    max_streams: usize,
+    key: String,
+    token: CancellationToken,
+) -> bool {
+    let slots = play_stop.entry(source_id).or_default();
+    if slots.contains_key(&key) || slots.len() >= max_streams.max(1) {
+        return false;
+    }
+    slots.insert(key, token);
+    true
+}
+
+/// Gives back the slot `key` holds on `source_id`, if it still holds one.
+pub async fn release_slot(state: &State<'_, Mutex<AppState>>, source_id: i64, key: &str) {
+    let mut guard = state.lock().await;
+    if let Some(slots) = guard.play_stop.get_mut(&source_id) {
+        slots.shift_remove(key);
+    }
 }
 
 /// Atomically takes a stream slot for `key` on `source`: evicts whatever has to
@@ -277,7 +336,8 @@ fn reserve_slot(
         evicted.push(key.clone());
     }
     while slots.len() >= max_streams.max(1) {
-        let Some((oldest_key, oldest)) = slots.shift_remove_index(0) else {
+        // A download gives way before anything that is being watched.
+        let Some((oldest_key, oldest)) = slots.shift_remove_index(eviction_index(slots)) else {
             break;
         };
         on_evict(&oldest_key);
@@ -432,7 +492,7 @@ pub fn get_user_agent_from_source(source: &Source) -> Result<String> {
 
 #[cfg(test)]
 mod test_utils {
-    use super::{reserve_slot, sanitize};
+    use super::{DOWNLOAD_SLOT_PREFIX, eviction_index, reserve_free, reserve_slot, sanitize};
     use indexmap::IndexMap;
     use std::collections::HashMap;
     use tokio_util::sync::CancellationToken;
@@ -517,6 +577,109 @@ mod test_utils {
         assert_eq!(evicted, ["a", "b"]);
         assert_eq!(seen, [("a".to_string(), false), ("b".to_string(), false)]);
         assert!(a.is_cancelled() && b.is_cancelled());
+    }
+
+    fn download_key(id: i64) -> String {
+        format!("{DOWNLOAD_SLOT_PREFIX}{id}")
+    }
+
+    /// What the download queue does to start a transfer.
+    fn start_download(slots: &mut Slots, max: usize, id: i64) -> (CancellationToken, bool) {
+        let token = CancellationToken::new();
+        let taken = reserve_free(slots, 1, max, download_key(id), token.clone());
+        (token, taken)
+    }
+
+    #[test]
+    fn a_download_only_takes_a_free_slot() {
+        let mut slots = Slots::new();
+        // nothing is playing: the download runs
+        let (download, taken) = start_download(&mut slots, 1, 7);
+        assert!(taken && !download.is_cancelled());
+        assert_eq!(keys(&slots), ["download:7"]);
+        // one download at a time per key: asking twice does not double-book
+        assert!(!start_download(&mut slots, 5, 7).1);
+
+        // something is playing on a one-connection source: the download waits
+        let mut slots = Slots::new();
+        let (play, _) = reserve(&mut slots, 1, "a");
+        let (_, taken) = start_download(&mut slots, 1, 7);
+        assert!(!taken);
+        assert!(
+            !play.is_cancelled(),
+            "a download never interrupts what is being watched"
+        );
+        assert_eq!(keys(&slots), ["a"]);
+        // a limit of 0 is treated as 1, as for players
+        assert!(!start_download(&mut slots, 0, 8).1);
+    }
+
+    #[test]
+    fn a_play_on_a_full_source_pauses_the_download_not_a_player() {
+        // one connection: the play takes the download's slot
+        let mut slots = Slots::new();
+        let (download, _) = start_download(&mut slots, 1, 7);
+        let mut seen = Vec::new();
+        let play = CancellationToken::new();
+        let evicted = reserve_slot(&mut slots, 1, 1, "a".to_string(), play.clone(), |key| {
+            seen.push(key.to_string())
+        });
+        assert_eq!(evicted, ["download:7"]);
+        assert_eq!(seen, ["download:7"]);
+        assert!(download.is_cancelled() && !play.is_cancelled());
+        assert_eq!(keys(&slots), ["a"]);
+
+        // two connections, an older player and a newer download: a third
+        // stream evicts the download although the player is older
+        let mut slots = Slots::new();
+        let (older_play, _) = reserve(&mut slots, 2, "a");
+        let (download, taken) = start_download(&mut slots, 2, 7);
+        assert!(taken);
+        let (_, evicted) = reserve(&mut slots, 2, "b");
+        assert_eq!(evicted, ["download:7"]);
+        assert!(download.is_cancelled() && !older_play.is_cancelled());
+        assert_eq!(keys(&slots), ["a", "b"]);
+        // with no download left, the oldest player goes as before
+        let (_, evicted) = reserve(&mut slots, 2, "c");
+        assert_eq!(evicted, ["a"]);
+    }
+
+    #[test]
+    fn a_download_keeps_going_while_the_source_has_a_slot_to_spare() {
+        let mut slots = Slots::new();
+        let (download, _) = start_download(&mut slots, 2, 7);
+        let (play, evicted) = reserve(&mut slots, 2, "a");
+        assert!(evicted.is_empty());
+        assert!(!download.is_cancelled() && !play.is_cancelled());
+        assert_eq!(keys(&slots), ["download:7", "a"]);
+        // and the other way round
+        let mut slots = Slots::new();
+        reserve(&mut slots, 2, "a");
+        assert!(start_download(&mut slots, 2, 7).1);
+    }
+
+    #[test]
+    fn the_download_resumes_once_the_player_has_left() {
+        let mut slots = Slots::new();
+        start_download(&mut slots, 1, 7);
+        reserve(&mut slots, 1, "a");
+        assert!(!start_download(&mut slots, 1, 7).1, "still being watched");
+        // the player exits and gives its slot back
+        slots.get_mut(&1).unwrap().shift_remove("a");
+        let (resumed, taken) = start_download(&mut slots, 1, 7);
+        assert!(taken && !resumed.is_cancelled());
+    }
+
+    #[test]
+    fn eviction_prefers_a_download_wherever_it_sits() {
+        let mut slots: IndexMap<String, CancellationToken> = IndexMap::new();
+        assert_eq!(eviction_index(&slots), 0);
+        for key in ["a", "b", "download:3", "c"] {
+            slots.insert(key.to_string(), CancellationToken::new());
+        }
+        assert_eq!(eviction_index(&slots), 2);
+        slots.shift_remove("download:3");
+        assert_eq!(eviction_index(&slots), 0);
     }
 
     #[test]

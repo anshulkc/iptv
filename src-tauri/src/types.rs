@@ -193,6 +193,11 @@ pub struct AppState {
     pub restream_stop_signal: Arc<AtomicBool>,
 
     pub play_stop: HashMap<i64, IndexMap<String, CancellationToken>>,
+    /// Players showing a downloaded file, by channel key. They use no
+    /// connection of the source, so they hold no slot in `play_stop`.
+    pub local_plays: HashMap<String, CancellationToken>,
+    /// The offline download queue.
+    pub downloads: Arc<crate::downloads::engine::Engine>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
