@@ -116,13 +116,6 @@ export interface HomeRow {
   title: string;
   group_id?: number;
   media_type?: number;
-  channels: Channel[];
+  channels: Item[];
   progress?: ContinueProgress[];
-}
-
-/** `get_category_counts` */
-export interface CategoryCount {
-  group_id: number;
-  media_type: number;
-  count: number;
 }

@@ -10,7 +10,6 @@ import { Source } from "../../models/source";
 import { SourceType } from "../../models/sourceType";
 import { ViewMode } from "../../models/viewMode";
 import {
-  CategoryCount,
   GroupedSearch,
   HomeRow,
   Item,
@@ -22,8 +21,8 @@ import {
 
 /** Size of one page of the backend's `search` command. */
 export const PAGE_SIZE = 36;
-/** Upper bound on category pages walked per kind (36 each). */
-const MAX_CATEGORY_PAGES = 60;
+/** Upper bound on pages walked for a season or episode list (36 each). */
+const MAX_PAGES = 60;
 
 /** A category of one kind, with how many items of that kind it holds. */
 export interface Category {
@@ -107,7 +106,6 @@ export interface Library {
 export class CatalogService {
   private memory = inject(MemoryService);
   private library?: Promise<Library>;
-  private categoryCountCache?: Promise<CategoryCount[]>;
   private categoryCache = new Map<MediaKind, Promise<Category[]>>();
   /** Series whose episode list was fetched from the provider in this session. */
   private episodesFetched = new Map<number, Promise<void>>();
@@ -137,7 +135,6 @@ export class CatalogService {
   /** Forget cached library data, after sources were added, removed or refreshed. */
   invalidate() {
     this.library = undefined;
-    this.categoryCountCache = undefined;
     this.categoryCache.clear();
   }
 
@@ -208,18 +205,11 @@ export class CatalogService {
     return invoke<HomeRow[]>("get_home_rows");
   }
 
-  categoryCounts(): Promise<CategoryCount[]> {
-    this.categoryCountCache ??= invoke<CategoryCount[]>("get_category_counts");
-    this.categoryCountCache.catch(() => (this.categoryCountCache = undefined));
-    return this.categoryCountCache;
-  }
-
   /**
-   * The categories that hold items of one kind, in provider order.
-   *
-   * The backend lists categories 36 at a time through `search`, so this walks
-   * the pages once and caches the result. A single "all categories" command
-   * would replace the loop.
+   * The categories of one kind in provider order, each with the number of
+   * titles it holds (versions collapsed, so it equals the total the list
+   * shows for that category). Loaded once per kind and cached: the collapsed
+   * film counts are the slow case.
    */
   categories(kind: MediaKind): Promise<Category[]> {
     let cached = this.categoryCache.get(kind);
@@ -232,25 +222,17 @@ export class CatalogService {
   }
 
   private async loadCategories(kind: MediaKind): Promise<Category[]> {
-    const mediaType = KIND_TO_MEDIA_TYPE[kind];
-    const counts = new Map<number, number>();
-    for (const entry of await this.categoryCounts().catch(() => [] as CategoryCount[])) {
-      if (entry.media_type === mediaType) counts.set(entry.group_id, entry.count);
-    }
-    const categories: Category[] = [];
-    for (let page = 1; page <= MAX_CATEGORY_PAGES; page++) {
-      const batch = await this.search({
-        view_type: ViewMode.Categories,
-        media_types: [mediaType],
-        page,
-      });
-      for (const group of batch) {
-        if (group.media_type != MediaType.group || group.id == null) continue;
-        categories.push({ id: group.id, name: group.name ?? "", count: counts.get(group.id) ?? null });
-      }
-      if (batch.length < PAGE_SIZE) break;
-    }
-    return categories;
+    const request = {
+      source_ids: await this.enabledSourceIds(),
+      media_type: KIND_TO_MEDIA_TYPE[kind],
+      collapse_variants: true,
+    };
+    const list = await invoke<{ id: number; name: string; item_count: number }[]>("list_categories", { request });
+    return (list ?? []).map((category) => ({
+      id: category.id,
+      name: category.name ?? "",
+      count: category.item_count ?? null,
+    }));
   }
 
   /**
@@ -321,7 +303,7 @@ export class CatalogService {
 
   private async allPages(fetch: (page: number) => Promise<Channel[]>): Promise<Channel[]> {
     const all: Channel[] = [];
-    for (let page = 1; page <= MAX_CATEGORY_PAGES; page++) {
+    for (let page = 1; page <= MAX_PAGES; page++) {
       const batch = await fetch(page);
       all.push(...batch);
       if (batch.length < PAGE_SIZE) break;
