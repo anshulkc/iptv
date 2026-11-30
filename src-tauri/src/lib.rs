@@ -515,9 +515,9 @@ async fn get_epg(channel: Channel) -> Result<Vec<EPG>, String> {
 }
 
 #[tauri::command]
-async fn download(
+async fn download<R: tauri::Runtime>(
     state: State<'_, Mutex<AppState>>,
-    app: AppHandle,
+    app: AppHandle<R>,
     channel: Channel,
     download_id: String,
     path: Option<String>,
