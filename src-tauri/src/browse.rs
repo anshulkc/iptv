@@ -1380,8 +1380,13 @@ pub struct EventsPage {
     pub total: u64,
     pub offset: u64,
     pub items: Vec<Item>,
-    /// Every slot family in the listing before the `family` filter, busiest
-    /// first. Counts follow `collapse_variants` (events or feeds).
+    /// Every slot family in the listing before the `family` filter. Counts
+    /// follow `collapse_variants` (events or feeds). Order: with
+    /// `personalise`, followed families first, then families carrying an
+    /// event of a followed or watched team, then families learned from the
+    /// history, then the rest; inside each group (and for everything when
+    /// `personalise` is off or nothing is followed or learned) most live
+    /// events first, then most upcoming, then by name.
     pub families: Vec<EventFamily>,
 }
 
@@ -1465,6 +1470,8 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
     let only_prefixes = (request.only_preferred && !prefs.preferred_prefixes().is_empty())
         .then(|| prefs.preferred_prefixes());
     let mut candidates: Vec<Candidate> = Vec::new();
+    // Families carrying an event of a followed or watched team (any feed).
+    let mut team_families: std::collections::HashSet<String> = std::collections::HashSet::new();
     {
         let mut stmt = conn.prepare_cached(&statement)?;
         let mut rows = stmt.query(params_from_iter(values))?;
@@ -1492,6 +1499,9 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
                 .map(|team| search_text::fold(team))
                 .collect();
             teams.sort();
+            if request.personalise && !family.is_empty() && prefs.names_a_team(&folded_title) {
+                team_families.insert(family.clone());
+            }
             candidates.push(Candidate {
                 id: row.get(0)?,
                 key: row.get(2)?,
@@ -1604,17 +1614,28 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
             families[at].upcoming += 1;
         }
     }
-    families.sort_by(|a, b| {
+    // Personal order of the chips: followed families, then families with
+    // an event of a followed or watched team, then families learned from
+    // the history, then the rest; inside each, most live events first, then
+    // most upcoming, then by name. With `personalise` off, or with nothing
+    // followed or learned, every family is "the rest": busiest first.
+    let closeness = |family: &EventFamily| -> u8 {
+        if !request.personalise {
+            return 0;
+        }
+        match prefs.family_affinity(&family.name) {
+            2 => 3,
+            _ if team_families.contains(&family.name) => 2,
+            affinity => affinity,
+        }
+    };
+    families.sort_by_key(|family| {
         (
-            std::cmp::Reverse(a.live),
-            std::cmp::Reverse(a.upcoming),
-            &a.name,
+            std::cmp::Reverse(closeness(family)),
+            std::cmp::Reverse(family.live),
+            std::cmp::Reverse(family.upcoming),
+            family.name.clone(),
         )
-            .cmp(&(
-                std::cmp::Reverse(b.live),
-                std::cmp::Reverse(b.upcoming),
-                &b.name,
-            ))
     });
     page.families = families;
     if let Some(family) = request.family.as_deref() {
@@ -4606,6 +4627,25 @@ mod test_browse {
             ])
         );
         assert_eq!(proxied.total, plain.total);
+        // Nothing followed or learned: the chips are busiest first even
+        // with personalisation on.
+        assert_eq!(
+            proxied
+                .families
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "ESPN+",
+                "DAZN PPV",
+                "NBA GAME",
+                "PEACOCK",
+                "TSN+",
+                "PDC DARTS",
+                "UFC"
+            ]
+        );
+        assert_eq!(proxied.families, plain.families);
         let json = serde_json::to_value(&proxied.items[0]).unwrap();
         assert_eq!(json["reason"], "big_event");
         assert!(json.get("reason_name").is_none());
@@ -4669,12 +4709,54 @@ mod test_browse {
             (Some("team"), Some("Knicks"))
         );
 
+        // The chips follow the same preferences: UFC is followed, ESPN+
+        // carries the followed team's game, PDC DARTS is learned from the
+        // history; the rest by live count, then upcoming, then name.
+        let chips = |page: &EventsPage| -> Vec<String> {
+            page.families
+                .iter()
+                .map(|f| format!("{} {}/{}", f.name, f.live, f.upcoming))
+                .collect()
+        };
+        assert_eq!(
+            chips(&page),
+            vec![
+                "UFC 0/1",
+                "ESPN+ 1/1",
+                "PDC DARTS 0/1",
+                "DAZN PPV 1/0",
+                "NBA GAME 1/0",
+                "PEACOCK 1/0",
+                "TSN+ 1/0",
+            ]
+        );
+        // Narrowing to one family does not reorder the chips.
+        let narrowed = list_events(EventsRequest {
+            family: Some("ESPN+".to_string()),
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(chips(&narrowed), chips(&page));
+
         // Personalisation off: back to proxy + time.
         let off = list_events(EventsRequest {
             personalise: false,
             ..events_request(source_id)
         })
         .unwrap();
+        // ... and the chips are simply busiest first.
+        assert_eq!(
+            chips(&off),
+            vec![
+                "ESPN+ 1/1",
+                "DAZN PPV 1/0",
+                "NBA GAME 1/0",
+                "PEACOCK 1/0",
+                "TSN+ 1/0",
+                "PDC DARTS 0/1",
+                "UFC 0/1",
+            ]
+        );
         assert_eq!(off.items[0].event.as_ref().unwrap().slot, "NBA GAME 09");
         assert_eq!(off.items[0].reason, Some(ReasonKind::BigEvent));
         // Only the preferred country.

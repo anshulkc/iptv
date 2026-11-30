@@ -324,6 +324,29 @@ impl RankPrefs {
         &self.prefixes
     }
 
+    /// Whether `text` (a folded event title) names a followed team, or one
+    /// the user watches.
+    pub fn names_a_team(&self, text: &str) -> bool {
+        let padded = format!(" {text} ");
+        self.teams
+            .iter()
+            .chain(&self.learned_teams)
+            .any(|team| padded.contains(&format!(" {} ", team.folded)))
+    }
+
+    /// How close a slot family is to the user: 2 followed, 1 learned from
+    /// the watch history, 0 neither.
+    pub fn family_affinity(&self, family: &str) -> u8 {
+        let family = search_text::fold(family);
+        if self.families.iter().any(|f| f.folded == family) {
+            2
+        } else if self.learned_families.iter().any(|f| f.folded == family) {
+            1
+        } else {
+            0
+        }
+    }
+
     /// The current preferences and habits. Cached until the stored
     /// preferences or the set of counted plays change (and per day, as
     /// frecency decays).
