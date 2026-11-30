@@ -133,7 +133,7 @@
                       <button type="button" data-f [attr.data-k]="'res' + source.id" class="ft-act" [disabled]="!!busy()" (click)="restoreFavorites(source)">Restore favourites</button>
                     } @else {
                       <button type="button" data-f [attr.data-k]="'exp' + source.id" class="ft-act" [disabled]="!!busy()" (click)="exportSource(source)">Export list</button>
-                      <button type="button" data-f [attr.data-k]="'cus' + source.id" class="ft-act" (click)="openCustom(source)">Channels and categories</button>
+                      <button type="button" data-f [attr.data-k]="'old' + source.id" class="ft-act" (click)="openOldTools()">Add or import channels (classic screen)</button>
                     }
                     <button type="button" data-f [attr.data-k]="'del' + source.id" class="ft-act ft-act-warn" [disabled]="!!busy()" (click)="confirming.set(source.id!)">Delete</button>
                   </div>

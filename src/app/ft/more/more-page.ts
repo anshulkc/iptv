@@ -1,56 +1,35 @@
-import { ElementRef, Injectable, afterNextRender, inject } from "@angular/core";
+import { ElementRef, afterNextRender, inject } from "@angular/core";
 import { Router } from "@angular/router";
 import { DetailsService } from "../details/details.service";
 import { FocusService } from "../focus/focus.service";
 import { pickByRow } from "../focus/spatial";
 
-/**
- * Whether an address is a page that goes back to where the user came from
- * (re-streaming, a custom list). Such a page is never itself a place to go
- * back to; the other pages here return to a fixed place.
- */
-export function returnsToOrigin(url: string): boolean {
-  return /^\/(restream|custom)(\/|$)/.test(url.split(/[?#]/)[0]);
-}
-
-/** Where the user was before entering a page that returns there. */
-@Injectable({ providedIn: "root" })
-export class MoreNavService {
-  /** The last address the user came from that is not such a page itself. */
-  origin = "/";
-}
-
 export interface MorePage {
-  /** Leaves the page for where the user came from (or `to`). */
-  back(to?: string): void;
+  /** Leaves the page for this address. */
+  back(to: string): void;
   /** Puts focus on the control with this key, or on the first control of the page. */
   focus(key?: string): void;
   /**
    * Bind to the host's keydown. Escape, Back and Backspace call `back`
-   * (default: leave the page) before the shell sees them; Up and Down go row
-   * by row, also out of a text field, which the shell would not do.
+   * before the shell sees them; Up and Down go row by row, also out of a
+   * text field, which the shell would not do.
    */
-  onKey(event: KeyboardEvent, back?: () => void): void;
+  onKey(event: KeyboardEvent, back: () => void): void;
 }
 
 /**
- * What every page here shares: it takes focus when it opens, remembers where
- * the user came from, and steps back there. Call in a field initializer.
+ * What every page here shares: it takes focus when it opens, and handles
+ * its own keys. Call in a field initializer.
  */
 export function useMorePage(): MorePage {
   const router = inject(Router);
   const focus = inject(FocusService);
-  const nav = inject(MoreNavService);
   const details = inject(DetailsService);
   const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
-  // Inside a shell that was just created, the page is built after the navigation has ended.
-  const navigation = router.currentNavigation() ?? router.lastSuccessfulNavigation();
-  const previous = navigation?.previousNavigation?.finalUrl?.toString();
-  if (previous && !returnsToOrigin(previous)) nav.origin = previous;
 
   const page: MorePage = {
-    back(to?: string) {
-      router.navigateByUrl(to ?? nav.origin).then(() =>
+    back(to: string) {
+      router.navigateByUrl(to).then(() =>
         requestAnimationFrame(() => {
           const active = document.activeElement as HTMLElement | null;
           if (!active || active === document.body || !active.isConnected) focus.focus(focus.first('[data-zone="list"]') ?? focus.focusables()[0]);
@@ -67,10 +46,10 @@ export function useMorePage(): MorePage {
       };
       requestAnimationFrame(attempt);
     },
-    onKey(event: KeyboardEvent, back?: () => void) {
+    onKey(event: KeyboardEvent, back: () => void) {
       // An expanded line closes first; that step is the shell's.
       if (details.open()) return;
-      handleMoreKey(event, focus, back ?? (() => page.back()), host);
+      handleMoreKey(event, focus, back, host);
     },
   };
   // The page takes focus when it opens, unless it has put focus somewhere itself by then.
