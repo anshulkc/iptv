@@ -579,7 +579,7 @@ fn mark_search_index_dirty(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn search_index_is_dirty(conn: &Connection) -> rusqlite::Result<bool> {
+pub(crate) fn search_index_is_dirty(conn: &Connection) -> rusqlite::Result<bool> {
     let clean = conn
         .query_row(
             "SELECT value FROM search_state WHERE key = ?",
@@ -842,7 +842,7 @@ pub fn update_settings(map: HashMap<String, Option<String>>) -> Result<()> {
 /// `bulk_update` build the same matcher, so a bulk action always applies to
 /// exactly the rows the search shows.
 #[derive(Debug, PartialEq)]
-enum ChannelMatch {
+pub(crate) enum ChannelMatch {
     /// No text: every channel of the current view.
     All,
     /// Literal substring match on the raw name. Used inside a series (a few
@@ -866,7 +866,12 @@ enum ChannelMatch {
 }
 
 impl ChannelMatch {
-    fn new(conn: &mut Connection, query: &str, use_keywords: bool, in_series: bool) -> Self {
+    pub(crate) fn new(
+        conn: &mut Connection,
+        query: &str,
+        use_keywords: bool,
+        in_series: bool,
+    ) -> Self {
         let query = query.trim();
         if query.is_empty() {
             return ChannelMatch::All;
@@ -903,8 +908,29 @@ impl ChannelMatch {
         }
     }
 
+    /// The folded (and possibly typo-corrected) query, when the text is
+    /// matched through the search index rather than literally.
+    pub(crate) fn search_query(&self) -> Option<&SearchQuery> {
+        match self {
+            ChannelMatch::CorePrefix { query, .. } | ChannelMatch::Words { query, .. } => {
+                Some(query)
+            }
+            ChannelMatch::All | ChannelMatch::Like(_) => None,
+        }
+    }
+
+    /// `params()` as owned values, for statements assembled from parts.
+    pub(crate) fn where_values(&self) -> Vec<rusqlite::types::Value> {
+        owned_values(&self.params())
+    }
+
+    /// `rank_order_params()` as owned values.
+    pub(crate) fn rank_order_values(&self) -> Vec<rusqlite::types::Value> {
+        owned_values(&self.rank_order_params())
+    }
+
     /// The WHERE fragment (bind `params()` to it, in order).
-    fn where_sql(&self) -> String {
+    pub(crate) fn where_sql(&self) -> String {
         match self {
             ChannelMatch::All => "1 = 1".to_string(),
             ChannelMatch::Like(keywords) => get_keywords_sql(keywords.len()),
@@ -954,7 +980,7 @@ impl ChannelMatch {
     ///    always outranks a boosted weaker match.
     /// 3. Empty event slots after real channels, live before movies before
     ///    series, shorter names first.
-    fn rank_order_sql(&self) -> Option<String> {
+    pub(crate) fn rank_order_sql(&self) -> Option<String> {
         let last_tier = match self {
             ChannelMatch::CorePrefix { .. }
             | ChannelMatch::Words {
@@ -1438,6 +1464,21 @@ fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
     collect_rows(rows)
 }
 
+/// Copies bound parameters into owned values (all of them are text here).
+fn owned_values(params: &[&dyn rusqlite::ToSql]) -> Vec<rusqlite::types::Value> {
+    params
+        .iter()
+        .map(|param| match param.to_sql() {
+            Ok(value) => match value {
+                rusqlite::types::ToSqlOutput::Borrowed(value) => value.into(),
+                rusqlite::types::ToSqlOutput::Owned(value) => value,
+                _ => rusqlite::types::Value::Null,
+            },
+            Err(_) => rusqlite::types::Value::Null,
+        })
+        .collect()
+}
+
 fn to_to_sql<T: rusqlite::ToSql>(values: &[T]) -> Vec<&dyn rusqlite::ToSql> {
     values.iter().map(|x| x as &dyn rusqlite::ToSql).collect()
 }
@@ -1496,7 +1537,7 @@ fn collect_rows<T>(rows: impl Iterator<Item = rusqlite::Result<T>>) -> Result<Ve
         .context("Failed to read a result row")
 }
 
-fn generate_placeholders(size: usize) -> String {
+pub(crate) fn generate_placeholders(size: usize) -> String {
     std::iter::repeat("?")
         .take(size)
         .collect::<Vec<_>>()
@@ -1588,7 +1629,7 @@ fn row_to_group(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
     Ok(channel)
 }
 
-fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
+pub(crate) fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
     let channel = Channel {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -2808,7 +2849,7 @@ pub fn update_source_last_updated(source_id: i64) -> Result<()> {
 }
 
 #[cfg(test)]
-mod test_sql {
+pub(crate) mod test_sql {
     use super::*;
     use std::sync::{Mutex, MutexGuard, Once};
 
@@ -2821,7 +2862,7 @@ mod test_sql {
     }
 
     /// Tests that write share one database file: run them one at a time.
-    fn db_test() -> MutexGuard<'static, ()> {
+    pub(crate) fn db_test() -> MutexGuard<'static, ()> {
         init_test_db();
         DB_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -2922,7 +2963,7 @@ mod test_sql {
         assert_eq!(filters.page, 300);
     }
 
-    pub(super) fn test_channel(name: &str, url: &str, source_id: i64, media_type: u8) -> Channel {
+    pub(crate) fn test_channel(name: &str, url: &str, source_id: i64, media_type: u8) -> Channel {
         Channel {
             id: None,
             name: name.to_string(),
@@ -2942,7 +2983,7 @@ mod test_sql {
         }
     }
 
-    pub(super) fn test_source(name: &str) -> i64 {
+    pub(crate) fn test_source(name: &str) -> i64 {
         do_tx(|tx| create_or_find_source_by_name(tx, &get_custom_source(name.to_string()))).unwrap()
     }
 
@@ -2996,7 +3037,7 @@ mod test_sql {
     }
 
     /// A small catalog with the shapes found in real provider lists.
-    fn seed_catalog(source_name: &str) -> i64 {
+    pub(crate) fn seed_catalog(source_name: &str) -> i64 {
         let source_id = test_source(source_name);
         let live = [
             "##### ESPN PLUS #####",
