@@ -1,33 +1,34 @@
-import { TestBed } from '@angular/core/testing';
-import { RouterTestingModule } from '@angular/router/testing';
-import { AppComponent } from './app.component';
+import { TestBed } from "@angular/core/testing";
+import { provideRouter } from "@angular/router";
+import { AppComponent } from "./app.component";
+import { ToastService } from "./toast/toast.service";
 
-describe('AppComponent', () => {
+describe("AppComponent", () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-    imports: [
-        RouterTestingModule,
-        AppComponent
-    ],
-}).compileComponents();
+      imports: [AppComponent],
+      providers: [provideRouter([])],
+    }).compileComponents();
   });
 
-  it('should create the app', () => {
+  it("creates the app shell with a router outlet", async () => {
     const fixture = TestBed.createComponent(AppComponent);
-    const app = fixture.componentInstance;
-    expect(app).toBeTruthy();
+    await fixture.whenStable();
+    expect(fixture.componentInstance).toBeTruthy();
+    expect(fixture.nativeElement.querySelector("router-outlet")).not.toBeNull();
   });
 
-  it(`should have as title 'open-tv'`, () => {
+  it("shows no download manager while nothing is downloading", async () => {
     const fixture = TestBed.createComponent(AppComponent);
-    const app = fixture.componentInstance;
-    expect(app.title).toEqual('open-tv');
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector("app-download-manager")).toBeNull();
   });
 
-  it('should render title', () => {
+  it("renders toasts raised anywhere in the app", async () => {
     const fixture = TestBed.createComponent(AppComponent);
-    fixture.detectChanges();
-    const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain('Hello, open-tv');
+    TestBed.inject(ToastService).success("Saved");
+    await fixture.whenStable();
+    const toast = fixture.nativeElement.querySelector(".app-toast-success") as HTMLElement;
+    expect(toast?.textContent?.trim()).toBe("Saved");
   });
 });
