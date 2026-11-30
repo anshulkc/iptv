@@ -10,7 +10,6 @@ import { Item, kindOf } from "../models";
 import { tidyCategory } from "../ui/describe";
 import { MoreDataService } from "./more-data.service";
 import { MoreSubjectService } from "./more-subject.service";
-import { RestreamService } from "./restream.service";
 
 /**
  * The entries the pages in this folder add to an item's action menu.
@@ -24,19 +23,11 @@ export class MoreActionsService {
   private error = inject(ErrorService);
   private router = inject(Router);
   private subject = inject(MoreSubjectService);
-  private restream = inject(RestreamService);
   private memory = inject(MemoryService);
 
   actionsFor(item: Item, _key: string | null, _context: ItemContext = {}): ItemAction[] {
     const actions: ItemAction[] = [];
     const kind = kindOf(item);
-    if (kind === "live" && item.id != null && item.url) {
-      actions.push({
-        id: "restream",
-        label: this.restream.isActive(item) ? "Re-stream (on air)" : "Re-stream",
-        run: () => this.open(item, `/restream/${item.id}`),
-      });
-    }
     // One of the user's own channels: it can be changed, exported and deleted.
     if (item.id != null && item.source_id != null && this.memory.CustomSourceIds?.has(item.source_id)) {
       const page = `/custom/${item.source_id}`;
