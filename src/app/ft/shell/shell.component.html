@@ -1,5 +1,5 @@
 <div #scroller class="ft-app" data-scroller>
-  <div class="ft-col">
+  <div class="ft-col" [class.ft-col-wide]="prefs.wide()">
     <ft-now-playing />
 
     <label class="ft-search" data-zone="search">

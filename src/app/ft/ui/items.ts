@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal } from "@angular/core";
-import { TMDB_TILE_SIZE, nameInitials, tileImageUrl } from "../../channel-tile/tile-image";
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal, output } from "@angular/core";
+import { TMDB_POSTER_SIZE, TMDB_TILE_SIZE, nameInitials, tileImageUrl } from "../../channel-tile/tile-image";
 import { ActionMenuService } from "../actions/action-menu.service";
 import { ActivationService } from "../activation.service";
 import { DetailsService } from "../details/details.service";
@@ -152,3 +152,102 @@ export class NavLineComponent {
   /** Draw the text as a name (serif, ink) rather than as an instruction. */
   readonly name = input(false);
 }
+
+/**
+ * A film or series as a poster card, for the poster view. Its details are
+ * shown by the list, under the card's row.
+ */
+@Component({
+  selector: "ft-poster",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [HlComponent],
+  template: `
+    <button
+      type="button"
+      class="ft-poster"
+      data-f
+      data-menu
+      [attr.data-k]="key()"
+      [attr.aria-expanded]="open()"
+      (click)="activation.activate(item(), key())"
+    >
+      <span class="ft-poster-art">
+        @if (src(); as url) {
+          <img [src]="url" alt="" loading="lazy" decoding="async" (error)="onError()" />
+        } @else {
+          <span aria-hidden="true">{{ name() }}</span>
+        }
+      </span>
+      <span class="ft-poster-title"><ft-hl [text]="name()" /></span>
+      @if (facts()) {
+        <span class="ft-poster-meta">{{ facts() }}</span>
+      }
+    </button>
+  `,
+  host: { class: "block min-w-0", "(contextmenu)": "openMenu($event)" },
+})
+export class PosterComponent {
+  protected activation = inject(ActivationService);
+  private menu = inject(ActionMenuService);
+  private details = inject(DetailsService);
+  private element = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  readonly item = input.required<Item>();
+  readonly k = input.required<string>();
+
+  protected readonly key = computed(() => this.k() + this.item().id);
+  protected readonly name = computed(() => displayName(this.item()));
+  protected readonly facts = computed(() => itemFacts(this.item()));
+  protected readonly open = computed(() => this.details.open()?.key === this.key());
+  /** 0: resized URL, 1: the provider's own URL, 2: no image. Starts over for a new image. */
+  private readonly stage = linkedSignal({ source: () => this.item().image, computation: () => 0 });
+  protected readonly src = computed(() => {
+    const original = this.item().image?.trim() || undefined;
+    if (!original || this.stage() >= 2) return undefined;
+    const resized = tileImageUrl(original, TMDB_POSTER_SIZE);
+    if (this.stage() === 0) return resized;
+    return resized === original ? undefined : original;
+  });
+
+  protected onError() {
+    this.stage.update((stage) => stage + 1);
+  }
+
+  protected openMenu(event: MouseEvent) {
+    event.preventDefault();
+    this.menu.open(this.item(), this.element.nativeElement, event);
+  }
+}
+
+/**
+ * The small "Lines / Posters" choice above a list of films or series.
+ * Usage: <ft-layout-switch [layout]="layout()" (layoutChange)="set($event)" />
+ */
+@Component({
+  selector: "ft-layout-switch",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    @for (option of options; track option.id) {
+      <button
+        type="button"
+        data-f
+        [attr.data-k]="'view' + option.id"
+        class="ft-pick"
+        [attr.aria-pressed]="layout() === option.id"
+        (click)="layoutChange.emit(option.id)"
+      >
+        {{ option.label }}
+      </button>
+    }
+  `,
+  host: { class: "ft-switch", role: "group", "aria-label": "How the list is drawn" },
+})
+export class LayoutSwitchComponent {
+  readonly layout = input.required<"lines" | "posters">();
+  readonly layoutChange = output<"lines" | "posters">();
+  protected readonly options = [
+    { id: "lines" as const, label: "Lines" },
+    { id: "posters" as const, label: "Posters" },
+  ];
+}
+

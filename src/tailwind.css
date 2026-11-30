@@ -1210,6 +1210,95 @@ html.ft body[data-kbd] input[data-f]:focus {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* The poster view of a list of films or series. */
+  .ft-posters {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(8.6rem, 1fr));
+    gap: 1.8rem 1.4rem;
+    padding-top: 0.6rem;
+  }
+
+  .ft-poster {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    width: 100%;
+    border-radius: 0 !important;
+    text-align: left;
+  }
+
+  .ft-poster-art {
+    display: grid;
+    place-items: center;
+    margin-bottom: 0.5rem;
+    overflow: hidden;
+    border-radius: 0.15rem;
+    background: var(--ft-wash);
+    padding: 0.6rem;
+    color: var(--ft-mut);
+    font: italic 400 1rem/1.25 var(--ft-serif);
+    text-align: center;
+    aspect-ratio: 2 / 3;
+  }
+
+  .ft-poster-art:has(img) {
+    padding: 0;
+  }
+
+  .ft-poster-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .ft-poster-title {
+    display: -webkit-box;
+    overflow: hidden;
+    font: 400 1.02rem/1.25 var(--ft-serif);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .ft-poster-meta {
+    overflow: hidden;
+    color: var(--ft-mut);
+    font-size: 0.78rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ft-poster:hover .ft-poster-art,
+  .ft-poster[aria-expanded="true"] .ft-poster-art {
+    box-shadow: 0 0 0 0.14rem var(--ft-wash);
+  }
+
+  .ft-poster[aria-expanded="true"] .ft-poster-title {
+    color: var(--ft-accent);
+  }
+
+  .ft-poster-skeleton {
+    background: var(--ft-wash);
+    animation: ft-pulse 1.6s ease-in-out infinite;
+    aspect-ratio: 2 / 3;
+  }
+
+  /* Details of a poster, across the full width under its row. */
+  .ft-ex-row {
+    grid-column: 1 / -1;
+    margin-left: 0;
+    padding-left: 1.4rem;
+  }
+
+  /* The Lines / Posters choice, at the right above a list. */
+  .ft-switch {
+    display: flex;
+    justify-content: flex-end;
+    gap: 1.1rem;
+    padding: 0.1rem 0.6rem 0.5rem 0;
+    font-size: 0.8rem;
+  }
+
   /* A windowed list: rows are placed by the component, at their own height. */
   .ft-window {
     position: relative;
@@ -1254,6 +1343,18 @@ html.ft body[data-kbd] input[data-f]:focus {
    turn accent. Shown after key use only. */
 html.ft body[data-kbd] .ft-ln:focus {
   outline: 0;
+}
+
+html.ft body[data-kbd] .ft-poster:focus {
+  outline: 0;
+}
+
+html.ft body[data-kbd] .ft-poster:focus .ft-poster-art {
+  box-shadow: 0 0 0 0.14rem var(--ft-accent);
+}
+
+html.ft body[data-kbd] .ft-poster:focus .ft-poster-title {
+  color: var(--ft-accent);
 }
 
 html.ft body[data-kbd] :is(.ft-act, .ft-pick, .ft-lk):focus {

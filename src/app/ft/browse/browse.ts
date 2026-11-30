@@ -1,11 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal } from "@angular/core";
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
 import { BrowseSelection, CatalogService, Category } from "../data/catalog.service";
 import { KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
 import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
-import { NavLineComponent } from "../ui/items";
+import { LayoutSwitchComponent, NavLineComponent } from "../ui/items";
+import { ViewPrefsService } from "../view-prefs.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
 
 /** Path segment for "everything of this kind" and for the favourites. */
@@ -90,11 +91,14 @@ export class BrowseCategoriesComponent {
 @Component({
   selector: "ft-browse-items",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
+  imports: [GroupComponent, NavLineComponent, LayoutSwitchComponent, VirtualCollectionComponent],
   template: `
     <ft-group [label]="title()">
       <button ftNav k="bk" [meta]="countLine()" (click)="up()">← {{ kindLabel }}</button>
-      <ft-virtual-collection [load]="loader()" layout="lines" k="b" (totalChange)="total.set($event)">
+      @if (kind !== "live") {
+        <ft-layout-switch [layout]="layout()" (layoutChange)="prefs.setTitleLayout($event)" />
+      }
+      <ft-virtual-collection [load]="loader()" [layout]="layout()" k="b" (totalChange)="total.set($event)">
         <p empty class="ft-fix">
           @if (selection() === "fav") {
             Nothing here yet. Open an item's menu and add it.
@@ -112,8 +116,12 @@ export class BrowseItemsComponent {
   private router = inject(Router);
   private catalog = inject(CatalogService);
 
+  protected readonly prefs = inject(ViewPrefsService);
+
   protected readonly kind = kindOfRoute(this.route);
   protected readonly kindLabel = KIND_LABEL[this.kind];
+  /** Channels are always lines; films and series follow the remembered choice. */
+  protected readonly layout = computed(() => (this.kind === "live" ? "lines" : this.prefs.titleLayout()));
   private readonly param = toSignal(this.route.paramMap.pipe(map((params) => params.get("cat"))), {
     initialValue: this.route.snapshot.paramMap.get("cat"),
   });
@@ -146,6 +154,9 @@ export class BrowseItemsComponent {
       (categories) => this.categories.set(categories),
       (e) => console.error(e),
     );
+    // Posters need a wider column while this page shows them.
+    effect(() => this.prefs.wide.set(this.layout() === "posters"));
+    inject(DestroyRef).onDestroy(() => this.prefs.wide.set(false));
   }
 
   protected up() {

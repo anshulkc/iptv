@@ -27,8 +27,11 @@
       <ft-group [label]="labels[kind]">
         <button ftNav k="xback" [meta]="scopedTotal().toLocaleString()" (click)="search.scope.set(null)">← All results</button>
         @if (scopedTotal() > 0) {
+          @if (kind !== "live") {
+            <ft-layout-switch [layout]="scopedLayout()" (layoutChange)="prefs.setTitleLayout($event)" />
+          }
           @if (scopedLoader(); as load) {
-            <ft-virtual-collection [load]="load" layout="lines" k="x" />
+            <ft-virtual-collection [load]="load" [layout]="scopedLayout()" k="x" />
           }
         } @else {
           <p class="ft-fix">No {{ words[kind] }} match “{{ typed() }}”.</p>

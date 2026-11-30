@@ -1,10 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, inject, output } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, output } from "@angular/core";
 import { CatalogService } from "../data/catalog.service";
 import { FT_OPTIONS } from "../ft-options";
 import { CategoryMatch, Item, KIND_LABEL, KIND_WORD, MEDIA_KINDS, MediaKind, kindOf } from "../models";
 import { CollectionComponent, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { HlComponent } from "../ui/hl.component";
-import { LineComponent, NavLineComponent, itemFacts } from "../ui/items";
+import { LayoutSwitchComponent, LineComponent, NavLineComponent, itemFacts } from "../ui/items";
+import { ViewPrefsService } from "../view-prefs.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
 import { SearchService } from "./search.service";
 
@@ -30,6 +31,7 @@ interface GroupView {
     HlComponent,
     LineComponent,
     NavLineComponent,
+    LayoutSwitchComponent,
     VirtualCollectionComponent,
   ],
   templateUrl: "./search-view.component.html",
@@ -37,6 +39,7 @@ interface GroupView {
 })
 export class SearchViewComponent {
   protected search = inject(SearchService);
+  protected prefs = inject(ViewPrefsService);
   private catalog = inject(CatalogService);
   /** Leave search for a place in the browse tree (a path). */
   readonly goTo = output<string>();
@@ -92,6 +95,17 @@ export class SearchViewComponent {
     const [kind, requested] = key.split("\n") as [MediaKind, string];
     return (offset, limit, includeTotal) => this.catalog.searchRange(requested, kind, offset, limit, includeTotal);
   });
+  /** Channels are always lines; films and series follow the remembered choice. */
+  protected readonly scopedLayout = computed(() =>
+    this.search.scope() && this.search.scope() !== "live" ? this.prefs.titleLayout() : "lines",
+  );
+
+  constructor() {
+    // Posters need a wider column while the results show them.
+    effect(() => this.prefs.wide.set(!!this.search.scope() && this.scopedLayout() === "posters"));
+    inject(DestroyRef).onDestroy(() => this.prefs.wide.set(false));
+  }
+
   protected readonly scopedTotal = computed(() => {
     const kind = this.search.scope();
     const result = this.result();

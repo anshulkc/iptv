@@ -14,7 +14,9 @@ import {
 } from "@angular/core";
 import { Item } from "../models";
 import { CollectionLayout, LinesSkeletonComponent, NoticeComponent } from "./blocks";
-import { LineComponent } from "./items";
+import { DetailsService } from "../details/details.service";
+import { ItemDetailsComponent } from "../details/item-details.component";
+import { LineComponent, PosterComponent } from "./items";
 import { PagedWindow } from "./paged-window";
 
 /** Fetches a slice of the list; `total` is expected when it was asked for. */
@@ -50,7 +52,7 @@ interface Cell {
 @Component({
   selector: "ft-virtual-collection",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LineComponent, LinesSkeletonComponent, NoticeComponent],
+  imports: [LineComponent, PosterComponent, ItemDetailsComponent, LinesSkeletonComponent, NoticeComponent],
   templateUrl: "./virtual-collection.component.html",
   host: { class: "block" },
 })
@@ -64,6 +66,7 @@ export class VirtualCollectionComponent implements OnDestroy {
   readonly totalChange = output<number>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  protected readonly details = inject(DetailsService);
   private readonly probe = viewChild.required<ElementRef<HTMLElement>>("probe");
   private readonly body = viewChild<ElementRef<HTMLElement>>("body");
 
@@ -283,6 +286,16 @@ export class VirtualCollectionComponent implements OnDestroy {
         },
       );
     }
+  }
+
+  /** In the poster view: the card of this row whose details are open, if any. */
+  protected openIn(row: number): { item: Item; key: string } | null {
+    const open = this.details.open();
+    if (!open || this.layout() !== "posters") return null;
+    for (const cell of this.cells(row)) {
+      if (cell.item && this.k() + cell.item.id === open.key) return { item: open.item, key: open.key };
+    }
+    return null;
   }
 
   /** The items of one row; undefined ones are drawn as placeholders. */

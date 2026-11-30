@@ -13,6 +13,7 @@ import { Direction } from "../focus/spatial";
 import { useFtLook } from "../ft-look";
 import { SearchService } from "../search/search.service";
 import { SearchViewComponent } from "../search/search-view.component";
+import { ViewPrefsService } from "../view-prefs.service";
 import { NowPlayingComponent } from "./now-playing.component";
 
 /** How long Enter is held before the action menu opens instead of the item. */
@@ -58,6 +59,7 @@ export class ShellComponent implements OnDestroy {
   private menu = inject(ActionMenuService);
   protected details = inject(DetailsService);
   protected search = inject(SearchService);
+  protected prefs = inject(ViewPrefsService);
 
   private readonly box = viewChild.required<ElementRef<HTMLInputElement>>("q");
   private readonly scroller = viewChild.required<ElementRef<HTMLElement>>("scroller");
