@@ -1881,6 +1881,10 @@ html.ft body[data-kbd] input[data-f]:focus {
     font: 500 0.86rem var(--ft-sans);
   }
 
+  .ft-help-line .ft-raw-inline {
+    flex: 0 1 auto;
+  }
+
   .ft-help-line {
     display: flex;
     flex-wrap: wrap;

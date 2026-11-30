@@ -1,7 +1,10 @@
 <ft-group label="Downloads" [sub]="room()">
   <button ftNav k="bk" (click)="up()">← Back to your things</button>
   @if (store.summary(); as summary) {
-    <p class="ft-help ft-help-line">Saved in <span class="ft-raw ft-raw-inline">{{ summary.folder }}</span></p>
+    <p class="ft-help ft-help-line">
+      Saved in <span class="ft-raw ft-raw-inline">{{ summary.folder }}</span>
+      <button type="button" data-f data-k="openfolder" class="ft-act" (click)="store.openFolder()">{{ revealLabel }}</button>
+    </p>
   }
   @if (empty()) {
     <p class="ft-fix">Nothing is downloaded. Choose Download on a film, or beside an episode, to watch it without a connection.</p>
@@ -28,6 +31,9 @@
             <button type="button" data-f [attr.data-k]="'dp' + download.id" class="ft-act" (click)="toggle(download)">
               {{ download.state === "downloading" ? "Pause" : download.state === "paused" ? "Resume" : "Retry" }}
             </button>
+          }
+          @if (download.state === "downloading" || download.state === "paused") {
+            <button type="button" data-f [attr.data-k]="'dv' + download.id" class="ft-act" (click)="store.reveal(download)">{{ revealLabel }}</button>
           }
           <button type="button" data-f [attr.data-k]="'dc' + download.id" class="ft-act" (click)="store.cancel(download)">Cancel</button>
         </div>
@@ -65,6 +71,7 @@
         >
           Play
         </button>
+        <button type="button" data-f [attr.data-k]="'dv' + download.id" class="ft-act" (click)="store.reveal(download)">{{ revealLabel }}</button>
         <button type="button" data-f [attr.data-k]="'dd' + download.id" class="ft-act" (click)="askDelete(download)">Delete</button>
       }
     </div>

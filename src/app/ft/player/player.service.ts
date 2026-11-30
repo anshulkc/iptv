@@ -2,6 +2,7 @@ import { Injectable, inject, signal } from "@angular/core";
 import { ErrorService } from "../../error.service";
 import { invoke, save } from "../../ipc";
 import { MemoryService } from "../../memory.service";
+import { ToastService } from "../../toast/toast.service";
 import { RECORD_EXTENSION } from "../../models/extensions";
 import { getDateFormatted, sanitizeFileName } from "../../utils";
 import { Channel } from "../../models/channel";
@@ -24,6 +25,7 @@ export interface NowPlaying {
 export class PlayerService {
   private error = inject(ErrorService);
   private memory = inject(MemoryService);
+  private toast = inject(ToastService);
   private readonly current = signal<NowPlaying | null>(null);
   /** What is playing; set from the moment playback is requested. */
   readonly nowPlaying = this.current.asReadonly();
@@ -84,7 +86,9 @@ export class PlayerService {
     try {
       await invoke("play_download", { id: download.id });
     } catch (e) {
-      this.error.handleError(e, `Could not play "${download.title}"`);
+      // "The downloaded file is no longer on this computer": said as it is. It does not stream instead.
+      if (typeof e === "string" && e.trim()) this.toast.error(e);
+      else this.error.handleError(e, `Could not play "${download.title}"`);
     } finally {
       if (this.current() === entry) this.current.set(null);
     }

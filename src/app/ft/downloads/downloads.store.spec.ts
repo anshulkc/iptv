@@ -1,6 +1,7 @@
 import { TestBed } from "@angular/core/testing";
 import { ErrorService } from "../../error.service";
 import { MemoryService } from "../../memory.service";
+import { ToastService } from "../../toast/toast.service";
 import { Download } from "./downloads";
 import { DownloadsStore } from "./downloads.store";
 
@@ -14,6 +15,7 @@ describe("DownloadsStore", () => {
       providers: [
         { provide: ErrorService, useValue: { handleError: () => undefined } },
         { provide: MemoryService, useValue: { IsContainer: false, AlwaysAskSave: false } },
+        { provide: ToastService, useValue: { error: () => undefined } },
       ],
     });
     store = TestBed.inject(DownloadsStore);
@@ -57,6 +59,17 @@ describe("DownloadsStore", () => {
     expect(store.of(episode)).toBeUndefined();
     expect(store.of({ ...episode, name: "The Long Way" })?.id).toBe(7);
     expect(store.of({ id: 556, series_id: 1218, episode_num: 4, name: "x" }, 2)).toBeUndefined();
+  });
+
+  it("forgets a removed row once, however often it is told", () => {
+    store.apply(d({ id: 5, state: "done" }));
+    (store.refreshSummary as jasmine.Spy).calls.reset();
+    const forget = (store as unknown as { forget(id: number): void }).forget.bind(store);
+    forget(5);
+    forget(5);
+    forget(99);
+    expect(store.all().length).toBe(0);
+    expect(store.refreshSummary).toHaveBeenCalledTimes(1);
   });
 
   it("counts the newest download of an item downloaded twice", () => {

@@ -54,6 +54,8 @@ export class DownloadsPageComponent {
     return [download.episode_num != null ? `E${download.episode_num}` : "", download.title].filter(Boolean).join(" · ");
   }
 
+  /** What the system calls it. */
+  protected readonly revealLabel = /Mac/i.test(navigator.platform || navigator.userAgent) ? "Show in Finder" : "Show in folder";
   protected percent = percentOf;
   protected size = (download: Download) => formatBytes(download.bytes_total ?? download.bytes_done);
 

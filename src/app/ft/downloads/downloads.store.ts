@@ -3,6 +3,7 @@ import { ErrorService } from "../../error.service";
 import { invoke, listen, save } from "../../ipc";
 import { MemoryService } from "../../memory.service";
 import { Channel } from "../../models/channel";
+import { ToastService } from "../../toast/toast.service";
 import { getExtension, sanitizeFileName } from "../../utils";
 import { Download, DownloadsSummary, libraryOf, queueOf } from "./downloads";
 
@@ -19,6 +20,7 @@ const RECENT_SECONDS = 24 * 3600;
 export class DownloadsStore {
   private error = inject(ErrorService);
   private memory = inject(MemoryService);
+  private toast = inject(ToastService);
 
   private readonly byId = signal<ReadonlyMap<number, Download>>(new Map());
   /** Newest first, as the backend lists them. */
@@ -44,6 +46,8 @@ export class DownloadsStore {
   private async start() {
     try {
       await listen<Download>("downloads-changed", (event) => this.apply(event.payload));
+      // A row was removed: cancelled, deleted, or its source went. (Also done when our own cancel or delete answers; removing twice is harmless.)
+      await listen<{ id: number }>("downloads-removed", (event) => this.forget(event.payload.id));
       const list = await invoke<Download[]>("list_downloads");
       // An event that arrived meanwhile is newer than the list.
       const known = new Map(this.byId());
@@ -68,6 +72,7 @@ export class DownloadsStore {
   }
 
   private forget(id: number) {
+    if (!this.byId().has(id)) return;
     const next = new Map(this.byId());
     next.delete(id);
     this.byId.set(next);
@@ -169,11 +174,30 @@ export class DownloadsStore {
     });
   }
 
+  /** Shows the file in the system's file manager; an unfinished download shows its partial file. */
+  reveal(download: Download) {
+    return this.run("Could not show the file", () => invoke<void>("reveal_download", { id: download.id }));
+  }
+
+  openFolder() {
+    return this.run("Could not open the downloads folder", () => invoke<void>("open_downloads_folder"));
+  }
+
   private async run(message: string, work: () => Promise<void>) {
     try {
       await work();
     } catch (e) {
-      this.error.handleError(e, message);
+      this.say(e, message);
     }
+  }
+
+  /**
+   * The backend's refusals are written for the user ("That file is already
+   * used by another download"), so they are shown as they are; anything
+   * else gets the general message with its details behind a click.
+   */
+  say(e: unknown, message: string) {
+    if (typeof e === "string" && e.trim() && e.length < 200) this.toast.error(e);
+    else this.error.handleError(e, message);
   }
 }
