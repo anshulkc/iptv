@@ -54,7 +54,17 @@ const RETRY_DELAYS: [Duration; 5] = [
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_USER_AGENT: &str = "Fred TV";
 
-type Emit = Box<dyn Fn(&Download) + Send + Sync>;
+/// Event sent when a download was removed from the library, with
+/// `{ "id": <download id> }` as payload.
+pub const REMOVED_EVENT: &str = "downloads-removed";
+
+/// What the interface is told.
+enum Notice<'a> {
+    Changed(&'a Download),
+    Removed(i64),
+}
+
+type Emit = Box<dyn Fn(Notice) + Send + Sync>;
 
 /// Why the running transfer was told to stop. Without a reason it was evicted
 /// from its stream slot by a playback.
@@ -128,7 +138,16 @@ impl Engine {
         if let Ok(emit) = self.emit.lock()
             && let Some(emit) = emit.as_ref()
         {
-            emit(download);
+            emit(Notice::Changed(download));
+        }
+    }
+
+    /// Tells the interface that download `id` is no longer in the library.
+    pub(crate) fn removed(&self, id: i64) {
+        if let Ok(emit) = self.emit.lock()
+            && let Some(emit) = emit.as_ref()
+        {
+            emit(Notice::Removed(id));
         }
     }
 
@@ -192,8 +211,11 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
     }
     let emitter = app.clone();
     if let Ok(mut emit) = engine.emit.lock() {
-        *emit = Some(Box::new(move |download| {
-            let _ = emitter.emit(CHANGED_EVENT, download);
+        *emit = Some(Box::new(move |notice| {
+            let _ = match notice {
+                Notice::Changed(download) => emitter.emit(CHANGED_EVENT, download),
+                Notice::Removed(id) => emitter.emit(REMOVED_EVENT, serde_json::json!({ "id": id })),
+            };
         }));
     }
     match sql::get_conn().and_then(|conn| super::requeue_interrupted(&conn)) {
@@ -352,7 +374,9 @@ fn record(
         (Outcome::Done(bytes), _) => super::mark_done(&conn, id, bytes, super::now())?,
         (_, Some(Stop::Cancel)) => {
             let _ = std::fs::remove_file(download.part_path());
-            super::delete_row(&conn, id)?;
+            if super::delete_row(&conn, id)? {
+                engine.removed(id);
+            }
             return Ok(());
         }
         (Outcome::Failed(error), _) => super::set_state(&conn, id, FAILED, None, Some(&error))?,
@@ -731,7 +755,10 @@ async fn remove_unfinished(engine: &Engine, download: &Download) -> Result<()> {
     // When it is the running transfer, the worker lets go of the file first.
     wait_stopped(engine.stop_active(Some(download.id), None, Stop::Cancel)).await;
     let _ = std::fs::remove_file(download.part_path());
-    super::delete_row(&*sql::get_conn()?, download.id)?;
+    // Already gone when it was the running transfer: the worker removed it.
+    if super::delete_row(&*sql::get_conn()?, download.id)? {
+        engine.removed(download.id);
+    }
     engine.wake();
     Ok(())
 }
@@ -761,7 +788,10 @@ pub async fn delete(state: &State<'_, Mutex<AppState>>, id: i64, delete_file: bo
             Err(e) => return Err(e).context("Could not delete the file"),
         }
     }
-    super::delete_row(&*sql::get_conn()?, id)
+    if super::delete_row(&*sql::get_conn()?, id)? {
+        engine.removed(id);
+    }
+    Ok(())
 }
 
 /// A source is being deleted: its unfinished downloads go with it, its
@@ -772,6 +802,7 @@ pub async fn remove_source(state: &State<'_, Mutex<AppState>>, source_id: i64) -
     let removed = super::remove_source(&*sql::get_conn()?, source_id)?;
     for download in removed {
         let _ = std::fs::remove_file(download.part_path());
+        engine.removed(download.id);
     }
     engine.wake();
     Ok(())
@@ -795,6 +826,96 @@ pub async fn playable(state: &State<'_, Mutex<AppState>>, id: i64) -> Result<Dow
         bail!("The downloaded file is no longer on this computer");
     }
     Ok(current)
+}
+
+/// The program and arguments that show `target` in the system's file
+/// manager. `select`: highlight the file itself; otherwise `target` is a
+/// folder to open. The path is always one whole argument, never part of a
+/// shell command line.
+fn file_manager_command(
+    os: &str,
+    target: &Path,
+    select: bool,
+) -> (String, Vec<std::ffi::OsString>) {
+    let path = target.as_os_str().to_owned();
+    match (os, select) {
+        ("macos", true) => ("open".into(), vec!["-R".into(), path]),
+        ("macos", false) => ("open".into(), vec![path]),
+        ("windows", true) => {
+            // explorer takes the switch and the path as one argument.
+            let mut argument = std::ffi::OsString::from("/select,");
+            argument.push(&path);
+            ("explorer".into(), vec![argument])
+        }
+        ("windows", false) => ("explorer".into(), vec![path]),
+        // No common way to select a file: open the folder that holds it.
+        (_, true) => {
+            let folder = target.parent().unwrap_or(target).as_os_str().to_owned();
+            ("xdg-open".into(), vec![folder])
+        }
+        (_, false) => ("xdg-open".into(), vec![path]),
+    }
+}
+
+#[cfg(test)]
+pub(crate) static LAUNCHED: StdMutex<Vec<(String, Vec<std::ffi::OsString>)>> =
+    StdMutex::new(Vec::new());
+
+/// Tests record what would be launched instead of opening windows.
+#[cfg(test)]
+async fn launch(program: String, arguments: Vec<std::ffi::OsString>) -> Result<()> {
+    LAUNCHED.lock().unwrap().push((program, arguments));
+    Ok(())
+}
+
+#[cfg(not(test))]
+async fn launch(program: String, arguments: Vec<std::ffi::OsString>) -> Result<()> {
+    // explorer reports failure even when it worked, so only a program that
+    // cannot be started at all is an error.
+    let mut child = tokio::process::Command::new(&program)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("Could not start {program}"))?;
+    tauri::async_runtime::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
+/// What to show for `download` in the file manager: its file, else its
+/// partial file, else the folder it is (or would be) in.
+fn reveal_target(download: &Download) -> Result<(std::path::PathBuf, bool)> {
+    let file = Path::new(&download.path);
+    if file.exists() {
+        return Ok((file.to_path_buf(), true));
+    }
+    let part = download.part_path();
+    if part.exists() {
+        return Ok((part, true));
+    }
+    match file.parent().filter(|folder| folder.is_dir()) {
+        Some(folder) => Ok((folder.to_path_buf(), false)),
+        None => bail!("The folder of this download no longer exists"),
+    }
+}
+
+/// Shows the file of download `id` in the system's file manager.
+pub async fn reveal(id: i64) -> Result<()> {
+    let download = super::get(&*sql::get_conn()?, id)?;
+    let (target, select) = reveal_target(&download)?;
+    let (program, arguments) = file_manager_command(std::env::consts::OS, &target, select);
+    launch(program, arguments).await
+}
+
+/// Opens the folder downloads go to by default.
+pub async fn open_folder() -> Result<()> {
+    let folder = super::default_folder()?;
+    std::fs::create_dir_all(&folder).context("Could not create the downloads folder")?;
+    let (program, arguments) = file_manager_command(std::env::consts::OS, &folder, false);
+    launch(program, arguments).await
 }
 
 /// Whether `id` is the download being transferred right now.

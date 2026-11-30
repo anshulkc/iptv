@@ -142,7 +142,9 @@ pub fn run() {
             retry_download,
             cancel_download,
             delete_download,
-            play_download
+            play_download,
+            reveal_download,
+            open_downloads_folder
         ])
         .setup(|app| {
             app.manage(Mutex::new(AppState {
@@ -475,6 +477,22 @@ async fn play_download(id: i64, state: State<'_, Mutex<AppState>>) -> Result<(),
     let result = mpv::play_download(download, state).await;
     history::finish_event(event, started.elapsed().as_secs(), result.is_err());
     result.map_err(map_err_frontend)
+}
+
+/// Shows a download's file in the system's file manager.
+#[tauri::command]
+async fn reveal_download(id: i64) -> Result<(), String> {
+    downloads::engine::reveal(id)
+        .await
+        .map_err(map_err_frontend)
+}
+
+/// Opens the folder `downloads_summary` reports.
+#[tauri::command]
+async fn open_downloads_folder() -> Result<(), String> {
+    downloads::engine::open_folder()
+        .await
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command]

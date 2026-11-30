@@ -74,6 +74,8 @@ fn app() -> (tauri::App<MockRuntime>, Webview) {
             cancel_download,
             delete_download,
             play_download,
+            reveal_download,
+            open_downloads_folder,
             is_container,
             get_epg_ids,
             get_live_preferences,
@@ -2758,6 +2760,13 @@ fn offline_downloads_use_the_agreed_arguments_and_shapes() {
 
     // A real transfer from a server on this machine.
     downloads::engine::start(app.handle().clone());
+    let removed = Arc::new(StdMutex::new(Vec::<Value>::new()));
+    let sink = removed.clone();
+    app.listen_any("downloads-removed", move |event| {
+        sink.lock()
+            .unwrap()
+            .push(serde_json::from_str(event.payload()).unwrap());
+    });
     let queued = ok(&webview, "enqueue_download", json!({ "channelId": film }));
     let id = queued["id"].as_i64().unwrap();
     let expected_path = dir.join("EN - Solo Film - 2001.mp4");
@@ -2795,6 +2804,24 @@ fn offline_downloads_use_the_agreed_arguments_and_shapes() {
     #[cfg(unix)]
     assert!(summary["free_bytes"].as_u64().unwrap() > 0);
 
+    // `reveal_download { id }` and `open_downloads_folder` hand the path to
+    // the system's file manager as an argument (recorded here, not run).
+    downloads::engine::LAUNCHED.lock().unwrap().clear();
+    assert_eq!(
+        ok(&webview, "reveal_download", json!({ "id": id })),
+        Value::Null
+    );
+    assert_eq!(
+        ok(&webview, "open_downloads_folder", json!({})),
+        Value::Null
+    );
+    let launched = downloads::engine::LAUNCHED.lock().unwrap().clone();
+    assert_eq!(launched.len(), 2);
+    assert_eq!(launched[0].1.last().unwrap(), expected_path.as_os_str());
+    assert_eq!(launched[1].1.last().unwrap(), dir.as_os_str());
+    let error = body_error(&webview, "reveal_download", json!({ "id": 987_654_321 }));
+    assert!(error.contains("no longer exists"), "{error}");
+
     // `play_download { id }` would start a player for a finished download;
     // here it only has to reach its body.
     let error = body_error(&webview, "play_download", json!({ "id": 987_654_321 }));
@@ -2813,6 +2840,8 @@ fn offline_downloads_use_the_agreed_arguments_and_shapes() {
     );
     assert!(!expected_path.exists());
     assert_eq!(ok(&webview, "list_downloads", json!({})), json!([]));
+    // `downloads-removed` carries `{ id }` and nothing else
+    assert_eq!(*removed.lock().unwrap(), [json!({ "id": id })]);
 
     conn.execute("DELETE FROM settings WHERE key = 'recordingPath'", [])
         .unwrap();
