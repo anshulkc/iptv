@@ -95,7 +95,11 @@ export class ItemActionsService {
         );
       }
     }
-    const family = event?.slot.replace(/\s*\d+\s*$/, "").trim();
+    // The backend's rule: the slot without its all-digit words ("UFC 310 PRELIMS" is "UFC PRELIMS").
+    const family = event?.slot
+      .split(/\s+/)
+      .filter((word) => word && !/^\d+$/.test(word))
+      .join(" ");
     if (family) {
       const followed = this.livePrefs.followsFamily(family);
       actions.push({

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, injec
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
-import { BrowseSelection, CatalogService, Category, EventFamily } from "../data/catalog.service";
+import { BrowseSelection, CatalogService, Category, EventFamily, LetterOffset } from "../data/catalog.service";
 import { Item, KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
 import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { NavLineComponent } from "../ui/items";
@@ -199,10 +199,10 @@ export class BrowseCategoriesComponent {
   template: `
     <ft-group [label]="title()" [sub]="countLine()">
       <button ftNav k="bk" (click)="up()">← {{ kindLabel() }} by category</button>
-      @if ((total() ?? 0) > 60 && letters(); as letters) {
+      @if ((total() ?? 0) > 60 && letters().length > 1) {
         <div class="ft-az" role="group" aria-label="Jump to a letter">
-          @for (letter of letters; track letter) {
-            <button type="button" data-f [attr.data-k]="'az' + letter" class="ft-kn" [disabled]="jumping()" (click)="jump(letter)">{{ letter }}</button>
+          @for (entry of letters(); track entry.letter) {
+            <button type="button" data-f [attr.data-k]="'az' + entry.letter" class="ft-kn" (click)="jump(entry.offset)">{{ entry.letter }}</button>
           }
         </div>
       }
@@ -248,7 +248,12 @@ export class BrowseItemsComponent {
     const kind = this.kind();
     const selection = this.selection();
     const filters = this.filters.itemFilters();
-    return (offset, limit, includeTotal) => this.catalog.browseRange(kind, selection, offset, limit, includeTotal, filters);
+    return async (offset, limit, includeTotal) => {
+      const range = await this.catalog.browseRange(kind, selection, offset, limit, includeTotal, filters);
+      // They come with the first page of a listing, once.
+      if (includeTotal) this.letters.set(range.letters ?? []);
+      return range;
+    };
   });
   private readonly categories = signal<Category[]>([]);
   protected readonly total = signal<number | null>(null);
@@ -265,22 +270,12 @@ export class BrowseItemsComponent {
     if (total === null) return "";
     return `${total.toLocaleString()} ${this.kind() === "live" ? (total === 1 ? "entry" : "entries") : total === 1 ? "title" : "titles"}`;
   });
-  /** Films and series are listed by name, so a letter can be jumped to. */
-  protected readonly letters = computed(() => (this.kind() === "live" ? null : "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")));
-  protected readonly jumping = signal(false);
+  /** The initials present in this list and where each begins; only these are offered. */
+  protected readonly letters = signal<LetterOffset[]>([]);
   private readonly list = viewChild<VirtualCollectionComponent>("list");
 
-  protected async jump(letter: string) {
-    const total = this.total();
-    if (!total || this.jumping()) return;
-    this.jumping.set(true);
-    try {
-      const offset = await this.catalog.letterOffset(this.kind(), this.selection(), letter, total, this.filters.itemFilters());
-      this.list()?.scrollToIndex(offset);
-    } catch (e) {
-      console.error(e);
-    }
-    this.jumping.set(false);
+  protected jump(offset: number) {
+    this.list()?.scrollToIndex(offset);
   }
 
   constructor() {

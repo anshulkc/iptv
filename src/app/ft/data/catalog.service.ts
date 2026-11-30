@@ -93,7 +93,22 @@ export type BrowseSelection = "*" | "fav" | number;
 export interface ItemRange {
   items: Item[];
   total?: number;
+  /** Where each initial begins in the list, in list order; with the first page of a list sorted by title. */
+  letters?: LetterOffset[];
 }
+
+/** "#" stands for digits; initials outside A to Z come after "Z" as their own entries. */
+export interface LetterOffset {
+  letter: string;
+  offset: number;
+}
+
+/**
+ * Title A to Z: numbers first, then letters ignoring a leading article.
+ * Lists shown "A to Z" use this; sorts 0 and 1 (by the provider's raw name)
+ * are for the classic interface only.
+ */
+const BROWSE_SORT_TITLE = 3;
 
 const BROWSE_VIEW_ALL = 0;
 const BROWSE_VIEW_FAVORITES = 1;
@@ -116,6 +131,7 @@ interface BrowseRequest {
   quality?: string[];
   event_states?: ("live" | "upcoming" | "ended" | "empty")[];
   include_facets?: boolean;
+  include_letter_offsets?: boolean;
 }
 
 interface RawFacets {
@@ -126,6 +142,7 @@ interface RawFacets {
 
 interface BrowsePage {
   facets?: RawFacets;
+  letter_offsets?: LetterOffset[];
   total?: number;
   corrected_from?: string;
   offset: number;
@@ -365,14 +382,16 @@ export class CatalogService {
       media_types: [KIND_TO_MEDIA_TYPE[kind]],
       view: selection === "fav" ? BROWSE_VIEW_FAVORITES : BROWSE_VIEW_ALL,
       group_id: typeof selection === "number" ? selection : null,
-      sort: kind === "live" ? SortType.provider : SortType.alphabeticalAscending,
+      sort: kind === "live" ? SortType.provider : BROWSE_SORT_TITLE,
       offset,
       limit,
       include_total: includeTotal,
       collapse_variants: true,
     };
+    // With the first request of a listing only, never per page.
+    if (includeTotal && kind !== "live") request.include_letter_offsets = true;
     const page = await invoke<BrowsePage>("browse", { request });
-    return { items: page.items ?? [], total: page.total };
+    return { items: page.items ?? [], total: page.total, letters: page.letter_offsets };
   }
 
   /**
@@ -400,30 +419,6 @@ export class CatalogService {
     };
     const page = await invoke<BrowsePage>("browse", { request });
     return { items: page.items ?? [], total: page.total };
-  }
-
-  /**
-   * Where titles starting with `letter` begin in a list sorted by name: found
-   * by halving the list, one row per step (about a dozen small requests),
-   * since the backend has no command for it yet.
-   */
-  async letterOffset(kind: MediaKind, selection: BrowseSelection, letter: string, total: number, filters?: ItemFilters): Promise<number> {
-    const key = (title: string) =>
-      title
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .trim()
-        .toUpperCase();
-    let low = 0;
-    let high = total;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      const { items } = await this.browseRange(kind, selection, middle, 1, false, filters);
-      const title = key(items[0]?.title ?? items[0]?.name ?? "");
-      if (!title || title.localeCompare(letter, undefined, { sensitivity: "base" }) < 0) low = middle + 1;
-      else high = middle;
-    }
-    return low;
   }
 
   private facetCache = new Map<string, Promise<Facets>>();
