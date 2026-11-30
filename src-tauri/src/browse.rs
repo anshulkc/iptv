@@ -10,10 +10,13 @@ use serde::{Deserialize, Serialize};
 use crate::search_text::{self, NameParts, SearchQuery};
 use crate::sql::{self, ChannelMatch};
 use crate::types::Channel;
+use crate::{sort_type, view_type};
 
 /// Items per media type returned by `search_grouped` when the caller does
 /// not say.
 const DEFAULT_GROUP_LIMIT: u32 = 12;
+/// Items per `browse` page when the caller does not say.
+const DEFAULT_PAGE_LIMIT: u32 = 60;
 /// Upper bound for any caller-supplied page size.
 const MAX_LIMIT: u32 = 200;
 /// Live, movies, series: the order groups are returned in.
@@ -255,6 +258,250 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
         }
     }
     Ok(result)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_sort() -> u8 {
+    sort_type::PROVIDER
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BrowseRequest {
+    pub source_ids: Vec<i64>,
+    /// Media types to list (0 live, 1 movie, 2 series). One type per list is
+    /// the fast path.
+    pub media_types: Vec<u8>,
+    /// 0 everything (default), 1 favorites, 3 history.
+    #[serde(default)]
+    pub view: u8,
+    /// Only this category.
+    #[serde(default)]
+    pub group_id: Option<i64>,
+    /// Only rows matching this text, ordered by relevance.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// 0 name A-Z, 1 name Z-A, 2 provider order (default). Ignored by the
+    /// history view (most recent first); breaks ties when `query` is set.
+    #[serde(default = "default_sort")]
+    pub sort: u8,
+    /// Rows to skip (default 0).
+    #[serde(default)]
+    pub offset: u64,
+    /// Rows to return (default 60, at most 200).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Set to false on follow-up pages to skip the count (default true).
+    #[serde(default = "default_true")]
+    pub include_total: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowsePage {
+    /// Rows in the whole listing; absent when `include_total` was false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    pub offset: u64,
+    pub items: Vec<Item>,
+}
+
+/// The pieces of one listing statement.
+struct Listing {
+    /// `INDEXED BY ...` or empty.
+    index_hint: &'static str,
+    /// WHERE terms, joined with AND.
+    conditions: Vec<String>,
+    values: Vec<Value>,
+    order: String,
+    order_values: Vec<Value>,
+    /// Page through a covering index and fetch only the returned rows.
+    covering: bool,
+}
+
+impl Listing {
+    fn where_sql(&self) -> String {
+        self.conditions.join("\n            AND ")
+    }
+
+    fn page(&self, conn: &Connection, offset: u64, limit: u32) -> Result<Vec<Item>> {
+        let statement = if self.covering {
+            // The inner query only reads the index; `c.` qualifies the same
+            // ORDER BY for the handful of rows that are returned.
+            let outer_order = self.order.replace("name", "c.name").replace("id", "c.id");
+            format!(
+                r#"
+            SELECT c.* FROM (
+                SELECT id FROM channels {hint}
+                WHERE {conditions}
+                ORDER BY {order}
+                LIMIT ? OFFSET ?
+            ) page
+            JOIN channels c ON c.id = page.id
+            ORDER BY {outer_order}"#,
+                hint = self.index_hint,
+                conditions = self.where_sql(),
+                order = self.order,
+            )
+        } else {
+            format!(
+                r#"
+            SELECT * FROM channels {hint}
+            WHERE {conditions}
+            ORDER BY {order}
+            LIMIT ? OFFSET ?"#,
+                hint = self.index_hint,
+                conditions = self.where_sql(),
+                order = self.order,
+            )
+        };
+        let mut params = self.values.clone();
+        params.extend(self.order_values.iter().cloned());
+        params.push(Value::Integer(limit.into()));
+        params.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+        let mut stmt = conn.prepare_cached(&statement)?;
+        let items = stmt
+            .query_map(params_from_iter(params), sql::row_to_channel)?
+            .map(|channel| channel.map(Item::new))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(items)
+    }
+
+    fn total(&self, conn: &Connection) -> Result<u64> {
+        let statement = format!(
+            "SELECT COUNT(*) FROM channels {} WHERE {}",
+            self.index_hint,
+            self.where_sql()
+        );
+        let mut stmt = conn.prepare_cached(&statement)?;
+        Ok(stmt.query_row(params_from_iter(self.values.iter()), |row| row.get(0))?)
+    }
+}
+
+fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
+    if request.media_types.is_empty()
+        || request
+            .media_types
+            .iter()
+            .any(|media_type| !MEDIA_TYPES.contains(media_type))
+    {
+        bail!("Invalid media types {:?}", request.media_types);
+    }
+    let descending = request.sort == sort_type::ALPHABETICAL_DESC;
+    let direction = if descending { "DESC" } else { "ASC" };
+    let by_name = request.sort != sort_type::PROVIDER;
+
+    let mut listing = Listing {
+        index_hint: "",
+        conditions: Vec::new(),
+        values: Vec::new(),
+        order: if by_name {
+            format!("name {direction}, id {direction}")
+        } else {
+            "id ASC".to_string()
+        },
+        order_values: Vec::new(),
+        covering: false,
+    };
+    // The index hints are needed because the statistics left by an import
+    // (no favorites, nothing hidden) make the planner pick full scans.
+    match request.view {
+        view_type::ALL => {
+            listing.conditions.push(LISTABLE.to_string());
+            if request.group_id.is_some() {
+                listing.index_hint = "INDEXED BY index_channel_group_id";
+            } else {
+                listing.covering = true;
+                listing.index_hint = if by_name {
+                    "INDEXED BY index_channels_browse_name"
+                } else {
+                    "INDEXED BY index_channels_browse_id"
+                };
+            }
+        }
+        view_type::FAVORITES => {
+            listing.index_hint = "INDEXED BY index_channel_favorite";
+            listing
+                .conditions
+                .push("favorite = 1 AND url IS NOT NULL AND hidden = 0".to_string());
+        }
+        view_type::HISTORY => {
+            listing.index_hint = "INDEXED BY index_channels_last_watched";
+            listing
+                .conditions
+                .push("last_watched IS NOT NULL AND url IS NOT NULL AND hidden = 0".to_string());
+            listing.order = "last_watched DESC, id DESC".to_string();
+        }
+        other => bail!("Invalid view {other}"),
+    }
+    listing.conditions.push(format!(
+        "media_type IN ({})",
+        sql::generate_placeholders(request.media_types.len())
+    ));
+    listing.values.extend(int_values(&request.media_types));
+    listing.conditions.push(format!(
+        "source_id IN ({})",
+        sql::generate_placeholders(request.source_ids.len())
+    ));
+    listing.values.extend(int_values(&request.source_ids));
+    if let Some(group_id) = request.group_id {
+        listing.conditions.push("group_id = ?".to_string());
+        listing.values.push(Value::Integer(group_id));
+    }
+
+    let query = request.query.as_deref().unwrap_or_default().trim();
+    if !query.is_empty() {
+        let matcher = ChannelMatch::new(conn, query, false, false);
+        listing
+            .conditions
+            .push(format!("({})", matcher.where_sql()));
+        listing.values.extend(matcher.where_values());
+        if let Some(rank) = matcher.rank_order_sql() {
+            // Relevance first; the requested sort only breaks ties.
+            listing.order = if by_name {
+                format!("{rank}, name {direction}, id ASC")
+            } else {
+                format!("{rank}, id ASC")
+            };
+            listing.order_values = matcher.rank_order_values();
+        }
+        // The text match decides which rows to read, not a listing index.
+        listing.covering = false;
+        if request.view == view_type::ALL && request.group_id.is_none() {
+            listing.index_hint = "";
+        }
+    }
+    Ok(listing)
+}
+
+/// One window of a listing (a media type, a category, favorites, history or
+/// the matches of a text query) addressed by offset, with the size of the
+/// whole listing so the UI can draw a real scrollbar.
+pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
+    let limit = request
+        .limit
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+        .clamp(1, MAX_LIMIT);
+    if request.source_ids.is_empty() {
+        return Ok(BrowsePage {
+            total: request.include_total.then_some(0),
+            offset: request.offset,
+            items: Vec::new(),
+        });
+    }
+    let mut conn = sql::get_conn()?;
+    let listing = listing(&mut conn, &request)?;
+    let items = listing.page(&conn, request.offset, limit)?;
+    let total = match request.include_total {
+        true => Some(listing.total(&conn)?),
+        false => None,
+    };
+    Ok(BrowsePage {
+        total,
+        offset: request.offset,
+        items,
+    })
 }
 
 /// How well a folded category name matches the query; lower is better.
@@ -711,6 +958,413 @@ mod test_browse {
                 result.top.as_ref().map(|t| t.channel.name.as_str()),
                 result.query,
                 result.corrected_from,
+            );
+        }
+    }
+
+    fn browse_request(source_id: i64, media_types: &[u8]) -> BrowseRequest {
+        BrowseRequest {
+            source_ids: vec![source_id],
+            media_types: media_types.to_vec(),
+            view: view_type::ALL,
+            group_id: None,
+            query: None,
+            sort: sort_type::PROVIDER,
+            offset: 0,
+            limit: None,
+            include_total: true,
+        }
+    }
+
+    #[test]
+    fn browse_lists_a_media_type_with_total_and_offsets() {
+        let _guard = db_test();
+        let source_id = seed_catalog("browse-list");
+        let live = browse(browse_request(source_id, &[0])).unwrap();
+        assert_eq!(live.total, Some(18));
+        assert_eq!(live.items.len(), 18);
+        assert_eq!(live.offset, 0);
+        assert_eq!(live.items[0].channel.name, "##### ESPN PLUS #####");
+        assert_eq!(live.items[17].channel.name, "ES - 100% NEWS");
+
+        // A window in the middle, in provider order.
+        let window = browse(BrowseRequest {
+            offset: 5,
+            limit: Some(3),
+            include_total: false,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(window.total, None);
+        assert_eq!(window.offset, 5);
+        assert_eq!(names(&window.items), names(&live.items[5..8]),);
+        // Past the end.
+        let past = browse(BrowseRequest {
+            offset: 500,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!((past.total, past.items.len()), (Some(18), 0));
+
+        // By name, both directions; pages line up with the full list.
+        let az = browse(BrowseRequest {
+            sort: sort_type::ALPHABETICAL_ASC,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(az.total, Some(5));
+        let mut expected: Vec<String> = az.items.iter().map(|i| i.channel.name.clone()).collect();
+        expected.sort();
+        assert_eq!(names(&az.items), expected);
+        let za = browse(BrowseRequest {
+            sort: sort_type::ALPHABETICAL_DESC,
+            offset: 1,
+            limit: Some(2),
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        expected.reverse();
+        assert_eq!(names(&za.items), expected[1..3]);
+
+        // Several media types at once.
+        let all = browse(browse_request(source_id, &[0, 1, 2])).unwrap();
+        assert_eq!(all.total, Some(23));
+        let ids: Vec<i64> = all.items.iter().map(|i| i.channel.id.unwrap()).collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn browse_leaves_out_hidden_rows_and_episodes() {
+        let _guard = db_test();
+        let source_id = seed_catalog("browse-hidden");
+        let conn = sql::get_conn().unwrap();
+        conn.execute(
+            "UPDATE channels SET hidden = 1 WHERE source_id = ? AND name = 'DE - Es - 2017'",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE channels SET series_id = 5 WHERE source_id = ? AND name = 'EAR - John Wick - 2014 [4K]'",
+            params![source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let movies = browse(browse_request(source_id, &[1])).unwrap();
+        assert_eq!(movies.total, Some(3));
+        assert_eq!(movies.items.len(), 3);
+        assert!(!names(&movies.items).contains(&"DE - Es - 2017"));
+    }
+
+    #[test]
+    fn browse_lists_a_category() {
+        let _guard = db_test();
+        let source_id = seed_catalog("browse-category");
+        let (sports, action, _) = seed_categories(source_id);
+        let page = browse(BrowseRequest {
+            group_id: Some(sports),
+            sort: sort_type::ALPHABETICAL_ASC,
+            limit: Some(4),
+            ..browse_request(source_id, &[0, 1, 2])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(9));
+        assert_eq!(
+            names(&page.items),
+            vec![
+                "##### ESPN PLUS #####",
+                "SAF - ESPN2 HD",
+                "US - ESPN 2 HD ◉",
+                "US - ESPN HD ◉"
+            ]
+        );
+        let page = browse(BrowseRequest {
+            group_id: Some(action),
+            offset: 3,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!((page.total, page.items.len()), (Some(5), 2));
+        // Wrong media type for the category: nothing.
+        let page = browse(BrowseRequest {
+            group_id: Some(action),
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!((page.total, page.items.len()), (Some(0), 0));
+    }
+
+    #[test]
+    fn browse_lists_favorites_and_history() {
+        let _guard = db_test();
+        let source_id = seed_catalog("browse-views");
+        let conn = sql::get_conn().unwrap();
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name IN ('UK - BBC TWO FHD', 'US - ESPN HD ◉', 'DE - Es - 2017')",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE channels SET last_watched = 100 WHERE source_id = ? AND name = 'US - NETFLIX 4K'",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE channels SET last_watched = 200, series_id = 9 WHERE source_id = ? AND name = 'EAR - John Wick - 2014 [4K]'",
+            params![source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let favorites = browse(BrowseRequest {
+            view: view_type::FAVORITES,
+            sort: sort_type::ALPHABETICAL_ASC,
+            ..browse_request(source_id, &[0, 1, 2])
+        })
+        .unwrap();
+        assert_eq!(favorites.total, Some(3));
+        assert_eq!(
+            names(&favorites.items),
+            vec!["DE - Es - 2017", "UK - BBC TWO FHD", "US - ESPN HD ◉"]
+        );
+        let live_favorites = browse(BrowseRequest {
+            view: view_type::FAVORITES,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(live_favorites.total, Some(2));
+
+        // History: most recent first, and watched episodes are included.
+        let history = browse(BrowseRequest {
+            view: view_type::HISTORY,
+            ..browse_request(source_id, &[0, 1, 2])
+        })
+        .unwrap();
+        assert_eq!(history.total, Some(2));
+        assert_eq!(
+            names(&history.items),
+            vec!["EAR - John Wick - 2014 [4K]", "US - NETFLIX 4K"]
+        );
+    }
+
+    #[test]
+    fn browse_with_a_query_pages_ranked_matches() {
+        let _guard = db_test();
+        let source_id = seed_catalog("browse-query");
+        let request = BrowseRequest {
+            query: Some("espn".to_string()),
+            ..browse_request(source_id, &[0])
+        };
+        let all = browse(request.clone()).unwrap();
+        assert_eq!(all.total, Some(9));
+        assert_eq!(all.items[0].channel.name, "US - ESPN HD ◉");
+        assert_eq!(all.items[8].channel.name, "##### ESPN PLUS #####");
+        let window = browse(BrowseRequest {
+            offset: 2,
+            limit: Some(3),
+            ..request.clone()
+        })
+        .unwrap();
+        assert_eq!(names(&window.items), names(&all.items[2..5]));
+        // Same order as the grouped search shows for that media type.
+        let grouped = search_grouped(GroupedSearchRequest {
+            scope: Some(0),
+            limit: Some(9),
+            ..self::request(source_id, "espn")
+        })
+        .unwrap();
+        assert_eq!(names(&grouped.groups[0].items), names(&all.items));
+        // Typos and favorites combine with the query.
+        let typo = browse(BrowseRequest {
+            query: Some("jonh wick".to_string()),
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(typo.total, Some(3));
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name = 'SAF - ESPN2 HD'",
+                params![source_id],
+            )
+            .unwrap();
+        let favorite = browse(BrowseRequest {
+            view: view_type::FAVORITES,
+            ..request
+        })
+        .unwrap();
+        assert_eq!(names(&favorite.items), vec!["SAF - ESPN2 HD"]);
+    }
+
+    #[test]
+    fn browse_validates_its_input() {
+        let _guard = db_test();
+        let source_id = seed_catalog("browse-input");
+        assert!(browse(browse_request(source_id, &[])).is_err());
+        assert!(browse(browse_request(source_id, &[4])).is_err());
+        assert!(
+            browse(BrowseRequest {
+                view: 9,
+                ..browse_request(source_id, &[0])
+            })
+            .is_err()
+        );
+        let none = browse(BrowseRequest {
+            source_ids: vec![],
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!((none.total, none.items.len()), (Some(0), 0));
+        // Only the required fields.
+        let parsed: BrowseRequest =
+            serde_json::from_str(r#"{"source_ids":[1],"media_types":[1]}"#).unwrap();
+        assert_eq!(
+            (
+                parsed.view,
+                parsed.sort,
+                parsed.offset,
+                parsed.limit,
+                parsed.include_total
+            ),
+            (0, sort_type::PROVIDER, 0, None, true)
+        );
+        let json = serde_json::to_value(browse(browse_request(source_id, &[2])).unwrap()).unwrap();
+        assert_eq!(json["total"], 0);
+        assert_eq!(json["offset"], 0);
+        assert!(json["items"].as_array().unwrap().is_empty());
+    }
+
+    /// Manual timing against a COPY of a real database:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_browse_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_browse_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        let base = |media_types: &[u8]| BrowseRequest {
+            source_ids: source_ids.clone(),
+            ..browse_request(0, media_types)
+        };
+        let group_id: Option<i64> = sql::get_conn()
+            .unwrap()
+            .query_row(
+                "SELECT group_id FROM channels WHERE group_id IS NOT NULL GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let by_name = |r: BrowseRequest| BrowseRequest {
+            sort: sort_type::ALPHABETICAL_ASC,
+            ..r
+        };
+        let at = |r: BrowseRequest, offset: u64| BrowseRequest { offset, ..r };
+        let no_total = |r: BrowseRequest| BrowseRequest {
+            include_total: false,
+            ..r
+        };
+        let cases: Vec<(&str, BrowseRequest)> = vec![
+            ("live, provider, first page + total", base(&[0])),
+            ("movies, provider, first page + total", base(&[1])),
+            (
+                "movies, provider, offset 160000",
+                no_total(at(base(&[1]), 160_000)),
+            ),
+            ("movies, by name, first page + total", by_name(base(&[1]))),
+            (
+                "movies, by name, offset 80000",
+                no_total(at(by_name(base(&[1])), 80_000)),
+            ),
+            (
+                "movies, by name, offset 160000",
+                no_total(at(by_name(base(&[1])), 160_000)),
+            ),
+            (
+                "movies, Z-A, offset 160000",
+                no_total(at(
+                    BrowseRequest {
+                        sort: sort_type::ALPHABETICAL_DESC,
+                        ..base(&[1])
+                    },
+                    160_000,
+                )),
+            ),
+            (
+                "series, by name, offset 50000 + total",
+                at(by_name(base(&[2])), 50_000),
+            ),
+            (
+                "all types, provider, offset 240000",
+                no_total(at(base(&[0, 1, 2]), 240_000)),
+            ),
+            (
+                "all types, by name, offset 240000",
+                no_total(at(by_name(base(&[0, 1, 2])), 240_000)),
+            ),
+            ("all types, total only page 1", base(&[0, 1, 2])),
+            (
+                "largest category, by name + total",
+                by_name(BrowseRequest {
+                    group_id,
+                    ..base(&[0, 1, 2])
+                }),
+            ),
+            (
+                "largest category, by name, offset 7000",
+                no_total(at(
+                    by_name(BrowseRequest {
+                        group_id,
+                        ..base(&[0, 1, 2])
+                    }),
+                    7_000,
+                )),
+            ),
+            (
+                "favorites + total",
+                BrowseRequest {
+                    view: view_type::FAVORITES,
+                    ..base(&[0, 1, 2])
+                },
+            ),
+            (
+                "history + total",
+                BrowseRequest {
+                    view: view_type::HISTORY,
+                    ..base(&[0, 1, 2])
+                },
+            ),
+            (
+                "movies matching 'the' + total",
+                BrowseRequest {
+                    query: Some("the".to_string()),
+                    ..base(&[1])
+                },
+            ),
+            (
+                "movies matching 'the', offset 5000",
+                no_total(at(
+                    BrowseRequest {
+                        query: Some("the".to_string()),
+                        ..base(&[1])
+                    },
+                    5_000,
+                )),
+            ),
+            (
+                "live matching 'sport' + total",
+                BrowseRequest {
+                    query: Some("sport".to_string()),
+                    ..base(&[0])
+                },
+            ),
+        ];
+        for (label, request) in cases {
+            let mut page = None;
+            let ms = median_ms(|| page = Some(browse(request.clone()).unwrap()));
+            let page = page.unwrap();
+            println!(
+                "{label}: {ms:.2} ms, total {:?}, {} items, first {:?}",
+                page.total,
+                page.items.len(),
+                page.items.first().map(|i| i.channel.name.as_str()),
             );
         }
     }

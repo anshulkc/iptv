@@ -67,6 +67,7 @@ pub fn run() {
             update_settings,
             search,
             search_grouped,
+            browse,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -253,6 +254,11 @@ fn search_grouped(
     request: browse::GroupedSearchRequest,
 ) -> Result<browse::GroupedSearchResult, String> {
     browse::search_grouped(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn browse(request: browse::BrowseRequest) -> Result<browse::BrowsePage, String> {
+    browse::browse(request).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
