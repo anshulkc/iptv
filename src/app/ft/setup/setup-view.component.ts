@@ -13,7 +13,7 @@ import { SourceType } from "../../models/sourceType";
 import { ToastService } from "../../toast/toast.service";
 import { CatalogService } from "../data/catalog.service";
 import { FocusService } from "../focus/focus.service";
-import { Direction } from "../focus/spatial";
+import { handlePageKey } from "../focus/page-keys";
 import { useFtLook } from "../ft-look";
 import { normalizeXtreamUrl } from "./xtream-url";
 
@@ -51,8 +51,6 @@ const OTHER_KINDS: KindInfo[] = [
   { kind: "custom", title: "Empty custom list", text: "A list you fill with your own channels.", action: "Create list" },
   { kind: "import", title: "Import a Fred TV export", text: "An .otvp file exported from Fred TV.", action: "Choose export file…" },
 ];
-
-const ARROWS: Record<string, Direction> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 /** Adding a source: choose how you get your TV, fill in the details, import. */
 @Component({
@@ -262,20 +260,6 @@ export class SetupViewComponent {
   }
 
   protected onKeyDown(event: KeyboardEvent) {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    document.body.dataset["kbd"] = "1";
-    const target = event.target as HTMLElement | null;
-    const inField = !!target?.matches?.("input, textarea");
-    if (event.key === "Escape" || event.key === "BrowserBack" || (event.key === "Backspace" && !inField)) {
-      event.preventDefault();
-      this.back();
-      return;
-    }
-    const direction = ARROWS[event.key];
-    if (!direction) return;
-    // Left and right belong to the text cursor inside a field.
-    if (inField && (direction === "left" || direction === "right")) return;
-    event.preventDefault();
-    this.focus.move(direction);
+    handlePageKey(event, this.focus, () => this.back());
   }
 }

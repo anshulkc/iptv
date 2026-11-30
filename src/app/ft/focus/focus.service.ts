@@ -12,6 +12,8 @@ import { Candidate, Direction, pickTargets } from "./spatial";
  * Zone rules when crossing sideways: entering "side" lands on the current
  * category, entering "content" lands on the item focused there last.
  */
+const NATIVELY_FOCUSABLE = "button, a[href], input, select, textarea, [tabindex]";
+
 @Injectable({ providedIn: "root" })
 export class FocusService {
   private memory = new Map<string, string>();
@@ -23,15 +25,25 @@ export class FocusService {
 
   /** Call on every focusin: remembers the key per zone. */
   noteFocus(target: EventTarget | null) {
-    const element = target as HTMLElement | null;
+    const element = (target as HTMLElement | null)?.closest?.<HTMLElement>("[data-f]");
     const key = element?.dataset?.["k"];
     const zone = element?.closest?.<HTMLElement>("[data-zone]")?.dataset["zone"];
     if (key && zone) this.memory.set(zone, key);
   }
 
+  /**
+   * Where an element is on screen. A wrapper that has no box of its own (a
+   * component host with display: contents) is measured by its control.
+   */
+  private rectOf(element: HTMLElement): DOMRect {
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 1 && rect.height > 1) return rect;
+    return element.querySelector<HTMLElement>(NATIVELY_FOCUSABLE)?.getBoundingClientRect() ?? rect;
+  }
+
   isVisible(element: HTMLElement): boolean {
     if (element.hidden || element.closest("[hidden],[inert]")) return false;
-    const rect = element.getBoundingClientRect();
+    const rect = this.rectOf(element);
     return rect.width > 1 && rect.height > 1;
   }
 
@@ -55,7 +67,11 @@ export class FocusService {
 
   focus(element: HTMLElement | null | undefined): boolean {
     if (!element) return false;
-    element.focus({ preventScroll: true });
+    // A wrapper marked data-f (a switch component, say) passes focus to its control.
+    const target = element.matches(NATIVELY_FOCUSABLE)
+      ? element
+      : (element.querySelector<HTMLElement>(NATIVELY_FOCUSABLE) ?? element);
+    target.focus({ preventScroll: true });
     element.scrollIntoView({ block: "nearest", inline: "nearest" });
     return true;
   }
@@ -82,8 +98,9 @@ export class FocusService {
       const bar = document.querySelector('[data-zone="np"]');
       if (bar) elements.push(...this.focusables(bar));
     }
-    const current = document.activeElement as HTMLElement | null;
-    if (!current || !current.matches("[data-f]") || !elements.includes(current)) {
+    const current =
+      (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-f]") ?? null;
+    if (!current || !elements.includes(current)) {
       // Nothing sensible is focused: start in the main area.
       const start =
         elements.find((el) => el.closest('[data-zone="content"],[data-zone="sheet"]')) ?? elements[0];
@@ -95,10 +112,10 @@ export class FocusService {
       .filter((el) => el !== current)
       .map((el) => ({
         item: el,
-        box: el.getBoundingClientRect(),
+        box: this.rectOf(el),
         sameZone: el.closest("[data-zone]") === zone,
       }));
-    const { inZone, outOfZone } = pickTargets(current.getBoundingClientRect(), candidates, direction);
+    const { inZone, outOfZone } = pickTargets(this.rectOf(current), candidates, direction);
     let target = inZone;
     if (!target && outOfZone) {
       target = outOfZone;

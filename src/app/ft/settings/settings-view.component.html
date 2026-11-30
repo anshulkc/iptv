@@ -1,0 +1,248 @@
+<header data-zone="top" class="flex items-center gap-4 border-b border-ft-line px-[1.15rem] py-3">
+  <button type="button" data-f data-k="back" class="flex items-center gap-2 px-[.6rem] py-[.35rem] text-[.88rem] text-ft-mut" (click)="close()">
+    <kbd class="ft-kbd">Esc</kbd>Back
+  </button>
+  <h1 class="text-ft-h1">Settings</h1>
+  <span class="ml-auto text-ft-sub text-ft-mut" role="status" aria-live="polite">
+    @if (busy()) {
+      Working…
+    } @else if (savedFlash()) {
+      Saved
+    }
+  </span>
+</header>
+
+<div class="grid min-h-0 grid-cols-[clamp(9.5rem,20vw,14rem)_minmax(0,1fr)]">
+  <nav data-zone="side" aria-label="Settings sections" class="overflow-auto border-r border-ft-line bg-ft-panel px-[.6rem] pt-[.9rem] pb-8">
+    @for (item of tabs; track item.id) {
+      <button
+        type="button"
+        data-f
+        [attr.data-k]="'tab' + item.id"
+        class="ft-cat"
+        [attr.aria-current]="tab() === item.id"
+        (click)="tab.set(item.id)"
+        (focus)="onTabFocus(item.id)"
+      >
+        <span>{{ item.label }}</span>
+      </button>
+    }
+  </nav>
+
+  <section data-zone="content" class="overflow-auto px-[1.3rem] pt-[1.4rem] pb-12">
+    <div class="max-w-[46rem]">
+      @if (loadFailed()) {
+        <div class="flex flex-wrap items-center gap-3 rounded-ft-card border border-ft-live/40 bg-ft-live/10 px-4 py-3" role="alert">
+          <span>Settings could not be loaded.</span>
+          <button type="button" data-f data-k="retry" class="ft-btn px-[.9rem] py-[.4rem] text-[.9rem]" (click)="load()">Try again</button>
+        </div>
+      } @else if (settings(); as s) {
+        @switch (tab()) {
+          @case ("sources") {
+            <div class="ft-hd">
+              <h2>Sources</h2>
+              <span class="ft-n">{{ sources()?.length ?? 0 }}</span>
+            </div>
+            <div class="mb-5 flex flex-wrap gap-2">
+              <button hlmBtn type="button" data-f data-k="add" [disabled]="!!busy()" (click)="addSource()">Add source</button>
+              <button hlmBtn variant="secondary" type="button" data-f data-k="refreshall" [disabled]="!!busy()" (click)="refreshAll()">
+                {{ busy() === "all" ? "Refreshing…" : "Refresh all" }}
+              </button>
+            </div>
+            <div class="flex flex-col gap-3">
+              @for (source of sources() ?? []; track source.id) {
+                <article class="border border-ft-line bg-ft-raise p-4" [class.opacity-60]="!source.enabled">
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <div class="min-w-0 flex-1">
+                      <h3 class="ft-t text-ft-h2">{{ source.name }}</h3>
+                      <p class="text-ft-sub text-ft-mut">
+                        {{ typeName(source) }}
+                        @if (source.last_updated) {
+                          · refreshed {{ source.last_updated * 1000 | timeAgo }}
+                        }
+                        @if (source.source_type === SourceType.Xtream && expiries()[source.id!]; as expiry) {
+                          · subscription ends: {{ expiry * 1000 | timeUntil }}
+                        }
+                        @if (busy() === "src:" + source.id) {
+                          · working…
+                        }
+                      </p>
+                    </div>
+                    <label class="flex items-center gap-2 text-ft-sub text-ft-mut">
+                      {{ source.enabled ? "Enabled" : "Disabled" }}
+                      <hlm-switch
+                        data-f
+                        [attr.data-k]="'en' + source.id"
+                        [checked]="!!source.enabled"
+                        [disabled]="!!busy()"
+                        [aria-label]="'Use ' + source.name"
+                        (checkedChange)="setEnabled(source, $event)"
+                      />
+                    </label>
+                  </div>
+
+                  @if (draft()?.id === source.id) {
+                    @let d = draft()!;
+                    <form class="mt-4 flex flex-col gap-3" novalidate (submit)="$event.preventDefault(); saveDraft()">
+                      @if (source.source_type === SourceType.M3U) {
+                        <div class="flex flex-col gap-[.4rem]">
+                          <span hlmLabel>Playlist file</span>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <code class="min-w-0 flex-1 font-mono text-ft-sub text-ft-mut [word-break:break-all]">{{ d.url }}</code>
+                            <button hlmBtn variant="outline" type="button" data-f [attr.data-k]="'browse' + source.id" (click)="browseDraftFile()">Choose file…</button>
+                          </div>
+                        </div>
+                      } @else if (source.source_type !== SourceType.Custom) {
+                        <div class="flex flex-col gap-[.4rem]">
+                          <label hlmLabel [for]="'url' + source.id">Address</label>
+                          <input hlmInput data-f [attr.data-k]="'url' + source.id" [id]="'url' + source.id" autocomplete="off" spellcheck="false" [value]="d.url ?? ''" (input)="patchDraft({ url: $any($event.target).value })" />
+                        </div>
+                      }
+                      @if (source.source_type === SourceType.Xtream) {
+                        <div class="grid gap-3 min-[40rem]:grid-cols-2">
+                          <div class="flex flex-col gap-[.4rem]">
+                            <label hlmLabel [for]="'user' + source.id">Username</label>
+                            <input hlmInput data-f [attr.data-k]="'user' + source.id" [id]="'user' + source.id" autocomplete="off" autocapitalize="none" spellcheck="false" [value]="d.username ?? ''" (input)="patchDraft({ username: $any($event.target).value })" />
+                          </div>
+                          <div class="flex flex-col gap-[.4rem]">
+                            <label hlmLabel [for]="'pass' + source.id">Password</label>
+                            <input hlmInput data-f [attr.data-k]="'pass' + source.id" [id]="'pass' + source.id" type="password" autocomplete="off" [value]="d.password ?? ''" (input)="patchDraft({ password: $any($event.target).value })" />
+                          </div>
+                        </div>
+                      }
+                      @if (source.source_type === SourceType.M3ULink || source.source_type === SourceType.Xtream) {
+                        <div class="flex flex-col gap-[.4rem]">
+                          <label hlmLabel [for]="'ua' + source.id">User-Agent for fetching the list (optional)</label>
+                          <input hlmInput data-f [attr.data-k]="'ua' + source.id" [id]="'ua' + source.id" autocomplete="off" spellcheck="false" [value]="d.user_agent ?? ''" (input)="patchDraft({ user_agent: $any($event.target).value })" />
+                        </div>
+                      }
+                      <div class="flex flex-col gap-[.4rem]">
+                        <label hlmLabel [for]="'sua' + source.id">User-Agent for playing streams (optional)</label>
+                        <input hlmInput data-f [attr.data-k]="'sua' + source.id" [id]="'sua' + source.id" autocomplete="off" spellcheck="false" [value]="d.stream_user_agent ?? ''" (input)="patchDraft({ stream_user_agent: $any($event.target).value })" />
+                      </div>
+                      @if (source.source_type !== SourceType.Custom) {
+                        <div class="flex flex-col gap-[.4rem]">
+                          <label hlmLabel [for]="'max' + source.id">Streams at the same time</label>
+                          <input hlmInput data-f [attr.data-k]="'max' + source.id" [id]="'max' + source.id" class="w-28" type="number" min="1" step="1" [value]="d.max_streams ?? 1" (input)="patchDraft({ max_streams: $any($event.target).valueAsNumber || undefined })" />
+                          <p class="text-ft-sub text-ft-mut">When the limit is reached, opening another stream closes the oldest one.</p>
+                        </div>
+                      }
+                      @if (source.source_type === SourceType.M3U || source.source_type === SourceType.M3ULink) {
+                        <label class="flex items-center gap-3" hlmLabel>
+                          <hlm-switch data-f [attr.data-k]="'tvg' + source.id" [checked]="!!d.use_tvg_id" (checkedChange)="patchDraft({ use_tvg_id: $event })" />
+                          Use TVG-ID as the name when a channel has no TVG-NAME
+                        </label>
+                      }
+                      <div class="flex flex-wrap gap-2 pt-1">
+                        <button hlmBtn type="submit" data-f [attr.data-k]="'save' + source.id" [disabled]="!!busy()">Save</button>
+                        <button hlmBtn variant="ghost" type="button" data-f [attr.data-k]="'cancel' + source.id" (click)="draft.set(null)">Cancel</button>
+                      </div>
+                    </form>
+                  } @else if (confirming() === source.id) {
+                    <div class="mt-4 flex flex-wrap items-center gap-3" role="alert">
+                      <span>Delete “{{ source.name }}” and everything imported from it?</span>
+                      <button hlmBtn variant="destructive" type="button" data-f [attr.data-k]="'yes' + source.id" (click)="deleteSource(source)">Delete</button>
+                      <button hlmBtn variant="ghost" type="button" data-f [attr.data-k]="'no' + source.id" (click)="confirming.set(null)">Cancel</button>
+                    </div>
+                  } @else {
+                    <div class="mt-3 flex flex-wrap gap-2">
+                      @if (source.source_type !== SourceType.Custom) {
+                        <button hlmBtn variant="secondary" size="sm" type="button" data-f [attr.data-k]="'refresh' + source.id" [disabled]="!!busy()" (click)="refresh(source)">Refresh</button>
+                      }
+                      <button hlmBtn variant="secondary" size="sm" type="button" data-f [attr.data-k]="'edit' + source.id" [disabled]="!!busy()" (click)="edit(source)">Edit</button>
+                      @if (source.source_type !== SourceType.Custom) {
+                        <button hlmBtn variant="ghost" size="sm" type="button" data-f [attr.data-k]="'bak' + source.id" [disabled]="!!busy()" (click)="backupFavorites(source)">Back up favourites</button>
+                        <button hlmBtn variant="ghost" size="sm" type="button" data-f [attr.data-k]="'res' + source.id" [disabled]="!!busy()" (click)="restoreFavorites(source)">Restore favourites</button>
+                      } @else {
+                        <button hlmBtn variant="ghost" size="sm" type="button" data-f [attr.data-k]="'exp' + source.id" [disabled]="!!busy()" (click)="exportSource(source)">Export list</button>
+                        <button hlmBtn variant="ghost" size="sm" type="button" data-f [attr.data-k]="'old' + source.id" (click)="openOldTools()">Add or import channels (old screen)</button>
+                      }
+                      <button hlmBtn variant="ghost" size="sm" type="button" data-f [attr.data-k]="'del' + source.id" class="text-ft-live" [disabled]="!!busy()" (click)="confirming.set(source.id!)">Delete</button>
+                    </div>
+                  }
+                </article>
+              }
+            </div>
+          }
+
+          @case ("playback") {
+            <div class="ft-hd"><h2>Playback</h2></div>
+            <ft-setting label="Cleaner player controls" labelId="l-playerui" help="Shows the channel name in the player, opens it at a comfortable size and uses compact floating controls. Turn off for plain mpv defaults.">
+              <hlm-switch data-f data-k="playerui" aria-labelledby="l-playerui" [checked]="!!s.enable_player_ui" (checkedChange)="set('enable_player_ui', $event)" />
+            </ft-setting>
+            <ft-setting label="Hardware decoding" labelId="l-hwdec" help="Uses the graphics card instead of the processor to decode video (hwdec=auto).">
+              <hlm-switch data-f data-k="hwdec" aria-labelledby="l-hwdec" [checked]="!!s.enable_hwdec" (checkedChange)="set('enable_hwdec', $event)" />
+            </ft-setting>
+            <ft-setting label="Modern GPU output" labelId="l-gpu" help="For HDR and newer graphics cards (vo=gpu-next, gpu-api=vulkan). Turn off if the picture breaks.">
+              <hlm-switch data-f data-k="gpu" aria-labelledby="l-gpu" [checked]="!!s.enable_gpu" (checkedChange)="set('enable_gpu', $event)" />
+            </ft-setting>
+            <ft-setting label="Stream caching" labelId="l-cache" help="Turning it off can lower the delay on live channels, depending on your provider and connection.">
+              <hlm-switch data-f data-k="cache" aria-labelledby="l-cache" [checked]="!!s.use_stream_caching" (checkedChange)="set('use_stream_caching', $event)" />
+            </ft-setting>
+            <ft-setting label="Volume when playback starts" labelId="l-volume">
+              <input data-f data-k="volume" type="range" min="0" max="100" step="1" class="w-44 accent-ft-acc" aria-labelledby="l-volume" [value]="s.volume ?? 100" #volume (change)="setNumber('volume', volume, 0, 100)" />
+              <span class="w-8 text-right text-ft-sub text-ft-mut tabular-nums">{{ volume.value }}</span>
+            </ft-setting>
+            <ft-setting label="Recording folder" labelId="l-rec" [help]="s.recording_path || 'The Videos folder in your home directory'">
+              <button hlmBtn variant="secondary" type="button" data-f data-k="recfolder" aria-describedby="l-rec" (click)="chooseRecordingFolder()">Change…</button>
+            </ft-setting>
+            <div class="border-b border-ft-line py-4">
+              <label hlmLabel for="mpv-params" class="font-[570]">Extra mpv parameters</label>
+              <p class="mb-2 text-ft-sub text-ft-mut">Added to every playback, for example --hwdec=auto. Leave empty unless you know you need them.</p>
+              <textarea hlmTextarea data-f data-k="mpv" id="mpv-params" rows="3" spellcheck="false" class="font-mono" [value]="s.mpv_params ?? ''" #mpv (change)="setText('mpv_params', mpv.value)"></textarea>
+            </div>
+          }
+
+          @case ("library") {
+            <div class="ft-hd"><h2>Library</h2></div>
+            <ft-setting label="Refresh all sources when the app starts" labelId="l-refresh" help="Keeps channel lists current at the cost of a slower start.">
+              <hlm-switch data-f data-k="refreshstart" aria-labelledby="l-refresh" [checked]="!!s.refresh_on_start" (checkedChange)="set('refresh_on_start', $event)" />
+            </ft-setting>
+            <ft-setting label="Watch history" labelId="l-history" help="Clears Continue watching and what Home has learned about your habits. Favourites are kept.">
+              <button hlmBtn variant="secondary" type="button" data-f data-k="clearhistory" aria-describedby="l-history" [disabled]="!!busy()" (click)="clearHistory()">Clear history</button>
+            </ft-setting>
+          }
+
+          @case ("interface") {
+            <div class="ft-hd"><h2>Interface</h2></div>
+            <ft-setting label="Zoom" labelId="l-zoom" help="Size of the whole interface, in percent. Applies at once.">
+              <input hlmInput data-f data-k="zoom" class="w-24" type="number" min="50" max="300" step="10" aria-labelledby="l-zoom" [value]="s.zoom ?? 100" #zoom (change)="setNumber('zoom', zoom, 50, 300)" />
+              <span class="text-ft-sub text-ft-mut">%</span>
+            </ft-setting>
+            <ft-setting label="Tray icon" labelId="l-tray" help="Turning it off also turns off programme reminders.">
+              <hlm-switch data-f data-k="tray" aria-labelledby="l-tray" [checked]="!!s.enable_tray_icon" (checkedChange)="set('enable_tray_icon', $event)" />
+            </ft-setting>
+            <p class="pt-6 text-ft-sub text-ft-mut">
+              Fred TV is made by Frédéric Lachapelle and paid for by donations.
+              <button type="button" data-f data-k="project" class="ft-more !ml-0 !px-0 underline" (click)="openProject()">Support the project</button>
+            </p>
+          }
+
+          @case ("advanced") {
+            <div class="ft-hd"><h2>Advanced</h2></div>
+            <ft-setting label="Always ask where to save" labelId="l-ask" help="Opens the file dialog for every download and recording, instead of using the recording folder.">
+              <hlm-switch data-f data-k="asksave" aria-labelledby="l-ask" [checked]="!!s.always_ask_save" (checkedChange)="set('always_ask_save', $event)" />
+            </ft-setting>
+            <ft-setting label="Re-stream port" labelId="l-port" help="The network port used when you re-stream a channel to other devices.">
+              <input hlmInput data-f data-k="port" class="w-28" type="number" min="1" max="65535" step="1" aria-labelledby="l-port" [value]="s.restream_port ?? 3000" #port (change)="setNumber('restream_port', port, 1, 65535)" />
+            </ft-setting>
+            <ft-setting label="Delete everything" labelId="l-reset" help="Removes all sources, favourites, history and settings. Use it only if an update did not fix a problem.">
+              @if (confirming() === "everything") {
+                <button hlmBtn variant="destructive" type="button" data-f data-k="resetyes" [disabled]="!!busy()" (click)="deleteEverything()">Delete it all</button>
+                <button hlmBtn variant="ghost" type="button" data-f data-k="resetno" (click)="confirming.set(null)">Cancel</button>
+              } @else {
+                <button hlmBtn variant="outline" type="button" data-f data-k="reset" class="text-ft-live" aria-describedby="l-reset" [disabled]="!!busy()" (click)="confirming.set('everything')">Delete everything…</button>
+              }
+            </ft-setting>
+          }
+        }
+      } @else {
+        <div class="flex flex-col gap-3" aria-hidden="true">
+          <div class="h-5 w-40 animate-pulse rounded bg-ft-raise"></div>
+          <div class="h-24 animate-pulse rounded-ft-card bg-ft-raise"></div>
+          <div class="h-24 animate-pulse rounded-ft-card bg-ft-raise"></div>
+        </div>
+      }
+    </div>
+  </section>
+</div>
