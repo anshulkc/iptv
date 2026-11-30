@@ -1,8 +1,8 @@
 <div class="epg-item">
   <div class="row justify-content-between align-items-center">
     <div class="col-8 d-flex align-items-center gap-2">
-      <span style="font-size: 1.35em">{{ epg?.title }}</span>
-      @if (epg?.now_playing) {
+      <span style="font-size: 1.35em">{{ epg()?.title }}</span>
+      @if (epg()?.now_playing) {
         <svg
           ngbTooltip="Playing now"
           class="live"
@@ -15,7 +15,7 @@
       }
     </div>
     <div class="col d-flex align-items-center justify-content-end gap-3">
-      @if (epg?.has_archive) {
+      @if (epg()?.has_archive) {
         <svg
           fill="currentColor"
           class="timeshift"
@@ -29,7 +29,7 @@
             />
         </svg>
       }
-      @if (epg?.has_archive && !downloading()) {
+      @if (epg()?.has_archive && !downloading()) {
         <svg
           fill="currentColor"
           (click)="downloadTimeshift()"
@@ -94,7 +94,7 @@
       }
     </div>
   </div>
-  <p>{{ epg?.start_time }} - {{ epg?.end_time }}</p>
+  <p>{{ epg()?.start_time }} - {{ epg()?.end_time }}</p>
   <div class="thin-line mt-1"></div>
-  <p class="mt-2">{{ epg?.description }}</p>
+  <p class="mt-2">{{ epg()?.description }}</p>
 </div>

@@ -637,7 +637,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const match = /^tile-(\d+)$/.exec(document.activeElement?.id ?? "");
     if (!match) return;
     const index = parseInt(match[1]);
-    this.tiles.find((tile) => tile.id === index)?.openMenuFromKeyboard();
+    this.tiles.find((tile) => tile.id() === index)?.openMenuFromKeyboard();
   }
 
   private focusToolbar(index: number) {

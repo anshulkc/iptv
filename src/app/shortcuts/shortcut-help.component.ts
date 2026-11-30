@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output, ChangeDetectionStrategy } from "@angular/core";
+import { Component, ChangeDetectionStrategy, input, output } from "@angular/core";
 import { Shortcut } from "./shortcuts";
 
 /** The F1 overlay listing every shortcut of the current screen. */
@@ -8,7 +8,7 @@ import { Shortcut } from "./shortcuts";
     <div class="shortcut-help-backdrop" (click)="close.emit()">
       <div class="shortcut-help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" (click)="$event.stopPropagation()">
         <h4 class="mb-3">Help</h4>
-        @for (shortcut of shortcuts; track shortcut) {
+        @for (shortcut of shortcuts(); track shortcut) {
           <div class="shortcut-help-row">
             <div class="shortcut-help-text">
               <div class="shortcut-help-label">{{ shortcut.label }}</div>
@@ -27,8 +27,8 @@ import { Shortcut } from "./shortcuts";
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ShortcutHelpComponent {
-  @Input() shortcuts: Shortcut[] = [];
-  @Output() close = new EventEmitter<void>();
+  readonly shortcuts = input<Shortcut[]>([]);
+  readonly close = output<void>();
 
   keysOf(shortcut: Shortcut): string[] {
     return Array.isArray(shortcut.key) ? shortcut.key : [shortcut.key];

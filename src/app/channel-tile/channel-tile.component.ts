@@ -1,4 +1,4 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, Renderer2, SimpleChanges, ViewChild, inject } from "@angular/core";
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, OnChanges, OnDestroy, Renderer2, SimpleChanges, ViewChild, inject, input, output } from "@angular/core";
 import { Channel } from "../models/channel";
 import { MemoryService } from "../memory.service";
 import { MediaType } from "../models/mediaType";
@@ -43,11 +43,11 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   private download = inject(DownloadService);
   private cdr = inject(ChangeDetectorRef);
 
-  @Input() channel?: Channel;
-  @Input() id!: number;
-  @Input() viewMode: number = 0;
+  readonly channel = input<Channel>();
+  readonly id = input.required<number>();
+  readonly viewMode = input<number>(0);
   /** Asks the grid to open the shared action menu for this tile. */
-  @Output() openMenu = new EventEmitter<TileMenuRequest>();
+  readonly openMenu = output<TileMenuRequest>();
   @ViewChild("tile", { static: true }) tileElement!: ElementRef<HTMLElement>;
   sourceName = "";
   /** What the tile image loads right now; undefined shows the initials. */
@@ -59,10 +59,11 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes["channel"]) {
-      this.imageUrl = tileImageUrl(this.channel?.image);
-      this.initials = nameInitials(this.channel?.name);
-      this.sourceName = this.channel?.source_id
-        ? this.memory.Sources.get(this.channel.source_id)?.name || ""
+      this.imageUrl = tileImageUrl(this.channel()?.image);
+      const channel = this.channel();
+      this.initials = nameInitials(channel?.name);
+      this.sourceName = channel?.source_id
+        ? this.memory.Sources.get(channel.source_id)?.name || ""
         : "";
       // A fresh row from the backend already reflects favourite/hidden state.
       if (!changes["channel"].firstChange) this.fade = false;
@@ -84,13 +85,13 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   }
 
   setDownloadGradient(progress: number) {
-    let element = this.el.nativeElement.querySelector(`#tile-${this.id}`);
+    let element = this.el.nativeElement.querySelector(`#tile-${this.id()}`);
     let background = `linear-gradient(to right, green ${progress}%, #343a40 ${progress}%)`;
     this.renderer.setStyle(element, "background", background);
   }
 
   clearDownloadGradient() {
-    let element = this.el.nativeElement.querySelector(`#tile-${this.id}`);
+    let element = this.el.nativeElement.querySelector(`#tile-${this.id()}`);
     let background = "#343a40";
     this.renderer.setStyle(element, "background", background);
   }
@@ -98,37 +99,39 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   async click(record = false) {
     if (this.starting === true) {
       try {
-        await invoke("cancel_play", { sourceId: this.channel?.source_id, channelId: this.channel?.id });
+        const channel = this.channel();
+        await invoke("cancel_play", { sourceId: channel?.source_id, channelId: channel?.id });
       } catch (e) {
         this.error.handleError(e);
       }
       return;
     }
+    const channel = this.channel();
     if (
-      this.channel?.media_type == MediaType.serie ||
-      this.channel?.media_type == MediaType.group ||
-      this.channel?.media_type == MediaType.season
+      channel?.media_type == MediaType.serie ||
+      channel?.media_type == MediaType.group ||
+      channel?.media_type == MediaType.season
     ) {
       if (
-        this.channel.media_type == MediaType.serie &&
-        !this.memory.SeriesRefreshed.has(this.channel.id!)
+        channel.media_type == MediaType.serie &&
+        !this.memory.SeriesRefreshed.has(channel.id!)
       ) {
         this.memory.HideChannels.next(false);
         try {
-          await invoke("get_episodes", { channel: this.channel });
-          this.memory.SeriesRefreshed.set(this.channel.id!, true);
+          await invoke("get_episodes", { channel: channel });
+          this.memory.SeriesRefreshed.set(channel.id!, true);
         } catch (e) {
           this.error.handleError(e, "Failed to fetch series");
         }
       }
       this.memory.SetNode.next({
         id:
-          this.channel?.media_type == MediaType.serie
-            ? parseInt(this.channel.url!)
-            : this.channel.id!,
-        name: this.channel.name!,
-        type: fromMediaType(this.channel.media_type),
-        sourceId: this.channel.source_id,
+          channel?.media_type == MediaType.serie
+            ? parseInt(channel.url!)
+            : channel.id!,
+        name: channel.name!,
+        type: fromMediaType(channel.media_type),
+        sourceId: channel.source_id,
       });
       return;
     }
@@ -137,22 +140,22 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       file = await save({
         canCreateDirectories: true,
         title: "Select where to save recording",
-        defaultPath: `${sanitizeFileName(this.channel?.name!)}_${getDateFormatted()}${RECORD_EXTENSION}`,
+        defaultPath: `${sanitizeFileName(channel?.name!)}_${getDateFormatted()}${RECORD_EXTENSION}`,
       });
       if (!file) return;
     }
     this.starting = true;
     this.changed();
-    this.memory.SetFocus.next(this.id);
+    this.memory.SetFocus.next(this.id());
     // Recorded as playback starts, not after `play` resolves: that only
     // happens when the player closes, and the entry was lost if the app quit
     // first.
-    invoke("add_last_watched", { id: this.channel?.id }).catch((e) => {
+    invoke("add_last_watched", { id: channel?.id }).catch((e) => {
       console.error(e);
       this.error.handleError(e);
     });
     try {
-      await invoke("play", { channel: this.channel, record: record, recordPath: file });
+      await invoke("play", { channel: channel, record: record, recordPath: file });
     } catch (e) {
       this.error.handleError(e);
     }
@@ -180,13 +183,13 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
 
   /** Opens the action menu next to the tile, for keyboard and remote use. */
   openMenuFromKeyboard() {
-    if (this.channel?.media_type == MediaType.season) return;
+    if (this.channel()?.media_type == MediaType.season) return;
     const rect = this.tileElement.nativeElement.getBoundingClientRect();
     this.openMenu.emit({ tile: this, x: rect.left + 24, y: rect.bottom - 8 });
   }
 
   onRightClick(event: MouseEvent) {
-    if (this.channel?.media_type == MediaType.season) return;
+    if (this.channel()?.media_type == MediaType.season) return;
     event.preventDefault();
     this.openMenu.emit({ tile: this, x: event.clientX, y: event.clientY });
   }
@@ -194,7 +197,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   onImageError() {
     // A rewritten (smaller) URL gets one retry with the provider's own URL
     // before giving up and showing the initials.
-    const original = this.channel?.image?.trim();
+    const original = this.channel()?.image?.trim();
     this.imageUrl = original && this.imageUrl !== original ? original : undefined;
   }
 
@@ -206,13 +209,13 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   private pendingToggle = false;
 
   async favorite() {
-    const channel = this.channel;
+    const channel = this.channel();
     if (!channel || this.pendingToggle) return;
     const wasFavorite = !!channel.favorite;
     const wasFaded = this.fade;
     this.pendingToggle = true;
     channel.favorite = !wasFavorite;
-    if (this.viewMode == ViewMode.Favorites) this.fade = wasFavorite;
+    if (this.viewMode() == ViewMode.Favorites) this.fade = wasFavorite;
     this.changed();
     try {
       await invoke(wasFavorite ? "unfavorite_channel" : "favorite_channel", {
@@ -234,16 +237,16 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
 
   async removeFromHistory() {
     try {
-      await invoke("remove_from_history", { id: this.channel!.id });
+      await invoke("remove_from_history", { id: this.channel()!.id });
       this.memory.Refresh.next(false);
-      this.toastr.success(`Removed "${this.channel?.name}" from history`);
+      this.toastr.success(`Removed "${this.channel()?.name}" from history`);
     } catch (e) {
-      this.error.handleError(e, `Failed to remove "${this.channel?.name}" from history`);
+      this.error.handleError(e, `Failed to remove "${this.channel()?.name}" from history`);
     }
   }
 
   async hide() {
-    const channel = this.channel;
+    const channel = this.channel();
     if (!channel || this.pendingToggle) return;
     const isGroup = channel.media_type === MediaType.group;
     const wasHidden = !!channel.hidden;
@@ -251,7 +254,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     const hide = !wasHidden;
     this.pendingToggle = true;
     channel.hidden = hide;
-    this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
+    this.fade = this.viewMode() == ViewMode.Hidden ? !hide : hide;
     this.changed();
     try {
       await invoke(isGroup ? "hide_group" : "hide_channel", { id: channel.id, hidden: hide });
@@ -270,28 +273,29 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   }
 
   isMovie() {
-    return this.channel?.media_type == MediaType.movie;
+    return this.channel()?.media_type == MediaType.movie;
   }
 
   isLivestream() {
-    return this.channel?.media_type == MediaType.livestream;
+    return this.channel()?.media_type == MediaType.livestream;
   }
 
   isCustom(): boolean {
-    return this.memory.CustomSourceIds!.has(this.channel?.source_id!);
+    return this.memory.CustomSourceIds!.has(this.channel()?.source_id!);
   }
 
   showEPG(): boolean {
+    const channel = this.channel();
     return (
-      this.channel?.media_type == MediaType.livestream &&
+      channel?.media_type == MediaType.livestream &&
       !this.isCustom() &&
-      this.memory.XtreamSourceIds.has(this.channel.source_id!)
+      this.memory.XtreamSourceIds.has(channel.source_id!)
     );
   }
 
   async showEPGModal() {
     try {
-      let data: EPG[] = await invoke("get_epg", { channel: this.channel });
+      let data: EPG[] = await invoke("get_epg", { channel: this.channel() });
       if (data.length == 0) {
         this.toastr.info("No EPG data for this channel");
         return;
@@ -303,9 +307,10 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       });
       this.memory.ModalRef.result.then((_) => (this.memory.ModalRef = undefined));
       this.memory.ModalRef.componentInstance.epg = data;
-      this.memory.ModalRef.componentInstance.name = this.channel?.name;
-      this.memory.ModalRef.componentInstance.channelId = this.channel?.id;
-      this.memory.ModalRef.componentInstance.sourceId = this.channel?.source_id;
+      const channel = this.channel();
+      this.memory.ModalRef.componentInstance.name = channel?.name;
+      this.memory.ModalRef.componentInstance.channelId = channel?.id;
+      this.memory.ModalRef.componentInstance.sourceId = channel?.source_id;
     } catch (e) {
       this.error.handleError(
         e,
@@ -315,7 +320,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   }
 
   edit() {
-    if (this.channel?.media_type == MediaType.group) this.edit_group();
+    if (this.channel()?.media_type == MediaType.group) this.edit_group();
     else {
       this.edit_channel();
     }
@@ -331,12 +336,12 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     this.memory.ModalRef.componentInstance.name = "EditCustomGroupModal";
     this.memory.ModalRef.componentInstance.editing = true;
     this.memory.ModalRef.componentInstance.group = {
-      id: this.channel!.id,
-      name: this.channel!.name,
-      image: this.channel!.image,
-      source_id: this.channel!.source_id,
+      id: this.channel()!.id,
+      name: this.channel()!.name,
+      image: this.channel()!.image,
+      source_id: this.channel()!.source_id,
     };
-    this.memory.ModalRef.componentInstance.originalName = this.channel!.name;
+    this.memory.ModalRef.componentInstance.originalName = this.channel()!.name;
   }
 
   edit_channel() {
@@ -348,44 +353,45 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     this.memory.ModalRef.result.then((_) => (this.memory.ModalRef = undefined));
     this.memory.ModalRef.componentInstance.name = "EditCustomChannelModal";
     this.memory.ModalRef.componentInstance.editing = true;
-    this.memory.ModalRef.componentInstance.channel.data = { ...this.channel };
+    this.memory.ModalRef.componentInstance.channel.data = { ...this.channel() };
   }
 
   async share() {
-    let entityName = this.channel?.media_type == MediaType.group ? "group" : "channel";
+    let entityName = this.channel()?.media_type == MediaType.group ? "group" : "channel";
+    const channel = this.channel();
     let file = await save({
       canCreateDirectories: true,
       title: `Select where to export ${entityName}`,
       defaultPath:
-        sanitizeFileName(this.channel?.name!) +
-        (this.channel?.media_type == MediaType.group ? GROUP_EXTENSION : CHANNEL_EXTENSION),
+        sanitizeFileName(channel?.name!) +
+        (channel?.media_type == MediaType.group ? GROUP_EXTENSION : CHANNEL_EXTENSION),
     });
     if (!file) {
       return;
     }
-    if (this.channel?.media_type == MediaType.group) {
+    if (channel?.media_type == MediaType.group) {
       this.memory.tryIPC(
         `Successfully exported category to ${file}`,
         "Failed to export channel",
-        () => invoke("share_custom_group", { group: this.channel, path: file }),
+        () => invoke("share_custom_group", { group: this.channel(), path: file }),
       );
     } else {
       this.memory.tryIPC(
         `Successfully exported channel to ${file}`,
         "Failed to export channel",
-        () => invoke("share_custom_channel", { channel: this.channel, path: file }),
+        () => invoke("share_custom_channel", { channel: this.channel(), path: file }),
       );
     }
   }
 
   async delete() {
-    if (this.channel?.media_type == MediaType.group) this.deleteGroup();
+    if (this.channel()?.media_type == MediaType.group) this.deleteGroup();
     else await this.deleteChannel();
   }
 
   async deleteGroup() {
     try {
-      if (await invoke("group_not_empty", { id: this.channel?.id })) {
+      if (await invoke("group_not_empty", { id: this.channel()?.id })) {
         this.openDeleteGroupModal();
       } else await this.deleteGroupNoReplace();
     } catch (e) {
@@ -396,7 +402,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
   async deleteGroupNoReplace() {
     try {
       await invoke("delete_custom_group", {
-        id: this.channel?.id,
+        id: this.channel()?.id,
         doChannelsUpdate: false,
       });
       this.memory.Refresh.next(true);
@@ -414,7 +420,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
     });
     this.memory.ModalRef.result.then((_) => (this.memory.ModalRef = undefined));
     this.memory.ModalRef.componentInstance.name = "DeleteGroupModal";
-    this.memory.ModalRef.componentInstance.group = { ...this.channel };
+    this.memory.ModalRef.componentInstance.group = { ...this.channel() };
   }
 
   openRestreamModal() {
@@ -423,48 +429,50 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
       size: "xl",
       keyboard: false,
     });
-    this.memory.ModalRef.componentInstance.channel = this.channel;
+    this.memory.ModalRef.componentInstance.channel = this.channel();
     this.memory.ModalRef.componentInstance.name = "RestreamModalComponent";
     this.memory.ModalRef.result.then((_) => (this.memory.ModalRef = undefined));
   }
 
   async deleteChannel() {
     await this.memory.tryIPC("Successfully deleted channel", "Failed to delete channel", () =>
-      invoke("delete_custom_channel", { id: this.channel?.id }),
+      invoke("delete_custom_channel", { id: this.channel()?.id }),
     );
     this.memory.Refresh.next(true);
   }
 
   isDownloading() {
-    return this.download.Downloads.has(this.channel!.id!.toString());
+    return this.download.Downloads.has(this.channel()!.id!.toString());
   }
 
   async downloadVod() {
     let file = undefined;
+    const channel = this.channel();
     if (this.memory.IsContainer || this.memory.AlwaysAskSave) {
+      const channel = this.channel();
       file = await save({
         canCreateDirectories: true,
         title: "Select where to download movie",
-        defaultPath: `${sanitizeFileName(this.channel?.name!)}.${getExtension(this.channel?.url!)}`,
+        defaultPath: `${sanitizeFileName(channel?.name!)}.${getExtension(channel?.url!)}`,
       });
       if (!file) {
         return;
       }
     }
     let download = await this.download.addDownload(
-      this.channel!.id!.toString(),
-      this.channel!,
+      channel!.id!.toString(),
+      channel!,
     );
     this.downloadSubscribe(download);
     await this.download.download(download.id, file);
   }
 
   async cancelDownload() {
-    await this.download.abortDownload(this.channel!.id!.toString());
+    await this.download.abortDownload(this.channel()!.id!.toString());
   }
 
   getExistingDownload() {
-    let download = this.download.Downloads.get(this.channel!.id!.toString());
+    let download = this.download.Downloads.get(this.channel()!.id!.toString());
     if (download) {
       this.setDownloadGradient(download.progress);
       this.downloadSubscribe(download);
@@ -487,7 +495,7 @@ export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit
 
   async copyURL() {
     try {
-      await writeText(this.channel?.url ?? "");
+      await writeText(this.channel()?.url ?? "");
       this.error.success("Copied channel URL");
     }
     catch (e) {

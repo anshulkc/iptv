@@ -6,7 +6,7 @@ focus always lands on a usable entry. -->
 <mat-menu #tileMenu="matMenu">
   <ng-template matMenuContent>
     @if (tile; as t) {
-      @if (t.viewMode == viewModeEnum.History) {
+      @if (t.viewMode() == viewModeEnum.History) {
         <button mat-menu-item (click)="t.removeFromHistory()">Remove</button>
       } @else {
         @if (!isGroupOrSeason(t)) {

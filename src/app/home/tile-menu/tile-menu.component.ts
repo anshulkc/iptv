@@ -48,7 +48,7 @@ export class TileMenuComponent {
   }
 
   private show(request: TileMenuRequest) {
-    const channel = request.tile.channel;
+    const channel = request.tile.channel();
     if (!channel) return;
     this.tile = request.tile;
     this.isFavorite = !!channel.favorite;
@@ -64,7 +64,7 @@ export class TileMenuComponent {
   }
 
   isGroupOrSeason(tile: ChannelTileComponent): boolean {
-    const type = tile.channel?.media_type;
+    const type = tile.channel()?.media_type;
     return type == MediaType.group || type == MediaType.season;
   }
 
@@ -72,7 +72,7 @@ export class TileMenuComponent {
     // Hand focus back to the tile so arrow keys continue from where they were.
     // Not when the chosen action opened a dialog, which manages its own focus.
     if (!this.tile || document.querySelector("ngb-modal-window")) return;
-    this.memory.SetFocus.next(this.tile.id);
+    this.memory.SetFocus.next(this.tile.id());
     this.tile.focusTile();
   }
 }

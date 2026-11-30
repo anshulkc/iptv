@@ -1,4 +1,4 @@
-import { Component, Input, OnDestroy, OnInit, ChangeDetectionStrategy } from "@angular/core";
+import { Component, OnDestroy, OnInit, ChangeDetectionStrategy, input } from "@angular/core";
 
 @Component({
     selector: "app-loading",
@@ -7,8 +7,7 @@ import { Component, Input, OnDestroy, OnInit, ChangeDetectionStrategy } from "@a
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class LoadingComponent implements OnInit, OnDestroy {
-  @Input()
-  center: boolean = false;
+  readonly center = input<boolean>(false);
   count = 0;
   texts: string[] = ["Consider donating to Fred TV", "Loading your channels..."];
 
