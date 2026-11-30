@@ -1,152 +1,137 @@
-# Fred TV (Formerly Open TV)
+# Fred TV
 
-Completely rewritten to accommodate new features and to be even speedier, Fred TV has been carefully crafted to deliver the best IPTV experience.
+A desktop IPTV player: import your channels, films and series from an M3U playlist or an Xtream account, find anything with one search line, and watch in mpv.
 
-<a href="https://apps.microsoft.com/detail/9PBWX3RKR1QX?launch=true&mode=mini">
-	<img src="https://get.microsoft.com/images/en-us%20dark.svg" width="350"/>
-</a>
-<a href="https://flathub.org/apps/dev.fredol.open-tv">
-  <img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" width="300"/>
-</a>
-<a href="https://aur.archlinux.org/packages/open-tv-bin">
-  <img src="https://raw.githubusercontent.com/Fredolx/open-tv/refs/heads/main/readme_imgs/aur-open-tv.svg" width="350" />
-</a>
-<a href="https://apps.apple.com/ca/app/open-tv-open-source-iptv/id6742751800">
-  <img src="https://raw.githubusercontent.com/Fredolx/open-tv/refs/heads/main/readme_imgs/app-store.svg" width=300 />
-</a>
-<a href="https://play.google.com/store/apps/details?id=dev.fredol.open_tv">
-  <img src="https://raw.githubusercontent.com/Fredolx/open-tv/refs/heads/main/readme_imgs/gplay.png">
-</a>
+This repository is a fork of [Fredolx/open-tv](https://github.com/Fredolx/open-tv) with a redesigned interface and faster search, import and playback. It is installed by building from source (below). The Microsoft Store, Flathub, AUR, App Store, Google Play and Docker builds are published by the original project and do not include the changes in this fork.
 
-# This project NEEDS your help. Please consider donating on [Github](https://github.com/sponsors/Fredolx), [Paypal](https://paypal.me/fredolx) or directly by [crypto](#donate-crypto-thank-you)
-I've been developing and maintaining this project alone and for entirely for free over the past 2 years. I am in dire need of support to continue developing this project. I've never added annoying donation pop-ups or anything of the sort to make sure you have the fastest and cleanest IPTV experience and I'm committed to keep this project FREE & OPEN-SOURCE. To keep that commitment, I need your support!
+## Features
 
-![Image of the app](https://github.com/Fredolx/open-tv/blob/main/screenshots/demo1.png)
+- Import from an M3U file, an M3U link or an Xtream login, with several sources at once
+- One search line across everything, ranked, with typo correction
+- Live events shown as events: live now, starting soon, and the feeds of one game as choices
+- Home with what you were watching, your favourites and what is live for you
+- Follow countries, sports and teams to decide what Live shows first
+- Films and series as poster grids with an A to Z jump; duplicate versions grouped
+- Programme guide with catch-up and reminders (Xtream)
+- Record a channel, download a film
+- Re-stream a channel to another device
+- Custom channels and categories that you can share
+- Fully usable with a keyboard or a TV remote
 
-## Features:
-- Import your IPTV channels from any source (M3U File, M3U link, Xtream) 🗃️
-- Record while watching 🎥
-- Multi IPTV sources 🎊
-- Control the UI from a TV remote 📺
-- Super low RAM usage, crazy speeds, and instant search 🚅
-- Refresh your sources when you need it 🔄
-- Add channels to favorites 🌟
-- Make your own custom channels
-- Share your custom channels with friends
-- Re-stream channels to friends or other devices (phone, tv)
+## Requirements
 
-## Prerequisites
-The interface needs a system webview at least as recent as Chrome/Edge 119 or Safari 17. Windows (WebView2) and Android update theirs automatically; on macOS, iOS and Linux it comes with the OS, so an older system or an old WebKitGTK may not be able to run the app.
+**To run**
 
-If you are on Windows or use the flatpak on Linux; SKIP THE REST OF THIS PART. 
-
-The app depends on mpv, ffmpeg and yt-dlp. 
-If you are on MacOS, you must use Brew or MacPorts to install those dependencies. 
-
-On Fedora, you must add rpmfusion to install those packages.
-
-On Debian or LTS distro, I would strongly suggest using a backport for yt-dlp.
-
-The Windows build **comes with mpv included** (.msi), but you can still install mpv from a package manager of your choice to always have the latest version installed
+- macOS 14 or later, Windows 10 or later, or a Linux distribution with a recent WebKitGTK. The interface needs a system webview at least as recent as Safari 17 or Chrome/Edge 119.
+- `mpv`, `ffmpeg` and `yt-dlp` installed and on your path. mpv 0.42 or later is recommended; the cleaner player controls rely on it and older versions fall back to the stock ones.
 
 ```
-brew install mpv ffmpeg yt-dlp #MacOS
-sudo dnf install mpv ffmpeg yt-dlp #Fedora
-sudo zypper install mpv ffmpeg yt-dlp #OpenSUSE
-sudo pacman -Syu mpv ffmpeg yt-dlp #Arch
-sudo apt install mpv ffmpeg yt-dlp #Debian/Ubuntu
-scoop install mpv ffmpeg yt-dlp # Windows
-choco install mpv ffmpeg yt-dlp # Windows alternative
+brew install mpv ffmpeg yt-dlp              # macOS (Homebrew)
+sudo dnf install mpv ffmpeg yt-dlp          # Fedora (needs RPM Fusion)
+sudo zypper install mpv ffmpeg yt-dlp       # openSUSE
+sudo pacman -Syu mpv ffmpeg yt-dlp          # Arch
+sudo apt install mpv ffmpeg yt-dlp          # Debian/Ubuntu (use a backport for yt-dlp on older releases)
+scoop install mpv ffmpeg yt-dlp             # Windows
 ```
 
-## Docker
-You can install Fred TV using Docker. It wouldn't necessarily be the recommended way to install it, but it's now possible.
-You should always install Fred TV from either Releases or Flatpak on Linux.
+**To build**
 
-For Nvidia GPUs:
+- [Node.js](https://nodejs.org) 22 or later, with npm
+- [Rust](https://rustup.rs) (stable)
+- The Tauri system dependencies for your platform:
+  - macOS: Xcode Command Line Tools (`xcode-select --install`)
+  - Windows: Microsoft C++ Build Tools and WebView2
+  - Debian/Ubuntu:
+    ```
+    sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+      libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev
+    ```
+  - Other distributions: see the [Tauri prerequisites](https://tauri.app/start/prerequisites/)
+
+## Install
+
 ```
-docker run --rm -it \
-  --net=host \
-  --env="DISPLAY" \
-  --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
-  --volume="$HOME/.Xauthority:/root/.Xauthority:rw" \
-  --volume="$HOME/.local/share/open-tv:/root/.local/share/open-tv" \
-  --gpus all \
-  ghcr.io/fredolx/open-tv:latest
-```
-For everyone else (Intel, AMD):
-```
-docker run --rm -it \
-  --net=host \
-  --env="DISPLAY" \
-  --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
-  --volume="$HOME/.Xauthority:/root/.Xauthority:rw" \
-  --volume="$HOME/.local/share/open-tv:/root/.local/share/open-tv" \
-  --device /dev/dri \
-  ghcr.io/fredolx/open-tv:latest
+git clone https://github.com/anshulkc/iptv.git
+cd iptv
+npm ci
+npm run build
 ```
 
+The first build compiles every dependency and takes several minutes. When it finishes it prints where it wrote the app:
 
-## Feedback
-Feel free to submit any kind of feedback by creating a new issue.
+| Platform | Result |
+|---|---|
+| macOS | `src-tauri/target/release/bundle/macos/Fred TV.app` (and a `.dmg` beside it in `bundle/dmg/`) |
+| Windows | an installer under `src-tauri\target\release\bundle\msi\` |
+| Linux | `.deb`, `.rpm` or AppImage under `src-tauri/target/release/bundle/` |
 
-## Hotkeys
-* F1: Help
-* Ctrl + a: Show all channels
-* Ctrl + s: Show categories
-* Ctrl + d: Show favorites
-* Ctrl + f: Search
-* Ctrl + q: Enable/Disable livestreams
-* Ctrl + w: Enable/Disable movies
-* Ctrl + e: Enable/Disable series
-* Backspace/Esc: Go back
-* Arrow keys/Tab/Shift+Tab: Navigation
+On macOS, drag `Fred TV.app` into `/Applications`, replacing any older copy. The build does not install it for you.
 
-If you have a tv remote or air mouse that has slightly different bindings for general nav (back, up, down, left, right),
-please open an issue and I will add them if it's feasible. Otherwise, you can still use hwdb to make them match Fred TV's bindings.
+Only macOS has been built and run for this fork so far. The Windows and Linux builds are untested.
 
-## Settings explained
+## Update
 
-**Stream Caching**
+Quit the app, then:
 
-Why enabling:
-  - If you have a slow internet connection/IPTV provider causing the stream to pause often
-
-Why disabling: 
-  - If the stream often drops completely. It will prevent the stream from jumping too far ahead/behind
-  - If you have a good internet/provider and want lower latency
-  - Can prevent some weird bugs/slowdowns
-
-## Donate Crypto (Thank you!)
-BTC:
 ```
-bc1q7v27u4mrxhtqzl97pcp4vl52npss760epsheu3
+git pull
+rm -rf .angular/cache
+npm ci
+npm run build
 ```
 
-ETH:
+Install the new build over the old one as above. Always run the newest build: an older build may not open a database that a newer one has already upgraded.
+
+## Run from source
+
+For development, this starts the app with live reload:
+
 ```
-0x171D5B628eff75c98c141aD5584FffA209274365
+npm ci
+npm run tauri dev
 ```
 
-LTC:
-```
-ltc1qzxgp2grt9ayvpv0dur7lgzgf88yp09h2ytmga0
-```
+Tests: `npm test -- --watch=false` for the interface, and `cargo test` inside `src-tauri` for the backend.
 
-BCH:
-```
-bitcoincash:qz4mauqyytkvhp9yze0qhgn2nnlv4z5glckyysxg2n
-```
+## Your data
 
-SOL:
-```
-AM7roSrxBKrS5mG7q6aXnQHZKh3ArtBxvG3x1B1VjKhj
-```
+Everything is stored locally in one database, including your sources and their logins:
 
-BNB:
-```
-0x0C8C5217a8044b3736aD82CCFB9f099597b65253
-```
+| Platform | Location |
+|---|---|
+| macOS | `~/Library/Application Support/dev.fredol.open-tv/db.sqlite` |
+| Linux | `~/.local/share/open-tv/db.sqlite` |
+| Windows | `%APPDATA%\fredol\open-tv\data\db.sqlite` |
+
+A new version upgrades the database the first time it starts, which can take a few seconds on a large catalog. To keep a way back, copy `db.sqlite` somewhere safe while the app is closed before you install an update. If files named `db.sqlite-wal` and `db.sqlite-shm` sit next to it, they belong to it.
+
+## First run
+
+1. Add a source: an Xtream login, a playlist link or a playlist file.
+2. After the import, choose what you watch (countries, sports, teams). This only decides what Live shows first, can be skipped, and can be changed later in Settings. Search always covers everything.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| Type anywhere, `/`, Ctrl/Cmd + K | Search |
+| Arrow keys | Move |
+| Enter | Play, or open details |
+| Right / Left | Into the preview pane / back to the list |
+| Hold Enter, Menu key, Shift + F10, right-click | Actions for the item |
+| Esc, Backspace | Step back |
+
+In the player window, the menu button (or a right-click on the picture) lists audio tracks, subtitles, picture shape, stream details and the player's own keyboard shortcuts.
+
+## Settings worth knowing
+
+- **Stream caching.** Turn it on if a slow connection or provider makes the stream pause often. Turn it off if the stream drops completely or you want lower delay.
+- **Cleaner player controls.** On by default; turn it off to get mpv's stock controls. Your own mpv parameters always take priority.
+- **Classic interface.** The previous interface is kept as a fallback under Settings > Advanced.
+
+## Credits
+
+Fred TV is created and maintained by [Fredolx](https://github.com/Fredolx). If you find it useful, consider supporting the original author through [GitHub Sponsors](https://github.com/sponsors/Fredolx) or [PayPal](https://paypal.me/fredolx); more options are listed in the [original README](https://github.com/Fredolx/open-tv#readme).
 
 ## Disclaimer
 
