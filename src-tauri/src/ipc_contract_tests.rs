@@ -87,6 +87,7 @@ fn app() -> (tauri::App<MockRuntime>, Webview) {
             share_custom_group,
             stop_restream,
             share_restream,
+            bulk_update,
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -2195,6 +2196,89 @@ fn restream_calls_and_replies_have_the_shapes_the_frontend_uses() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Whole-list actions (`src/app/ft/more/bulk.ts:31-41`,
+/// more-data.service.ts:87-89) and the title-sorted film list with its
+/// letter offsets (catalog.service.ts:375-394).
+#[test]
+fn bulk_actions_and_title_lists_match_the_frontend_requests() {
+    let _guard = db_test();
+    let (_app, webview) = app();
+    let name = "contract-bulk";
+    let catalog = seed(add_source(&webview, name), name);
+    let source_id = catalog.source_id;
+    let films = |view: u8, first: bool| {
+        let mut request = json!({
+            "source_ids": [source_id],
+            "media_types": [1],
+            "view": view,
+            "group_id": null,
+            "sort": 3,
+            "offset": 0,
+            "limit": 120,
+            "include_total": first,
+            "collapse_variants": true
+        });
+        if first {
+            request["include_letter_offsets"] = json!(true);
+        }
+        ok(&webview, "browse", json!({ "request": request }))
+    };
+    // By title: "Joker" before "Solo Film", whatever their prefixes; each
+    // initial once, with the row it starts at.
+    let listed = films(0, true);
+    assert_eq!(listed["total"], 2);
+    assert_eq!(listed["items"][0]["title"], "Joker");
+    assert_eq!(listed["items"][1]["title"], "Solo Film");
+    assert_eq!(
+        listed["letter_offsets"],
+        json!([{ "letter": "J", "offset": 0 }, { "letter": "S", "offset": 1 }])
+    );
+    // Later pages do not ask for them and do not get them.
+    assert!(films(0, false).get("letter_offsets").is_none());
+
+    // A category: `group_id` present; favourites: view 1 and no `group_id`.
+    let of_category = |action: u8| {
+        json!({
+            "filters": {
+                "source_ids": [source_id],
+                "media_types": [1],
+                "view_type": 0,
+                "page": 1,
+                "group_id": catalog.movies_group,
+                "use_keywords": false,
+                "sort": 2
+            },
+            "action": action
+        })
+    };
+    assert_eq!(ok(&webview, "bulk_update", of_category(2)), Value::Null);
+    // Every version of each title: 3 rows, 2 titles.
+    let favorites = films(1, true);
+    assert_eq!(favorites["total"], 3);
+    ok(
+        &webview,
+        "bulk_update",
+        json!({
+            "filters": {
+                "source_ids": [source_id],
+                "media_types": [1],
+                "view_type": 1,
+                "page": 1,
+                "use_keywords": false,
+                "sort": 2
+            },
+            "action": 3
+        }),
+    );
+    assert_eq!(films(1, true)["total"], 0);
+    ok(&webview, "bulk_update", of_category(0));
+    assert_eq!(films(0, true)["total"], 0);
+    // An action the backend does not know is refused in the command.
+    body_error(&webview, "bulk_update", of_category(9));
+
+    ok(&webview, "delete_source", json!({ "id": source_id }));
+}
+
 /// Replaces everything in a reply that could carry a provider address:
 /// stream URLs hold the account's credentials, and images may be served by
 /// the provider. A series keeps its url, which is only its numeric id.
@@ -2480,59 +2564,77 @@ fn verify_real_copy_families_and_letters() {
         .all(|family| family.split_whitespace().collect::<Vec<_>>().join(" ") == family);
     println!("every frontend family is stored unchanged: {unchanged}");
 
-    for (kind, media_type) in [("films", 1), ("series", 2)] {
-        let titles: Vec<String> = all_pages(json!({
+    // The A to Z lists as catalog.service.ts:375-394 asks for them: by title
+    // (sort 3), collapsed, with the letter offsets on the first page. The
+    // browse page jumps straight to an offset (browse/browse.ts `jump`).
+    for (kind, media_type) in [("films", 1_u8), ("series", 2)] {
+        let request = json!({
             "source_ids": source_ids,
             "media_types": [media_type],
             "view": 0,
             "group_id": null,
-            "sort": 0,
+            "sort": 3,
+            "offset": 0,
             "limit": 200,
-            "include_total": false,
-            "collapse_variants": true
-        }))
-        .iter()
-        .map(|item| {
-            let title = item["title"].as_str().unwrap_or_default();
-            crate::search_text::fold(title).to_uppercase()
-        })
-        .collect();
-        let out_of_order = titles.windows(2).filter(|pair| pair[0] > pair[1]).count();
+            "include_total": true,
+            "collapse_variants": true,
+            "include_letter_offsets": true
+        });
+        let first = ok(&webview, "browse", json!({ "request": request }));
+        let listed = all_pages(request);
+        assert_eq!(first["total"].as_u64().unwrap() as usize, listed.len());
+        // The backend's own key for each listed row.
+        let keys: Vec<String> = listed
+            .iter()
+            .map(|item| {
+                crate::search_text::derive(item["name"].as_str().unwrap(), media_type, false, 0)
+                    .sort_title
+            })
+            .collect();
+        let initial = |key: &str| -> String {
+            crate::search_text::fold(&key.chars().take(1).collect::<String>())
+                .chars()
+                .next()
+                .filter(|c| c.is_alphabetic())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_else(|| "#".to_string())
+        };
+        let out_of_order: Vec<usize> = (1..keys.len()).filter(|&i| keys[i - 1] > keys[i]).collect();
         println!(
-            "{kind}: {} titles in name order, {} of them before the title above",
-            titles.len(),
-            out_of_order
+            "{kind}: {} titles; {} adjacent pairs out of title order",
+            keys.len(),
+            out_of_order.len()
         );
+        for &i in out_of_order.iter().take(8) {
+            println!("  row {i}: {:?} after {:?}", keys[i], keys[i - 1]);
+        }
+        let letters = items(&first["letter_offsets"]);
         let mut wrong = 0;
-        for letter in 'A'..='Z' {
-            let letter = letter.to_string();
-            let (mut low, mut high) = (0, titles.len());
-            while low < high {
-                let middle = (low + high) >> 1;
-                if titles[middle].is_empty() || titles[middle] < letter {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            let landed = titles.get(low).cloned().unwrap_or_default();
-            let with_letter = titles
-                .iter()
-                .filter(|title| title.starts_with(&letter))
-                .count();
-            let before = titles[..low]
-                .iter()
-                .filter(|title| title.starts_with(&letter))
-                .count();
-            if !landed.starts_with(&letter) || before > 0 {
+        for entry in letters {
+            let letter = entry["letter"].as_str().unwrap();
+            let offset = entry["offset"].as_u64().unwrap() as usize;
+            let at = keys.get(offset).map(|key| initial(key));
+            let before = offset.checked_sub(1).map(|i| initial(&keys[i]));
+            if at.as_deref() != Some(letter) || before.as_deref() == Some(letter) {
                 wrong += 1;
-                if wrong <= 6 {
-                    println!(
-                        "  {letter}: lands on row {low} ({landed:?}); {before} of {with_letter} titles with that letter are above it"
-                    );
-                }
+                println!(
+                    "  {letter}: offset {offset} holds {:?}, the row before {:?}",
+                    keys.get(offset),
+                    offset.checked_sub(1).map(|i| &keys[i])
+                );
             }
         }
-        println!("{kind}: {wrong} of 26 letters do not land on the first title with that letter");
+        let present: std::collections::BTreeSet<String> =
+            keys.iter().map(|key| initial(key)).collect();
+        let offered: std::collections::BTreeSet<String> = letters
+            .iter()
+            .map(|entry| entry["letter"].as_str().unwrap().to_string())
+            .collect();
+        println!(
+            "{kind}: {} letters offered ({}), {wrong} wrong; initials present but not offered: {:?}",
+            letters.len(),
+            offered.iter().cloned().collect::<String>(),
+            present.difference(&offered).collect::<Vec<_>>()
+        );
     }
 }
