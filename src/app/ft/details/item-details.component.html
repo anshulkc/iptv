@@ -79,7 +79,7 @@
                   <button type="button" data-f [attr.data-k]="'ep' + episode.id" class="ft-pick" (click)="playEpisode(episode)">
                     {{ episodeName(episode) }}
                   </button>
-                  <ft-dl-control [item]="episode" k="ed" [season]="seasonNumber()" />
+                  <ft-dl-control [item]="episode" k="ed" [seriesId]="seriesId()" />
                 </div>
               } @empty {
                 <p class="ft-fix ft-fix-below">No episodes in this season.</p>

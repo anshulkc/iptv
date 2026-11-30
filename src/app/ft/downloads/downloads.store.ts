@@ -91,21 +91,25 @@ export class DownloadsStore {
    * The download of a catalogue item, if it has one.
    *
    * An episode's catalogue row is replaced whenever its series is fetched
-   * again, so most episode downloads carry no channel_id: those are found
-   * by series, season and episode number instead.
+   * again, so most episode downloads carry no channel_id. Those are found
+   * by the series being shown (the provider's series id; episode rows do
+   * not carry it), the season's number and the episode's number. Where the
+   * provider gave the season no number, the episode's title decides.
    *
-   * @param season the number of the season the episode is listed under, when known
+   * @param seriesId the provider's id of the series the episode is listed under
    */
-  of(item: Pick<Channel, "id" | "series_id" | "episode_num" | "name"> | undefined | null, season?: number | null): Download | undefined {
+  of(item: Pick<Channel, "id" | "episode_num" | "season_number" | "name"> | undefined | null, seriesId?: number | null): Download | undefined {
     if (!item) return undefined;
     const linked = item.id != null ? this.byChannel().get(item.id) : undefined;
-    if (linked || item.series_id == null || item.episode_num == null) return linked;
+    if (linked || seriesId == null || item.episode_num == null) return linked;
     return this.all().find(
       (download) =>
         download.kind === 3 &&
-        download.series_id === item.series_id &&
+        download.series_id === seriesId &&
         download.episode_num === item.episode_num &&
-        (season != null && download.season_number != null ? download.season_number === season : download.title === item.name),
+        (item.season_number != null && download.season_number != null
+          ? download.season_number === item.season_number
+          : item.season_number == null && download.season_number == null && download.title === item.name),
     );
   }
 

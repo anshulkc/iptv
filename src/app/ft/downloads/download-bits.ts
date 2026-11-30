@@ -71,10 +71,10 @@ export class DownloadControlComponent {
   readonly item = input.required<Channel>();
   /** Focus key prefix. */
   readonly k = input.required<string>();
-  /** For an episode: the number of the season it is listed under. */
-  readonly season = input<number | null>(null);
+  /** For an episode: the provider's id of the series it is listed under. */
+  readonly seriesId = input<number | null>(null);
   protected readonly key = computed(() => this.k() + this.item().id);
-  protected readonly download = computed(() => this.store.of(this.item(), this.season()));
+  protected readonly download = computed(() => this.store.of(this.item(), this.seriesId()));
   /** Drawn as a link to act on ("Download", "Retry") rather than as a state. */
   protected readonly plain = computed(() => !this.download() || this.download()!.state === "failed");
   protected readonly label = computed(() => {

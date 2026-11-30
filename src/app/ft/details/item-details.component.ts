@@ -97,16 +97,14 @@ export class ItemDetailsComponent {
   protected readonly seasonId = signal<number | null>(null);
   protected readonly episodes = signal<Load<Item[]>>({ status: "loading" });
   /**
-   * The number of the selected season, read from its name ("Season 2"):
-   * the season row does not carry its number. Used to find an episode's
-   * download when it is not linked to the episode's row.
+   * The provider's id of the series shown (the backend keeps it in the
+   * series' url field). An episode's download is found under it when it
+   * is not linked to the episode's row.
    */
-  protected readonly seasonNumber = computed(() => {
-    const seasons = this.seasons();
-    if (seasons.status !== "ready") return null;
-    const name = seasons.value.find((season) => season.id === this.seasonId())?.name ?? "";
-    const number = /(\d+)/.exec(name)?.[1];
-    return number != null ? Number(number) : null;
+  protected readonly seriesId = computed(() => {
+    if (!this.isSeries()) return null;
+    const id = parseInt(this.item().url ?? "", 10);
+    return Number.isFinite(id) ? id : null;
   });
   protected readonly firstEpisode = computed(() => {
     const episodes = this.episodes();

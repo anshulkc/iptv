@@ -50,15 +50,22 @@ describe("DownloadsStore", () => {
     expect(store.worthShowing()).toBeTrue();
   });
 
-  it("finds an episode's download by series, season and episode when it has no catalogue id", () => {
+  it("finds an episode's download under the series shown, by season and episode number", () => {
     store.apply(d({ id: 7, kind: 3, title: "The Long Way", series_id: 1218, season_number: 2, episode_num: 3, state: "done" }));
-    const episode = { id: 555, series_id: 1218, episode_num: 3, name: "S02 E03" };
-    expect(store.of(episode, 2)?.id).toBe(7);
-    expect(store.of(episode, 1)).toBeUndefined();
-    // Without a season number, only the same title counts.
+    // Episode rows carry their season's number and no series id.
+    const episode = { id: 555, season_number: 2, episode_num: 3, name: "S02 E03" };
+    expect(store.of(episode, 1218)?.id).toBe(7);
+    expect(store.of(episode, 9999)).toBeUndefined();
     expect(store.of(episode)).toBeUndefined();
-    expect(store.of({ ...episode, name: "The Long Way" })?.id).toBe(7);
-    expect(store.of({ id: 556, series_id: 1218, episode_num: 4, name: "x" }, 2)).toBeUndefined();
+    expect(store.of({ ...episode, season_number: 1 }, 1218)).toBeUndefined();
+    expect(store.of({ ...episode, episode_num: 4 }, 1218)).toBeUndefined();
+  });
+
+  it("falls back on the title only where the season has no number on either side", () => {
+    store.apply(d({ id: 8, kind: 3, title: "Special", series_id: 1218, episode_num: 1, state: "done" }));
+    expect(store.of({ id: 600, episode_num: 1, name: "Special" }, 1218)?.id).toBe(8);
+    expect(store.of({ id: 601, episode_num: 1, name: "Other" }, 1218)).toBeUndefined();
+    expect(store.of({ id: 602, season_number: 3, episode_num: 1, name: "Special" }, 1218)).toBeUndefined();
   });
 
   it("forgets a removed row once, however often it is told", () => {
