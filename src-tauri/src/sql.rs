@@ -1054,6 +1054,16 @@ impl ChannelMatch {
         }
     }
 
+    /// `INDEXED BY ...` for statements that also filter on the columns of
+    /// the partial browse indexes: without it the planner walks one of those
+    /// (every listable row) instead of the short name_core range.
+    pub(crate) fn index_hint(&self) -> &'static str {
+        match self {
+            ChannelMatch::CorePrefix { .. } => "INDEXED BY index_channels_name_core",
+            _ => "",
+        }
+    }
+
     /// `params()` as owned values, for statements assembled from parts.
     pub(crate) fn where_values(&self) -> Vec<rusqlite::types::Value> {
         owned_values(&self.params())
@@ -3928,7 +3938,7 @@ pub(crate) mod test_sql {
             .unwrap()
     }
 
-    fn seed_variants(source_name: &str) -> i64 {
+    pub(crate) fn seed_variants(source_name: &str) -> i64 {
         let source_id = test_source(source_name);
         let rows: [(&str, u8); 9] = [
             ("US - ESPN HD", 0),

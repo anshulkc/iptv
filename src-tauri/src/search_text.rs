@@ -370,6 +370,20 @@ pub struct NameParts {
     pub tags: Vec<String>,
 }
 
+impl NameParts {
+    /// What tells this row apart from its variants, for a version picker:
+    /// `EN · 4K · MULTI-SUB`. Empty when the name has no decoration.
+    pub fn label(&self) -> String {
+        self.prefix
+            .iter()
+            .chain(self.quality.iter())
+            .chain(self.tags.iter())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 /// The leading `XX - ` tag of a name, if it has one.
 pub fn prefix_tag(name: &str) -> Option<&str> {
     if strip_prefix_tag(name).len() == name.len() {
@@ -688,6 +702,8 @@ mod test_search_text {
         assert_eq!(p.year, Some(2014));
         assert_eq!(p.quality, vec!["4K"]);
         assert_eq!(p.tags, vec!["MULTI-SUB"]);
+        assert_eq!(p.label(), "EN · 4K · MULTI-SUB");
+        assert_eq!(name_parts("Pokémon").label(), "");
 
         let p = name_parts("EAR - John Wick - 2014 [4K]");
         assert_eq!((p.title.as_str(), p.year), ("John Wick", Some(2014)));

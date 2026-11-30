@@ -34,14 +34,33 @@ pub struct Item {
     pub channel: Channel,
     #[serde(flatten)]
     pub parts: NameParts,
+    /// Prefix, quality and tags in one string (`EN · 4K · MULTI-SUB`), for a
+    /// version picker.
+    pub variant_label: String,
+    /// Visible forms of this title (quality / language versions), this row
+    /// included. 1 when it has no variants.
+    pub variant_count: u32,
 }
 
 impl Item {
-    fn new(channel: Channel) -> Self {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        let channel = sql::row_to_channel(row)?;
         let parts = search_text::name_parts(&channel.name);
-        Item { channel, parts }
+        Ok(Item {
+            variant_label: parts.label(),
+            variant_count: row
+                .get::<_, Option<u32>>("variant_count")?
+                .unwrap_or(1)
+                .max(1),
+            channel,
+            parts,
+        })
     }
 }
+
+/// Window partition that puts the forms of one title together; rows without
+/// a variant key stay on their own.
+const VARIANT_PARTITION: &str = "source_id, media_type, COALESCE(variant_key, 'id:' || id)";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupedSearchRequest {
@@ -53,12 +72,17 @@ pub struct GroupedSearchRequest {
     /// Items per media type (default 12, at most 200).
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Return one item per title: quality / language versions are folded
+    /// into the best-ranked one (see `variant_count`, `get_variants`).
+    #[serde(default)]
+    pub collapse_variants: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MediaGroup {
     pub media_type: u8,
-    /// All matches of this media type, not just the returned ones.
+    /// All matches of this media type, not just the returned ones (titles
+    /// rather than rows when variants are collapsed).
     pub total: u64,
     pub items: Vec<Item>,
 }
@@ -189,13 +213,18 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
                    ROW_NUMBER() OVER (PARTITION BY media_type ORDER BY pos) AS rn,
                    COUNT(*) OVER (PARTITION BY media_type) AS group_total
             FROM (
-                SELECT id, media_type, ROW_NUMBER() OVER (ORDER BY {rank}) AS pos
-                FROM channels
-                WHERE ({matches})
-                AND media_type IN ({media_types})
-                AND source_id IN ({sources})
-                AND {LISTABLE}
+                SELECT id, media_type, pos{variant_rank}
+                FROM (
+                    SELECT id, source_id, media_type, variant_key,
+                           ROW_NUMBER() OVER (ORDER BY {rank}) AS pos
+                    FROM channels {hint}
+                    WHERE ({matches})
+                    AND media_type IN ({media_types})
+                    AND source_id IN ({sources})
+                    AND {LISTABLE}
+                )
             )
+            {variant_filter}
         ) t
         JOIN channels c ON c.id = t.id
         WHERE t.rn <= ?
@@ -203,6 +232,18 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
         matches = matcher.where_sql(),
         media_types = sql::generate_placeholders(media_types.len()),
         sources = sql::generate_placeholders(request.source_ids.len()),
+        hint = matcher.index_hint(),
+        variant_rank = if request.collapse_variants {
+            // The best-ranked form of each title stands for it.
+            format!(", ROW_NUMBER() OVER (PARTITION BY {VARIANT_PARTITION} ORDER BY pos) AS vrn")
+        } else {
+            String::new()
+        },
+        variant_filter = if request.collapse_variants {
+            "WHERE vrn = 1"
+        } else {
+            ""
+        },
     );
     let mut params = matcher.rank_order_values();
     params.extend(matcher.where_values());
@@ -215,10 +256,9 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
         let mut stmt = conn.prepare_cached(&statement)?;
         let mut rows = stmt.query(params_from_iter(params))?;
         while let Some(row) = rows.next()? {
-            let channel = sql::row_to_channel(row)?;
             let pos: i64 = row.get("pos")?;
             let total: u64 = row.get("group_total")?;
-            let item = Item::new(channel);
+            let item = Item::from_row(row)?;
             if pos < best_pos {
                 best_pos = pos;
                 result.top = Some(item.clone());
@@ -296,6 +336,11 @@ pub struct BrowseRequest {
     /// Set to false on follow-up pages to skip the count (default true).
     #[serde(default = "default_true")]
     pub include_total: bool,
+    /// List one item per title instead of one per quality / language
+    /// version. Ignored by the favorites and history views, which list the
+    /// exact rows the user marked or watched.
+    #[serde(default)]
+    pub collapse_variants: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -318,6 +363,18 @@ struct Listing {
     order_values: Vec<Value>,
     /// Page through a covering index and fetch only the returned rows.
     covering: bool,
+    /// Fold variants at query time.
+    collapse: Option<Collapse>,
+}
+
+/// Which form of a title stands for it when a listing is collapsed at query
+/// time.
+#[derive(Clone, Copy)]
+enum Collapse {
+    /// The one that comes first in the listing's own order (best match).
+    FirstInOrder,
+    /// The one with the lowest id (first in the provider's list).
+    FirstById,
 }
 
 impl Listing {
@@ -326,7 +383,40 @@ impl Listing {
     }
 
     fn page(&self, conn: &Connection, offset: u64, limit: u32) -> Result<Vec<Item>> {
-        let statement = if self.covering {
+        let mut params = Vec::new();
+        let statement = if let Some(collapse) = self.collapse {
+            // Only ids are ranked. `pos` is the position in the uncollapsed
+            // listing, so the surviving rows keep the listing's order.
+            let pick = match collapse {
+                Collapse::FirstInOrder => "pos",
+                Collapse::FirstById => "id",
+            };
+            params.extend(self.order_values.iter().cloned());
+            params.extend(self.values.iter().cloned());
+            format!(
+                r#"
+            SELECT c.* FROM (
+                SELECT id, pos FROM (
+                    SELECT id, pos,
+                           ROW_NUMBER() OVER (PARTITION BY {VARIANT_PARTITION} ORDER BY {pick}) AS vrn
+                    FROM (
+                        SELECT id, source_id, media_type, variant_key,
+                               ROW_NUMBER() OVER (ORDER BY {order}) AS pos
+                        FROM channels {hint}
+                        WHERE {conditions}
+                    )
+                )
+                WHERE vrn = 1
+                ORDER BY pos
+                LIMIT ? OFFSET ?
+            ) page
+            JOIN channels c ON c.id = page.id
+            ORDER BY page.pos"#,
+                hint = self.index_hint,
+                conditions = self.where_sql(),
+                order = self.order,
+            )
+        } else if self.covering {
             // The inner query only reads the index; `c.` qualifies the same
             // ORDER BY for the handful of rows that are returned.
             let outer_order = self.order.replace("name", "c.name").replace("id", "c.id");
@@ -356,24 +446,33 @@ impl Listing {
                 order = self.order,
             )
         };
-        let mut params = self.values.clone();
-        params.extend(self.order_values.iter().cloned());
+        if self.collapse.is_none() {
+            params.extend(self.values.iter().cloned());
+            params.extend(self.order_values.iter().cloned());
+        }
         params.push(Value::Integer(limit.into()));
         params.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
         let mut stmt = conn.prepare_cached(&statement)?;
         let items = stmt
-            .query_map(params_from_iter(params), sql::row_to_channel)?
-            .map(|channel| channel.map(Item::new))
+            .query_map(params_from_iter(params), Item::from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(items)
     }
 
     fn total(&self, conn: &Connection) -> Result<u64> {
-        let statement = format!(
-            "SELECT COUNT(*) FROM channels {} WHERE {}",
-            self.index_hint,
-            self.where_sql()
-        );
+        let statement = if self.collapse.is_some() {
+            format!(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM channels {} WHERE {} GROUP BY {VARIANT_PARTITION})",
+                self.index_hint,
+                self.where_sql()
+            )
+        } else {
+            format!(
+                "SELECT COUNT(*) FROM channels {} WHERE {}",
+                self.index_hint,
+                self.where_sql()
+            )
+        };
         let mut stmt = conn.prepare_cached(&statement)?;
         Ok(stmt.query_row(params_from_iter(self.values.iter()), |row| row.get(0))?)
     }
@@ -403,7 +502,9 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
         },
         order_values: Vec::new(),
         covering: false,
+        collapse: None,
     };
+    let collapse = request.collapse_variants && request.view == view_type::ALL;
     // The index hints are needed because the statistics left by an import
     // (no favorites, nothing hidden) make the planner pick full scans.
     match request.view {
@@ -411,8 +512,17 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
             listing.conditions.push(LISTABLE.to_string());
             if request.group_id.is_some() {
                 listing.index_hint = "INDEXED BY index_channel_group_id";
+                if collapse {
+                    // First visible form inside the category.
+                    listing.collapse = Some(Collapse::FirstById);
+                }
             } else {
                 listing.covering = true;
+                if collapse {
+                    // Whole media type: the precomputed representative, which
+                    // the browse indexes cover.
+                    listing.conditions.push("variant_rep = 1".to_string());
+                }
                 listing.index_hint = if by_name {
                     "INDEXED BY index_channels_browse_name"
                 } else {
@@ -469,7 +579,12 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
         // The text match decides which rows to read, not a listing index.
         listing.covering = false;
         if request.view == view_type::ALL && request.group_id.is_none() {
-            listing.index_hint = "";
+            listing.index_hint = matcher.index_hint();
+            listing.conditions.retain(|c| c != "variant_rep = 1");
+        }
+        if collapse {
+            // The best-ranked form of each matching title stands for it.
+            listing.collapse = Some(Collapse::FirstInOrder);
         }
     }
     Ok(listing)
@@ -501,6 +616,52 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
         total,
         offset: request.offset,
         items,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Variants {
+    pub channel_id: i64,
+    /// Every visible form of the title, the requested row included, in
+    /// provider order. Tell them apart with `variant_label` (or `prefix`,
+    /// `quality`, `tags`).
+    pub variants: Vec<Item>,
+}
+
+/// The quality / language / duplicate-stream forms of one title, for the
+/// version picker. A row without variants is returned on its own.
+pub fn get_variants(channel_id: i64) -> Result<Variants> {
+    let conn = sql::get_conn()?;
+    let mut variants = conn
+        .prepare_cached(
+            r#"
+            SELECT v.*
+            FROM channels c
+            JOIN channels AS v INDEXED BY index_channels_variant
+              ON v.variant_key = c.variant_key
+             AND v.media_type IS c.media_type
+             AND v.source_id IS c.source_id
+            WHERE c.id = ?
+            AND v.url IS NOT NULL
+            AND v.hidden = 0
+            ORDER BY v.id"#,
+        )?
+        .query_map([channel_id], Item::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if variants.is_empty() {
+        // No variant key (separator, event slot, episode), or the row itself
+        // is the only one and hidden: fall back to the row as it is.
+        variants = conn
+            .prepare_cached("SELECT * FROM channels WHERE id = ?")?
+            .query_map([channel_id], Item::from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+    }
+    if variants.is_empty() {
+        bail!("Channel {channel_id} not found");
+    }
+    Ok(Variants {
+        channel_id,
+        variants,
     })
 }
 
@@ -617,7 +778,7 @@ fn category_counts(conn: &Connection, group_ids: &[i64]) -> Result<HashMap<i64, 
 #[cfg(test)]
 mod test_browse {
     use super::*;
-    use crate::sql::test_sql::{db_test, seed_catalog};
+    use crate::sql::test_sql::{db_test, seed_catalog, seed_variants};
     use rusqlite::params;
 
     fn request(source_id: i64, query: &str) -> GroupedSearchRequest {
@@ -626,6 +787,7 @@ mod test_browse {
             source_ids: vec![source_id],
             scope: None,
             limit: None,
+            collapse_variants: false,
         }
     }
 
@@ -946,14 +1108,24 @@ mod test_browse {
                 source_ids: source_ids.clone(),
                 scope: None,
                 limit: None,
+                collapse_variants: false,
             };
+            let collapsed_request = GroupedSearchRequest {
+                collapse_variants: true,
+                ..request.clone()
+            };
+            let mut collapsed = None;
+            let collapsed_ms =
+                median_ms(|| collapsed = Some(search_grouped(collapsed_request.clone()).unwrap()));
+            let collapsed_totals: Vec<u64> =
+                collapsed.unwrap().groups.iter().map(|g| g.total).collect();
             let mut result = None;
             let ms = median_ms(|| result = Some(search_grouped(request.clone()).unwrap()));
             let result = result.unwrap();
             let totals: Vec<u64> = result.groups.iter().map(|g| g.total).collect();
             let bytes = serde_json::to_string(&result).unwrap().len();
             println!(
-                "{query:?}: {ms:.2} ms, totals {totals:?}, categories {}, top {:?}, used {:?}, corrected_from {:?}, {bytes} bytes json",
+                "{query:?}: {ms:.2} ms, totals {totals:?}; collapsed {collapsed_ms:.2} ms, totals {collapsed_totals:?}; categories {}, top {:?}, used {:?}, corrected_from {:?}, {bytes} bytes json",
                 result.categories.len(),
                 result.top.as_ref().map(|t| t.channel.name.as_str()),
                 result.query,
@@ -973,6 +1145,7 @@ mod test_browse {
             offset: 0,
             limit: None,
             include_total: true,
+            collapse_variants: false,
         }
     }
 
@@ -1261,6 +1434,10 @@ mod test_browse {
             include_total: false,
             ..r
         };
+        let collapsed = |r: BrowseRequest| BrowseRequest {
+            collapse_variants: true,
+            ..r
+        };
         let cases: Vec<(&str, BrowseRequest)> = vec![
             ("live, provider, first page + total", base(&[0])),
             ("movies, provider, first page + total", base(&[1])),
@@ -1349,6 +1526,57 @@ mod test_browse {
                 )),
             ),
             (
+                "collapsed movies, by name, first page + total",
+                collapsed(by_name(base(&[1]))),
+            ),
+            (
+                "collapsed movies, by name, offset 99000",
+                no_total(at(collapsed(by_name(base(&[1]))), 99_000)),
+            ),
+            (
+                "collapsed movies, provider, offset 99000",
+                no_total(at(collapsed(base(&[1])), 99_000)),
+            ),
+            (
+                "collapsed live, provider, first page + total",
+                collapsed(base(&[0])),
+            ),
+            (
+                "collapsed series, by name, offset 25000 + total",
+                at(collapsed(by_name(base(&[2]))), 25_000),
+            ),
+            (
+                "collapsed largest category, by name + total",
+                collapsed(by_name(BrowseRequest {
+                    group_id,
+                    ..base(&[0, 1, 2])
+                })),
+            ),
+            (
+                "collapsed largest category, by name, offset 5000",
+                no_total(at(
+                    collapsed(by_name(BrowseRequest {
+                        group_id,
+                        ..base(&[0, 1, 2])
+                    })),
+                    5_000,
+                )),
+            ),
+            (
+                "collapsed movies matching 'the' + total",
+                collapsed(BrowseRequest {
+                    query: Some("the".to_string()),
+                    ..base(&[1])
+                }),
+            ),
+            (
+                "collapsed movies matching 'john wick' + total",
+                collapsed(BrowseRequest {
+                    query: Some("john wick".to_string()),
+                    ..base(&[1])
+                }),
+            ),
+            (
                 "live matching 'sport' + total",
                 BrowseRequest {
                     query: Some("sport".to_string()),
@@ -1367,5 +1595,307 @@ mod test_browse {
                 page.items.first().map(|i| i.channel.name.as_str()),
             );
         }
+        // Variants of the titles with the most forms.
+        let conn = sql::get_conn().unwrap();
+        let busiest: Vec<i64> = conn
+            .prepare(
+                "SELECT id FROM channels WHERE variant_rep = 1 AND variant_key IS NOT NULL ORDER BY variant_count DESC LIMIT 3",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        drop(conn);
+        for id in busiest {
+            let mut variants = None;
+            let ms = median_ms(|| variants = Some(get_variants(id).unwrap()));
+            let variants = variants.unwrap();
+            println!(
+                "get_variants: {ms:.3} ms, {} forms, labels {:?}",
+                variants.variants.len(),
+                variants
+                    .variants
+                    .iter()
+                    .take(8)
+                    .map(|v| format!("{} [{}]", v.parts.title, v.variant_label))
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+
+    fn id_of(source_id: i64, name: &str) -> i64 {
+        sql::get_conn()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM channels WHERE source_id = ? AND name = ?",
+                params![source_id, name],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn names_and_counts(items: &[Item]) -> Vec<(&str, u32)> {
+        items
+            .iter()
+            .map(|i| (i.channel.name.as_str(), i.variant_count))
+            .collect()
+    }
+
+    #[test]
+    fn get_variants_returns_the_forms_of_a_title() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-get");
+        let espn = get_variants(id_of(source_id, "US - ESPN FHD")).unwrap();
+        assert_eq!(espn.channel_id, id_of(source_id, "US - ESPN FHD"));
+        assert_eq!(
+            names(&espn.variants),
+            vec!["US - ESPN HD", "US - ESPN FHD", "US - ESPN 4K"]
+        );
+        assert_eq!(
+            espn.variants
+                .iter()
+                .map(|v| v.variant_label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["US · HD", "US · FHD", "US · 4K"]
+        );
+        assert!(espn.variants.iter().all(|v| v.variant_count == 3));
+        assert!(espn.variants.iter().all(|v| v.parts.title == "ESPN"));
+
+        // Another country is another channel; another year another film.
+        let lat = get_variants(id_of(source_id, "LAT - ESPN HD")).unwrap();
+        assert_eq!(names(&lat.variants), vec!["LAT - ESPN HD"]);
+        let joker = get_variants(id_of(source_id, "FR - Joker - 2019 [4K]")).unwrap();
+        assert_eq!(
+            names_and_counts(&joker.variants),
+            vec![("EN - Joker - 2019", 2), ("FR - Joker - 2019 [4K]", 2)]
+        );
+        assert_eq!(joker.variants[1].variant_label, "FR · 4K");
+        assert_eq!(joker.variants[1].parts.year, Some(2019));
+        let old = get_variants(id_of(source_id, "EN - Joker - 1989")).unwrap();
+        assert_eq!(old.variants.len(), 1);
+
+        // Rows without a variant key come back on their own.
+        let separator = get_variants(id_of(source_id, "##### ESPN #####")).unwrap();
+        assert_eq!(
+            names_and_counts(&separator.variants),
+            vec![("##### ESPN #####", 1)]
+        );
+        assert!(get_variants(-5).is_err());
+
+        // Hidden forms are not offered.
+        sql::hide_channel(id_of(source_id, "US - ESPN 4K"), true).unwrap();
+        let espn = get_variants(id_of(source_id, "US - ESPN HD")).unwrap();
+        assert_eq!(
+            names_and_counts(&espn.variants),
+            vec![("US - ESPN HD", 2), ("US - ESPN FHD", 2)]
+        );
+    }
+
+    #[test]
+    fn browse_collapses_variants_of_a_media_type() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-browse");
+        let collapsed = |media_type: u8, sort: u8| {
+            browse(BrowseRequest {
+                collapse_variants: true,
+                sort,
+                ..browse_request(source_id, &[media_type])
+            })
+            .unwrap()
+        };
+        let live = collapsed(0, sort_type::PROVIDER);
+        assert_eq!(live.total, Some(3));
+        assert_eq!(
+            names_and_counts(&live.items),
+            vec![
+                ("US - ESPN HD", 3),
+                ("LAT - ESPN HD", 1),
+                ("##### ESPN #####", 1)
+            ]
+        );
+        let movies = collapsed(1, sort_type::ALPHABETICAL_ASC);
+        assert_eq!(movies.total, Some(3));
+        assert_eq!(
+            names_and_counts(&movies.items),
+            vec![
+                ("EN - Joker - 1989", 1),
+                ("EN - Joker - 2019", 2),
+                ("EN - Solo Film - 2001", 1)
+            ]
+        );
+        // Uncollapsed rows still say how many forms they have.
+        let all = browse(browse_request(source_id, &[1])).unwrap();
+        assert_eq!(all.total, Some(4));
+        assert_eq!(all.items[1].variant_count, 2);
+
+        // Hiding the representative promotes the next form.
+        sql::hide_channel(id_of(source_id, "US - ESPN HD"), true).unwrap();
+        let live = collapsed(0, sort_type::PROVIDER);
+        assert_eq!(live.total, Some(3));
+        assert_eq!(live.items[0].channel.name, "US - ESPN FHD");
+        assert_eq!(live.items[0].variant_count, 2);
+
+        // Favorites and history always list exact rows.
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name LIKE '%Joker - 2019%'",
+                params![source_id],
+            )
+            .unwrap();
+        let favorites = browse(BrowseRequest {
+            view: view_type::FAVORITES,
+            collapse_variants: true,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(favorites.total, Some(2));
+    }
+
+    #[test]
+    fn browse_collapses_variants_inside_a_category() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-category");
+        let conn = sql::get_conn().unwrap();
+        let category = |name: &str, pattern: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO groups (name, source_id, media_type) VALUES (?, ?, 1)",
+                params![name, source_id],
+            )
+            .unwrap();
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND name LIKE ?3",
+                params![id, source_id, pattern],
+            )
+            .unwrap();
+            id
+        };
+        let english = category("VOD | EN", "EN - %");
+        let french = category("VOD | FR", "FR - %");
+        let in_category = |group_id: i64| {
+            browse(BrowseRequest {
+                group_id: Some(group_id),
+                collapse_variants: true,
+                sort: sort_type::ALPHABETICAL_ASC,
+                ..browse_request(source_id, &[1])
+            })
+            .unwrap()
+        };
+        // The French category shows its own form of the film although the
+        // overall representative is the English one.
+        let page = in_category(french);
+        assert_eq!(page.total, Some(1));
+        assert_eq!(
+            names_and_counts(&page.items),
+            vec![("FR - Joker - 2019 [4K]", 2)]
+        );
+        let page = in_category(english);
+        assert_eq!(page.total, Some(3));
+        assert_eq!(page.items.len(), 3);
+
+        // Two forms in one category fold into the first.
+        conn.execute(
+            "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND name LIKE 'FR - %'",
+            params![english, source_id],
+        )
+        .unwrap();
+        let page = in_category(english);
+        assert_eq!(page.total, Some(3));
+        assert_eq!(
+            names_and_counts(&page.items),
+            vec![
+                ("EN - Joker - 1989", 1),
+                ("EN - Joker - 2019", 2),
+                ("EN - Solo Film - 2001", 1)
+            ]
+        );
+        let window = browse(BrowseRequest {
+            group_id: Some(english),
+            collapse_variants: true,
+            sort: sort_type::ALPHABETICAL_ASC,
+            offset: 1,
+            limit: Some(1),
+            include_total: false,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(names(&window.items), vec!["EN - Joker - 2019"]);
+    }
+
+    #[test]
+    fn search_collapses_variants_onto_the_best_ranked_form() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-search");
+        let grouped = |collapse: bool| {
+            search_grouped(GroupedSearchRequest {
+                collapse_variants: collapse,
+                ..request(source_id, "joker")
+            })
+            .unwrap()
+        };
+        let plain = grouped(false);
+        assert_eq!(plain.groups[1].total, 3);
+        let collapsed = grouped(true);
+        assert_eq!(collapsed.groups[1].total, 2);
+        assert_eq!(
+            names_and_counts(&collapsed.groups[1].items),
+            vec![("EN - Joker - 2019", 2), ("EN - Joker - 1989", 1)]
+        );
+        assert_eq!(collapsed.top.unwrap().channel.name, "EN - Joker - 2019");
+
+        // A favorite form ranks first, so it becomes the one shown.
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name = 'FR - Joker - 2019 [4K]'",
+                params![source_id],
+            )
+            .unwrap();
+        let collapsed = grouped(true);
+        assert_eq!(
+            names_and_counts(&collapsed.groups[1].items),
+            vec![("FR - Joker - 2019 [4K]", 2), ("EN - Joker - 1989", 1)]
+        );
+
+        // Live: three US forms fold, the other country stays, and the
+        // separator is still last.
+        let espn = search_grouped(GroupedSearchRequest {
+            collapse_variants: true,
+            ..request(source_id, "espn")
+        })
+        .unwrap();
+        assert_eq!(espn.groups[0].total, 3);
+        assert_eq!(
+            names_and_counts(&espn.groups[0].items),
+            vec![
+                ("US - ESPN HD", 3),
+                ("LAT - ESPN HD", 1),
+                ("##### ESPN #####", 1)
+            ]
+        );
+
+        // The same folding when the matches are paged through browse.
+        let page = browse(BrowseRequest {
+            query: Some("joker".to_string()),
+            collapse_variants: true,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(2));
+        assert_eq!(
+            names(&page.items),
+            vec!["FR - Joker - 2019 [4K]", "EN - Joker - 1989"]
+        );
+        let second = browse(BrowseRequest {
+            query: Some("joker".to_string()),
+            collapse_variants: true,
+            offset: 1,
+            include_total: false,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(names(&second.items), vec!["EN - Joker - 1989"]);
     }
 }
