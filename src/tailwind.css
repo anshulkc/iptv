@@ -1105,7 +1105,7 @@ html.ft body[data-kbd] input[data-f]:focus {
   }
 
   .ft-raw {
-    margin-top: 0.9rem;
+    margin-top: 1.6rem;
     color: var(--ft-mut);
     font: 0.7rem/1.5 var(--ft-mono);
     overflow-wrap: anywhere;
@@ -1122,6 +1122,14 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-ink);
     font-style: normal;
     font-weight: 500;
+  }
+
+  .ft-fix-below {
+    margin: 0.5rem 0 0;
+  }
+
+  .ft-ex .ft-notice {
+    margin: 0.5rem 0 0;
   }
 
   .ft-zero h2 {
@@ -1200,6 +1208,18 @@ html.ft body[data-kbd] input[data-f]:focus {
   .ft-lines {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* A windowed list: rows are placed by the component, at their own height. */
+  .ft-window {
+    position: relative;
+  }
+
+  .ft-window-row {
+    position: absolute;
+    right: 0;
+    left: 0;
+    align-items: start;
   }
 
   /* The foot of the column: how to move, said once. */

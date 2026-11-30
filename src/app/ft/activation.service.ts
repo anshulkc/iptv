@@ -17,6 +17,6 @@ export class ActivationService {
       this.player.play(item);
       return;
     }
-    this.details.open(item, key);
+    if (key) this.details.toggle(item, key);
   }
 }

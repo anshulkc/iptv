@@ -24,14 +24,15 @@ export class ItemActionsService {
   private toast = inject(ToastService);
   private error = inject(ErrorService);
 
-  actionsFor(item: Item): ItemAction[] {
+  /** @param key focus key of the item's line, where panels expand */
+  actionsFor(item: Item, key: string | null): ItemAction[] {
     const kind = kindOf(item);
     const favorite = this.favorites.isFavorite(item);
     const actions: ItemAction[] = [
       {
         id: "open",
         label: kind === "live" ? "Play" : "Open",
-        run: () => this.activation.activate(item),
+        run: () => this.activation.activate(item, key ?? undefined),
       },
       {
         id: "favorite",

@@ -48,7 +48,7 @@ export class FocusService {
   }
 
   focusables(root: ParentNode = document): HTMLElement[] {
-    return Array.from(root.querySelectorAll<HTMLElement>("[data-f]")).filter((el) =>
+    return Array.from(root.querySelectorAll<HTMLElement>("[data-f]:not(:disabled)")).filter((el) =>
       this.isVisible(el),
     );
   }
@@ -107,6 +107,15 @@ export class FocusService {
         elements[0];
       this.focus(start);
       return;
+    }
+    // Down from an expanded line goes to the first control of what it expanded.
+    if (direction === "down" && current.getAttribute("aria-expanded") === "true") {
+      const panel = current.parentElement?.querySelector<HTMLElement>("[data-expansion]");
+      const first = panel ? this.focusables(panel)[0] : undefined;
+      if (first) {
+        this.focus(first);
+        return;
+      }
     }
     const zone = current.closest<HTMLElement>("[data-zone]");
     const candidates: Candidate<HTMLElement>[] = elements

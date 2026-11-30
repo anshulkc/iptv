@@ -1,4 +1,3 @@
-import { ScrollingModule } from "@angular/cdk/scrolling";
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, inject, viewChild } from "@angular/core";
 import { Router, RouterOutlet } from "@angular/router";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -9,7 +8,6 @@ import { ActionMenuComponent } from "../actions/action-menu.component";
 import { ActionMenuService } from "../actions/action-menu.service";
 import { CatalogService } from "../data/catalog.service";
 import { DetailsService } from "../details/details.service";
-import { DetailsSheetComponent } from "../details/details-sheet.component";
 import { FocusService } from "../focus/focus.service";
 import { Direction } from "../focus/spatial";
 import { useFtLook } from "../ft-look";
@@ -38,11 +36,9 @@ const ARROWS: Record<string, Direction> = {
   selector: "ft-shell",
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    ScrollingModule,
     RouterOutlet,
     SearchViewComponent,
     NowPlayingComponent,
-    DetailsSheetComponent,
     ActionMenuComponent,
   ],
   templateUrl: "./shell.component.html",
@@ -152,8 +148,11 @@ export class ShellComponent implements OnDestroy {
       this.menu.close();
       return;
     }
-    if (this.details.detail()) {
+    const open = this.details.open();
+    if (open) {
+      // Close the expanded line and stay on it.
       this.details.close();
+      requestAnimationFrame(() => this.focus.focus(this.focus.byKey(open.key)));
       return;
     }
     if (this.search.active()) {

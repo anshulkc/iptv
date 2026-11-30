@@ -1,4 +1,3 @@
-import { ScrollingModule, CdkVirtualScrollViewport } from "@angular/cdk/scrolling";
 import {
   ChangeDetectionStrategy,
   Component,
@@ -27,6 +26,8 @@ export type RangeLoader = (
 
 const PAGE_SIZE = 120;
 const MAX_PAGES = 12;
+/** Rows kept rendered beyond each edge of the visible part, in viewport heights. */
+const OVERSCAN = 1;
 
 interface Cell {
   index: number;
@@ -36,18 +37,20 @@ interface Cell {
 /**
  * A long list drawn as a window: only the rows near the visible part exist
  * in the page, and only a bounded number of items are held in memory,
- * however long the list is. The scrollbar represents the whole list.
+ * however long the list is. The page's scrollbar represents the whole list.
  *
- * It uses the same layouts and item components as ft-collection. The number
- * of columns and the gaps are read from the layout's CSS, so restyling the
- * layout needs no change here.
+ * Rows have one height, except that one row may be taller: a line that is
+ * expanded (its details shown under it) pushes the rows below it down, and
+ * stays rendered while it is open.
  *
- * The scrolling element is the nearest ancestor with cdkVirtualScrollingElement.
+ * The number of columns and the gaps are read from the layout's CSS, so
+ * restyling a layout needs no change here. The scrolling element is the
+ * nearest ancestor marked data-scroller.
  */
 @Component({
   selector: "ft-virtual-collection",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ScrollingModule, LineComponent, LinesSkeletonComponent, NoticeComponent],
+  imports: [LineComponent, LinesSkeletonComponent, NoticeComponent],
   templateUrl: "./virtual-collection.component.html",
   host: { class: "block" },
 })
@@ -60,81 +63,177 @@ export class VirtualCollectionComponent implements OnDestroy {
   /** The size of the whole list, once known. */
   readonly totalChange = output<number>();
 
-  private readonly viewport = viewChild(CdkVirtualScrollViewport);
-  private readonly probe = viewChild.required<ElementRef<HTMLElement>>("probe");
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly probe = viewChild.required<ElementRef<HTMLElement>>("probe");
+  private readonly body = viewChild<ElementRef<HTMLElement>>("body");
 
   protected readonly status = signal<"loading" | "ready" | "error">("loading");
   protected readonly total = signal(0);
   protected readonly columns = signal(1);
   protected readonly rowGap = signal(0);
-  /** Height of one row including the gap below it, in pixels. */
-  protected readonly rowHeight = signal(96);
+  /** Height of one ordinary row including the gap below it, in pixels. */
+  protected readonly rowHeight = signal(48);
+  /** The row that is taller than the others, and by how much. */
+  private readonly expanded = signal<{ row: number; extra: number } | null>(null);
+  /** First and one-past-last row to render. */
+  private readonly range = signal({ start: 0, end: 0 });
   /** Bumped whenever a page arrives, so the rows on screen re-read their items. */
   private readonly version = signal(0);
   private window = new PagedWindow<Item>(PAGE_SIZE, MAX_PAGES);
   private generation = 0;
-  private resize?: ResizeObserver;
-  private rangeSub?: { unsubscribe(): void };
+  private scroller: HTMLElement | null = null;
+  private resize = new ResizeObserver((entries) => this.onResize(entries));
+  private frame = 0;
+  private readonly onScroll = () => this.schedule();
 
   protected readonly gridClass = computed(() => (this.layout() === "posters" ? "ft-posters" : "ft-lines"));
   protected readonly probeSlots = Array.from({ length: 48 });
-  protected readonly rowIndexes = computed(() => {
-    const rows = Math.ceil(this.total() / this.columns());
-    return Array.from({ length: rows }, (_, i) => i);
+  protected readonly rowCount = computed(() => Math.ceil(this.total() / this.columns()));
+  /** Height of the whole list. */
+  protected readonly height = computed(
+    () => this.rowCount() * this.rowHeight() + (this.expanded()?.extra ?? 0),
+  );
+  /** Rows to render: the window, plus the expanded row wherever it is. */
+  protected readonly rows = computed(() => {
+    const { start, end } = this.range();
+    const last = Math.min(end, this.rowCount());
+    const rows: number[] = [];
+    for (let row = Math.max(0, start); row < last; row++) rows.push(row);
+    const pinned = this.expanded()?.row;
+    if (pinned != null && pinned < this.rowCount() && (pinned < start || pinned >= last)) {
+      rows.push(pinned);
+      rows.sort((a, b) => a - b);
+    }
+    return rows;
   });
 
   constructor() {
-    // A new loader (another category, say): start over.
+    // A new loader (another category, another query): start over.
     effect(() => {
       const load = this.load();
       untracked(() => this.restart(load));
     });
     // Columns and gaps come from the layout's own CSS, measured on a hidden copy.
     effect(() => {
-      const probe = this.probe().nativeElement;
-      this.resize?.disconnect();
-      this.resize = new ResizeObserver(() => this.measureSoon());
-      this.resize.observe(probe);
+      this.resize.observe(this.probe().nativeElement);
       this.measure();
     });
-    // Rows that just got their items may show the real item height for the first time.
+    // Follow the page's scrolling.
+    effect((onCleanup) => {
+      if (!this.body()) return;
+      const scroller = this.host.nativeElement.closest<HTMLElement>("[data-scroller]");
+      this.scroller = scroller;
+      const target: HTMLElement | Window = scroller ?? window;
+      target.addEventListener("scroll", this.onScroll, { passive: true });
+      if (scroller) this.resize.observe(scroller);
+      untracked(() => this.updateRange());
+      onCleanup(() => target.removeEventListener("scroll", this.onScroll));
+    });
+    // Watch the rendered rows: one that grows is the expanded one.
     effect(() => {
+      this.rows();
       this.version();
-      this.status();
-      untracked(() => this.measureSoon());
+      untracked(() =>
+        requestAnimationFrame(() => {
+          const body = this.body()?.nativeElement;
+          if (!body) return;
+          for (const row of Array.from(body.children)) this.resize.observe(row);
+          this.measureRows();
+        }),
+      );
     });
     // Fetch what the rendered rows need.
     effect(() => {
-      const viewport = this.viewport();
-      this.rangeSub?.unsubscribe();
-      if (!viewport) return;
-      this.rangeSub = viewport.renderedRangeStream.subscribe((range) => {
-        const columns = this.columns();
-        this.ensure(range.start * columns, range.end * columns);
-      });
+      const { start, end } = this.range();
+      const columns = this.columns();
+      this.status();
+      untracked(() => this.ensure(start * columns, end * columns));
+    });
+    // Anything that changes where rows are changes which are visible.
+    effect(() => {
+      this.rowHeight();
+      this.total();
+      this.columns();
+      this.expanded();
+      untracked(() => this.updateRange());
     });
   }
 
   ngOnDestroy() {
-    this.resize?.disconnect();
-    this.rangeSub?.unsubscribe();
+    this.resize.disconnect();
+    cancelAnimationFrame(this.frame);
+  }
+
+  private schedule() {
+    cancelAnimationFrame(this.frame);
+    this.frame = requestAnimationFrame(() => this.updateRange());
+  }
+
+  private onResize(entries: ResizeObserverEntry[]) {
+    if (entries.some((entry) => entry.target === this.probe().nativeElement)) this.measure();
+    this.measureRows();
+    this.schedule();
   }
 
   private measure() {
     const style = getComputedStyle(this.probe().nativeElement);
     const columns = style.gridTemplateColumns.split(" ").filter((part) => part && part !== "none").length || 1;
-    const gap = parseFloat(style.rowGap) || 0;
     this.columns.set(columns);
-    this.rowGap.set(gap);
-    // One real item (not a placeholder) gives the height of a row.
-    const item = this.host.nativeElement.querySelector<HTMLElement>("[data-row] > :not([data-placeholder])");
-    const height = item?.getBoundingClientRect().height ?? 0;
-    if (height > 1) this.rowHeight.set(Math.round((height + gap) * 100) / 100);
+    this.rowGap.set(parseFloat(style.rowGap) || 0);
   }
 
-  private measureSoon() {
-    requestAnimationFrame(() => this.measure());
+  /** Reads the ordinary row height and finds the expanded row, from the rows in the page. */
+  private measureRows() {
+    const body = this.body()?.nativeElement;
+    if (!body) return;
+    const gap = this.rowGap();
+    let expanded: { row: number; extra: number } | null = null;
+    let ordinary = 0;
+    for (const element of Array.from(body.children) as HTMLElement[]) {
+      const height = element.getBoundingClientRect().height;
+      if (element.querySelector("[data-expansion]")) {
+        expanded = { row: Number(element.dataset["row"]), extra: height };
+      } else if (!ordinary && height > 1 && !element.querySelector("[data-placeholder]")) {
+        ordinary = height;
+      }
+    }
+    if (ordinary) this.rowHeight.set(Math.round((ordinary + gap) * 100) / 100);
+    if (expanded) expanded.extra = Math.max(0, Math.round((expanded.extra + gap - this.rowHeight()) * 100) / 100);
+    const before = this.expanded();
+    if (before?.row !== expanded?.row || before?.extra !== expanded?.extra) this.expanded.set(expanded);
+  }
+
+  /** The top of a row inside the list, in pixels. */
+  protected rowTop(row: number): number {
+    const expanded = this.expanded();
+    return row * this.rowHeight() + (expanded && row > expanded.row ? expanded.extra : 0);
+  }
+
+  /** The row at a pixel offset inside the list. */
+  private rowAt(offset: number): number {
+    const height = this.rowHeight();
+    const expanded = this.expanded();
+    if (expanded) {
+      const below = (expanded.row + 1) * height + expanded.extra;
+      if (offset >= below) return Math.floor((offset - expanded.extra) / height);
+      if (offset >= (expanded.row + 1) * height) return expanded.row;
+    }
+    return Math.floor(offset / height);
+  }
+
+  private updateRange() {
+    const body = this.body()?.nativeElement;
+    if (!body || this.status() !== "ready") return;
+    const view = this.scroller
+      ? this.scroller.getBoundingClientRect()
+      : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+    // How far the top of the visible part is into the list.
+    const offset = view.top - body.getBoundingClientRect().top;
+    const overscan = view.height * OVERSCAN;
+    const start = Math.max(0, this.rowAt(offset - overscan));
+    const end = Math.min(this.rowCount(), this.rowAt(offset + view.height + overscan) + 1);
+    const now = this.range();
+    if (now.start !== start || now.end !== end) this.range.set({ start, end: Math.max(start, end) });
   }
 
   private async restart(load: RangeLoader) {
@@ -142,6 +241,8 @@ export class VirtualCollectionComponent implements OnDestroy {
     this.window = new PagedWindow<Item>(PAGE_SIZE, MAX_PAGES);
     this.status.set("loading");
     this.total.set(0);
+    this.expanded.set(null);
+    this.range.set({ start: 0, end: 0 });
     this.window.markLoading(0);
     try {
       const first = await load(0, PAGE_SIZE, true);
@@ -152,7 +253,7 @@ export class VirtualCollectionComponent implements OnDestroy {
       this.totalChange.emit(total);
       this.status.set("ready");
       this.version.update((v) => v + 1);
-      this.viewport()?.scrollToIndex(0);
+      requestAnimationFrame(() => this.updateRange());
     } catch (e) {
       if (generation !== this.generation) return;
       console.error(e);
@@ -193,9 +294,5 @@ export class VirtualCollectionComponent implements OnDestroy {
     const cells: Cell[] = [];
     for (let index = start; index < end; index++) cells.push({ index, item: this.window.get(index) });
     return cells;
-  }
-
-  protected trackRow(_index: number, row: number) {
-    return row;
   }
 }

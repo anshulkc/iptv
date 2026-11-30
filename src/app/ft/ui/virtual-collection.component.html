@@ -16,24 +16,19 @@
     @if (total() === 0) {
       <ng-content select="[empty]" />
     } @else {
-      <cdk-virtual-scroll-viewport [itemSize]="rowHeight()" [minBufferPx]="rowHeight() * 6" [maxBufferPx]="rowHeight() * 12">
-        <div
-          *cdkVirtualFor="let row of rowIndexes(); trackBy: trackRow"
-          [class]="gridClass()"
-          [style.margin-bottom.px]="rowGap()"
-          [style.height.px]="rowHeight() - rowGap()"
-          style="align-items: start"
-          [attr.data-row]="row"
-        >
-          @for (cell of cells(row); track cell.index) {
-            @if (cell.item; as item) {
-              <ft-line [item]="item" [k]="k()" />
-            } @else {
-              <div data-placeholder class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-skeleton-text"></span></div>
+      <div #body class="ft-window" [style.height.px]="height()">
+        @for (row of rows(); track row) {
+          <div class="ft-window-row" [class]="gridClass()" [style.top.px]="rowTop(row)" [attr.data-row]="row">
+            @for (cell of cells(row); track cell.index) {
+              @if (cell.item; as item) {
+                <ft-line [item]="item" [k]="k()" />
+              } @else {
+                <div data-placeholder class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-skeleton-text"></span></div>
+              }
             }
-          }
-        </div>
-      </cdk-virtual-scroll-viewport>
+          </div>
+        }
+      </div>
     }
   }
 }
