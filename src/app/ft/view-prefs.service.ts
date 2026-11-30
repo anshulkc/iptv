@@ -5,15 +5,15 @@ const KEY = "ft.titleLayout";
 
 function stored(): CollectionLayout {
   try {
-    return localStorage.getItem(KEY) === "posters" ? "posters" : "lines";
+    return localStorage.getItem(KEY) === "lines" ? "lines" : "posters";
   } catch {
-    return "lines";
+    return "posters";
   }
 }
 
 /**
- * How lists of films and series are drawn: one line each (the default) or a
- * grid of posters. Remembered between sessions. Channels are always lines.
+ * How lists of films and series are drawn: a grid of posters (the default)
+ * or one line each. Remembered between sessions. Channels are always lines.
  */
 @Injectable({ providedIn: "root" })
 export class ViewPrefsService {
