@@ -336,6 +336,70 @@ pub(crate) const EVENT_INDEX_MIGRATION: &str = r#"
   ALTER TABLE channels ADD COLUMN prefix TEXT;
 "#;
 
+/// Migration: the key title sorting orders by (`search_text::sort_title`)
+/// and the release year, both taken from the name.
+pub(crate) const TITLE_SORT_MIGRATION: &str = r#"
+  ALTER TABLE channels ADD COLUMN sort_title TEXT;
+  ALTER TABLE channels ADD COLUMN year INTEGER;
+"#;
+
+/// Created after the backfill. Partial covering indexes over the rows the
+/// listings show:
+/// * `_title`: a whole media type in title order (deep offsets, totals and
+///   letter offsets without reading table rows; `variant_rep` for collapsed
+///   listings).
+/// * `_prefix`: the same narrowed to country / language prefixes, in title
+///   order per prefix, with `variant_key` so the versions that remain can be
+///   folded without reading table rows.
+pub(crate) const TITLE_SORT_INDEXES: &str = r#"
+  CREATE INDEX IF NOT EXISTS index_channels_browse_title
+    ON channels(media_type, sort_title, year, id, source_id, variant_rep)
+    WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
+  CREATE INDEX IF NOT EXISTS index_channels_browse_prefix
+    ON channels(media_type, prefix, sort_title, year, id, source_id, variant_key)
+    WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
+"#;
+
+/// Fills `sort_title` and `year` for every existing channel, then builds
+/// the indexes over them. Runs inside the migration transaction.
+fn backfill_sort_titles(tx: &Transaction) -> rusqlite::Result<()> {
+    type Row = (
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<u8>,
+    );
+    let rows: Vec<Row> = tx
+        .prepare("SELECT id, name, name_core, prefix, media_type FROM channels")?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    {
+        let mut update = tx.prepare("UPDATE channels SET sort_title = ?, year = ? WHERE id = ?")?;
+        for (id, name, core, prefix, media_type) in rows {
+            let name = name.unwrap_or_default();
+            let core = core.unwrap_or_else(|| search_text::name_core(&name));
+            let year = (media_type.unwrap_or(0) != 0)
+                .then(|| search_text::trailing_year(&name))
+                .flatten();
+            update.execute(params![
+                search_text::sort_title(&core, prefix.as_deref()),
+                year,
+                id
+            ])?;
+        }
+    }
+    tx.execute_batch(TITLE_SORT_INDEXES)
+}
+
 /// Fills `prefix` for every existing channel. Runs inside the migration
 /// transaction.
 fn backfill_prefixes(tx: &Transaction) -> rusqlite::Result<()> {
@@ -644,6 +708,11 @@ fn apply_migrations() -> Result<()> {
         // country / language prefix as a column.
         M::up_with_hook(EVENT_INDEX_MIGRATION, |tx: &Transaction| {
             backfill_prefixes(tx)?;
+            Ok(())
+        }),
+        // Title sorting and prefix-filtered listings.
+        M::up_with_hook(TITLE_SORT_MIGRATION, |tx: &Transaction| {
+            backfill_sort_titles(tx)?;
             Ok(())
         }),
     ]);
@@ -1049,8 +1118,8 @@ pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
     // rebuilds it, and single-row callers mark it dirty.
     tx.prepare_cached(
         r#"
-INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed, prefix)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed, prefix, sort_title, year)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name, source_id, url, series_id, season_id)
 DO UPDATE SET
     url = excluded.url,
@@ -1067,7 +1136,9 @@ DO UPDATE SET
     event_start = excluded.event_start,
     event_end_estimate = excluded.event_end_estimate,
     event_feed = excluded.event_feed,
-    prefix = excluded.prefix;
+    prefix = excluded.prefix,
+    sort_title = excluded.sort_title,
+    year = excluded.year;
 "#,
     )?
     .execute(params![
@@ -1091,6 +1162,8 @@ DO UPDATE SET
         derived.event_end_estimate,
         derived.event_feed,
         derived.prefix,
+        derived.sort_title,
+        derived.year,
     ])?;
     Ok(())
 }
@@ -2430,7 +2503,8 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
         SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?,
             search_name = ?, name_core = ?, row_kind = ?,
             variant_key = ?, variant_rep = 1, variant_count = 1,
-            event_start = ?, event_end_estimate = ?, event_feed = ?, prefix = ?
+            event_start = ?, event_end_estimate = ?, event_feed = ?, prefix = ?,
+            sort_title = ?, year = ?
         WHERE id = ?
     "#,
         params![
@@ -2447,6 +2521,8 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
             derived.event_end_estimate,
             derived.event_feed,
             derived.prefix,
+            derived.sort_title,
+            derived.year,
             channel.data.id
         ],
     )?;
@@ -2994,6 +3070,8 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(CATEGORY_INDEX_MIGRATION).unwrap();
     conn.execute_batch(EVENT_MIGRATION).unwrap();
     conn.execute_batch(EVENT_INDEX_MIGRATION).unwrap();
+    conn.execute_batch(TITLE_SORT_MIGRATION).unwrap();
+    conn.execute_batch(TITLE_SORT_INDEXES).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -3941,7 +4019,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, 16);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })
