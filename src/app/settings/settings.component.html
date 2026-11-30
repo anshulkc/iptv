@@ -10,10 +10,14 @@
     </div>
     <div class="col">
       <div class="d-flex align-items-center">
-        <span class="selectable" *ngIf="!settings.recording_path" id="default-path">~/Home/Videos</span>
-        <span class="selectable" *ngIf="settings.recording_path">{{
-          settings.recording_path
+        @if (!settings.recording_path) {
+          <span class="selectable" id="default-path">~/Home/Videos</span>
+        }
+        @if (settings.recording_path) {
+          <span class="selectable">{{
+            settings.recording_path
           }}</span>
+        }
         <button (click)="selectFolder()" class="btn btn-primary btn-sm ms-4 d-inline-flex align-items-center">
           <span>Change</span>
           <svg fill="currentColor" class="ms-2 folder" viewBox="0 0 24 24">
@@ -34,7 +38,7 @@
     <div class="col">
       <textarea #mpvParams id="mpvParams" [(ngModel)]="settings.mpv_params"
         placeholder="mpv params like: --hwdec auto. Don't touch this unless you know what you're doing!"
-        class="form-control"></textarea>
+      class="form-control"></textarea>
     </div>
   </div>
 
@@ -57,9 +61,9 @@
     </div>
     <div class="col">
       <select (ngModelChange)="updateSettings()" [(ngModel)]="settings.default_sort" class="form-control">
-        <ng-container *ngFor="let sort of sortTypes">
+        @for (sort of sortTypes; track sort) {
           <option [ngValue]="sort">{{ _getSortTypeText(sort) }}</option>
-        </ng-container>
+        }
       </select>
     </div>
   </div>
@@ -191,12 +195,12 @@
   </div>
 
   <h2 class="mt-4 mb-4 text-center">Sources</h2>
-  <ng-container *ngFor="let source of sources; let i = index">
+  @for (source of sources; track source; let i = $index) {
     <div [ngClass]="{ 'mt-3': i != 0 }">
       <app-source-tile [source]="source"
-        [expiry]="source.source_type == 2 ? expiries[source.id!] : undefined"></app-source-tile>
+      [expiry]="source.source_type == 2 ? expiries[source.id!] : undefined"></app-source-tile>
     </div>
-  </ng-container>
+  }
 
   <div class="mt-4 d-flex flex-wrap gap-3">
     <button [disabled]="memory.Loading" (click)="addSource()" class="btn btn-primary d-inline-flex align-items-center">

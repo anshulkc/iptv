@@ -8,18 +8,22 @@ import { Shortcut } from "./shortcuts";
     <div class="shortcut-help-backdrop" (click)="close.emit()">
       <div class="shortcut-help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" (click)="$event.stopPropagation()">
         <h4 class="mb-3">Help</h4>
-        <div class="shortcut-help-row" *ngFor="let shortcut of shortcuts">
-          <div class="shortcut-help-text">
-            <div class="shortcut-help-label">{{ shortcut.label }}</div>
-            <div>{{ shortcut.description }}</div>
+        @for (shortcut of shortcuts; track shortcut) {
+          <div class="shortcut-help-row">
+            <div class="shortcut-help-text">
+              <div class="shortcut-help-label">{{ shortcut.label }}</div>
+              <div>{{ shortcut.description }}</div>
+            </div>
+            <div class="shortcut-help-keys">
+              @for (key of keysOf(shortcut); track key) {
+                <kbd>{{ key }}</kbd>
+              }
+            </div>
           </div>
-          <div class="shortcut-help-keys">
-            <kbd *ngFor="let key of keysOf(shortcut)">{{ key }}</kbd>
-          </div>
-        </div>
+        }
       </div>
     </div>
-  `,
+    `,
     standalone: false
 })
 export class ShortcutHelpComponent {

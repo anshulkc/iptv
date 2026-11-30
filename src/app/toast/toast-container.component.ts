@@ -5,16 +5,17 @@ import { ToastService } from "./toast.service";
     selector: "app-toasts",
     template: `
     <div class="app-toast-container" aria-live="polite">
-      <div
-        *ngFor="let toast of toasts.toasts(); trackBy: trackToast"
-        class="app-toast app-toast-{{ toast.kind }}"
-        [attr.role]="toast.kind == 'error' ? 'alert' : 'status'"
-        (click)="toasts.tap(toast.id)"
-      >
-        {{ toast.message }}
-      </div>
+      @for (toast of toasts.toasts(); track trackToast($index, toast)) {
+        <div
+          class="app-toast app-toast-{{ toast.kind }}"
+          [attr.role]="toast.kind == 'error' ? 'alert' : 'status'"
+          (click)="toasts.tap(toast.id)"
+          >
+          {{ toast.message }}
+        </div>
+      }
     </div>
-  `,
+    `,
     standalone: false
 })
 export class ToastContainerComponent {

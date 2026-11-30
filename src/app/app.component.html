@@ -1,3 +1,5 @@
 <router-outlet></router-outlet>
-<app-download-manager *ngIf="showDownloadManager()"></app-download-manager>
+@if (showDownloadManager()) {
+  <app-download-manager></app-download-manager>
+}
 <app-toasts></app-toasts>
