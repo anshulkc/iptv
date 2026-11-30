@@ -19,6 +19,7 @@ use {
     },
 };
 
+pub mod browse;
 pub mod bulk_action_type;
 pub mod epg;
 pub mod history;
@@ -65,6 +66,10 @@ pub fn run() {
             get_settings,
             update_settings,
             search,
+            search_grouped,
+            browse,
+            get_variants,
+            search_index_status,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -244,6 +249,28 @@ fn update_settings(settings: Settings) -> Result<(), String> {
 #[tauri::command(async)]
 fn search(filters: Filters) -> Result<Vec<Channel>, String> {
     sql::search(filters).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn search_grouped(
+    request: browse::GroupedSearchRequest,
+) -> Result<browse::GroupedSearchResult, String> {
+    browse::search_grouped(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn browse(request: browse::BrowseRequest) -> Result<browse::BrowsePage, String> {
+    browse::browse(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_variants(channel_id: i64) -> Result<browse::Variants, String> {
+    browse::get_variants(channel_id).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn search_index_status() -> Result<browse::SearchIndexStatus, String> {
+    browse::search_index_status().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

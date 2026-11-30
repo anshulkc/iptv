@@ -351,6 +351,148 @@ pub fn best_correction<'a>(
     best.map(|(_, _, term)| term)
 }
 
+/// The pieces of a provider channel name, for display.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+pub struct NameParts {
+    /// The name without provider decoration, in its original spelling:
+    /// `EN - John Wick 4K [MULTI-SUB] - 2014` -> `John Wick`.
+    pub title: String,
+    /// Leading country / language tag (`US`, `EN`, `VIP`), upper-cased.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Release year, when the name ends with ` - YYYY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    /// Quality markers found at the end of the name or in bracket tags,
+    /// upper-cased and without duplicates (`FHD`, `4K`, `HEVC`).
+    pub quality: Vec<String>,
+    /// Other bracket tags, as written (`MULTI-SUB`, `VOSTFR`).
+    pub tags: Vec<String>,
+}
+
+impl NameParts {
+    /// What tells this row apart from its variants, for a version picker:
+    /// `EN · 4K · MULTI-SUB`. Empty when the name has no decoration.
+    pub fn label(&self) -> String {
+        self.prefix
+            .iter()
+            .chain(self.quality.iter())
+            .chain(self.tags.iter())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// The leading `XX - ` tag of a name, if it has one.
+pub fn prefix_tag(name: &str) -> Option<&str> {
+    if strip_prefix_tag(name).len() == name.len() {
+        return None;
+    }
+    let trimmed = name.trim_start();
+    let tag_len = trimmed
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'+')
+        .count();
+    Some(&trimmed[..tag_len])
+}
+
+/// The release year a name ends with (` - 2019`, optionally followed by
+/// bracket tags), if any.
+pub fn trailing_year(name: &str) -> Option<u16> {
+    let without_brackets = strip_bracket_tags(strip_prefix_tag(name));
+    let trimmed = without_brackets.trim_end();
+    if strip_trailing_year(trimmed).len() == trimmed.len() {
+        return None;
+    }
+    trimmed[trimmed.len() - 4..].parse().ok()
+}
+
+/// Key shared by the rows that are the same title in different forms, or
+/// `None` for rows that are never merged (episodes, separators, empty event
+/// slots). `core` must be `name_core(name)`.
+///
+/// * Live: country prefix + core name. `US - ESPN HD` and `US - ESPN FHD`
+///   share a key; `LAT - ESPN HD` is a different channel and does not.
+/// * Movies and series: core name + release year. The prefix is the
+///   language there, so `EN - Joker - 2019` and `FR - Joker - 2019` share a
+///   key, while `Joker - 1989` does not.
+pub fn variant_key(name: &str, core: &str, media_type: u8, is_episode: bool) -> Option<String> {
+    if is_episode || row_kind(name) != ROW_KIND_NORMAL {
+        return None;
+    }
+    if media_type == 0 {
+        let prefix = prefix_tag(name).map(str::to_lowercase).unwrap_or_default();
+        return Some(format!("{prefix}|{core}"));
+    }
+    Some(match trailing_year(name) {
+        Some(year) => format!("{core}|{year}"),
+        None => format!("{core}|"),
+    })
+}
+
+fn is_quality_token(token: &str) -> bool {
+    QUALITY_TOKENS.contains(&fold(token).as_str())
+}
+
+/// Splits a provider name into a display title and its decoration.
+pub fn name_parts(name: &str) -> NameParts {
+    let prefix = prefix_tag(name).map(str::to_uppercase);
+    let mut quality: Vec<String> = Vec::new();
+    let mut add_quality = |token: &str| {
+        let token = fold(token).to_uppercase();
+        if !quality.contains(&token) {
+            quality.push(token);
+        }
+    };
+    // Bracket tags.
+    let mut tags = Vec::new();
+    let mut rest = strip_prefix_tag(name);
+    let mut without_brackets = String::with_capacity(rest.len());
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find(']') else {
+            break;
+        };
+        without_brackets.push_str(&rest[..open]);
+        without_brackets.push(' ');
+        let tag = rest[open + 1..open + close].trim();
+        if is_quality_token(tag) {
+            add_quality(tag);
+        } else if !tag.is_empty() {
+            tags.push(tag.to_string());
+        }
+        rest = &rest[open + close + 1..];
+    }
+    without_brackets.push_str(rest);
+    let year = trailing_year(name);
+    let without_year = strip_trailing_year(&without_brackets);
+    // Trailing quality markers and symbols ("HD ◉") are decoration.
+    let mut words: Vec<&str> = without_year.split_whitespace().collect();
+    let mut trailing_quality = Vec::new();
+    while let Some(last) = words.last() {
+        if is_quality_token(last) {
+            trailing_quality.push(*last);
+        } else if last.chars().any(char::is_alphanumeric) {
+            break;
+        }
+        words.pop();
+    }
+    for token in trailing_quality.iter().rev() {
+        add_quality(token);
+    }
+    let mut title = words.join(" ");
+    if title.is_empty() {
+        title = name.trim().to_string();
+    }
+    NameParts {
+        title,
+        prefix,
+        year,
+        quality,
+        tags,
+    }
+}
+
 #[cfg(test)]
 mod test_search_text {
     use super::*;
@@ -550,5 +692,80 @@ mod test_search_text {
         assert_eq!(max_typos(3), 0);
         assert_eq!(max_typos(4), 1);
         assert_eq!(max_typos(6), 2);
+    }
+
+    #[test]
+    fn name_parts_split_title_and_decoration() {
+        let p = name_parts("EN - John Wick 4K [MULTI-SUB] - 2014");
+        assert_eq!(p.title, "John Wick");
+        assert_eq!(p.prefix.as_deref(), Some("EN"));
+        assert_eq!(p.year, Some(2014));
+        assert_eq!(p.quality, vec!["4K"]);
+        assert_eq!(p.tags, vec!["MULTI-SUB"]);
+        assert_eq!(p.label(), "EN · 4K · MULTI-SUB");
+        assert_eq!(name_parts("Pokémon").label(), "");
+
+        let p = name_parts("EAR - John Wick - 2014 [4K]");
+        assert_eq!((p.title.as_str(), p.year), ("John Wick", Some(2014)));
+        assert_eq!(p.quality, vec!["4K"]);
+        assert!(p.tags.is_empty());
+
+        let p = name_parts("US - ESPN 2 HD ◉");
+        assert_eq!(p.title, "ESPN 2");
+        assert_eq!(p.prefix.as_deref(), Some("US"));
+        assert_eq!(p.quality, vec!["HD"]);
+        assert_eq!(p.year, None);
+
+        let p = name_parts("FR - TF1 4K HDR");
+        assert_eq!(p.title, "TF1");
+        assert_eq!(p.quality, vec!["4K", "HDR"]);
+
+        // A quality word in the middle belongs to the title.
+        let p = name_parts("IT - DAZN SERIE A 1 HD JUVENTUS");
+        assert_eq!(p.title, "DAZN SERIE A 1 HD JUVENTUS");
+        assert!(p.quality.is_empty());
+
+        let p = name_parts("Pokémon");
+        assert_eq!(p.title, "Pokémon");
+        assert_eq!(p.prefix, None);
+
+        // Never an empty title.
+        assert_eq!(name_parts("US - HD").title, "US - HD");
+        assert_eq!(name_parts("##### ESPN PLUS #####").title, "##### ESPN PLUS");
+        assert_eq!(name_parts("EN - 1917 - 2019").title, "1917");
+        assert_eq!(name_parts("EN - 1917 - 2019").year, Some(2019));
+        assert_eq!(trailing_year("1984"), None);
+        assert_eq!(prefix_tag("Discovery - Science"), None);
+        assert_eq!(prefix_tag("  uk - BBC ONE"), Some("uk"));
+    }
+
+    #[test]
+    fn variant_key_groups_forms_of_one_title() {
+        let key =
+            |name: &str, media_type: u8| variant_key(name, &name_core(name), media_type, false);
+        // Live: same country, different quality.
+        assert_eq!(key("US - ESPN HD ◉", 0), Some("us|espn".to_string()));
+        assert_eq!(key("US - ESPN HD ◉", 0), key("US - ESPN FHD", 0));
+        assert_eq!(key("US - ESPN2 HD", 0), key("US - ESPN 2 4K", 0));
+        assert_ne!(key("US - ESPN HD", 0), key("LAT - ESPN HD", 0));
+        assert_ne!(key("US - ESPN HD", 0), key("US - ESPN 2 HD", 0));
+        assert_eq!(key("ESPN", 0), Some("|espn".to_string()));
+        // Movies: language and quality differ, title and year do not.
+        assert_eq!(key("EN - Joker - 2019", 1), Some("joker|2019".to_string()));
+        assert_eq!(
+            key("EN - Joker - 2019", 1),
+            key("FR - Joker [MULTI-SUB] - 2019", 1)
+        );
+        assert_eq!(
+            key("EN - Joker - 2019", 1),
+            key("EAR - Joker - 2019 [4K]", 1)
+        );
+        assert_ne!(key("EN - Joker - 2019", 1), key("EN - Joker - 1989", 1));
+        assert_ne!(key("EN - Joker - 2019", 1), key("EN - Joker", 1));
+        assert_eq!(key("EN - Doctor Who", 2), Some("doctor who|".to_string()));
+        // Never merged.
+        assert_eq!(key("##### ESPN PLUS #####", 0), None);
+        assert_eq!(key("US - ESPN+ 345 : NO EVENT", 0), None);
+        assert_eq!(variant_key("S01E01", "s 01e 01", 1, true), None);
     }
 }
