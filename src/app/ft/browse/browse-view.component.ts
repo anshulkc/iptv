@@ -18,7 +18,7 @@ import { Channel } from "../../models/channel";
 import { BrowseSelection, CatalogService, Category, PAGE_SIZE } from "../data/catalog.service";
 import { FT_OPTIONS } from "../ft-options";
 import { MediaKind } from "../models";
-import { ChannelRowComponent, PosterComponent } from "../ui/items";
+import { CollectionComponent, CollectionSkeletonComponent, NoticeComponent, SectionComponent } from "../ui/blocks";
 import { BrowseStateService, parseSelection } from "./browse-state.service";
 
 const ALL_LABEL: Record<MediaKind, string> = {
@@ -31,7 +31,7 @@ const ALL_LABEL: Record<MediaKind, string> = {
 @Component({
   selector: "ft-browse-view",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChannelRowComponent, PosterComponent],
+  imports: [SectionComponent, CollectionComponent, CollectionSkeletonComponent, NoticeComponent],
   templateUrl: "./browse-view.component.html",
   host: { class: "flex min-w-0 flex-1" },
 })
@@ -48,7 +48,7 @@ export class BrowseViewComponent implements OnDestroy {
 
   readonly kind = this.route.snapshot.data["kind"] as MediaKind;
   protected readonly allLabel = ALL_LABEL[this.kind];
-  protected readonly skeleton = Array.from({ length: 12 });
+  protected readonly layout = FT_OPTIONS.layouts.list[this.kind];
 
   private readonly param = toSignal(this.route.queryParamMap.pipe(map((params) => params.get("cat"))), {
     initialValue: this.route.snapshot.queryParamMap.get("cat"),

@@ -1,72 +1,40 @@
-<div data-zone="content" class="flex-1 overflow-auto px-[1.15rem] pt-6 pb-12">
-  <div class="mx-auto max-w-[86rem]">
+<div data-zone="content" class="ft-page">
+  <div class="ft-page-inner">
     @switch (state().status) {
       @case ("loading") {
-        <section class="mb-[2.2rem]" aria-hidden="true">
-          <div class="ft-hd"><div class="h-5 w-44 animate-pulse rounded bg-ft-raise"></div></div>
-          <div class="ft-tiles">
-            @for (_ of skeleton; track $index) {
-              <div class="h-[3.7rem] animate-pulse rounded-ft-card bg-ft-raise"></div>
-            }
-          </div>
-        </section>
+        <ft-section>
+          <ft-collection-skeleton [layout]="layouts.homeRow.live" [count]="6" />
+        </ft-section>
       }
       @case ("error") {
-        <div class="flex max-w-[34rem] flex-wrap items-center gap-3 rounded-ft-card border border-ft-live/40 bg-ft-live/10 px-4 py-3" role="alert">
-          <span>Home could not be loaded.</span>
-          <button type="button" data-f data-k="retry" class="ft-btn px-[.9rem] py-[.4rem] text-[.9rem]" (click)="load()">Try again</button>
-        </div>
+        <ft-notice message="Home could not be loaded." (retry)="load()" />
       }
       @case ("ready") {
         @if (firstRun()) {
-          <section class="mb-[2.2rem] max-w-[34rem] py-6">
-            <h1 class="mb-2 text-[1.35rem] font-[650]">Nothing watched yet</h1>
-            <p class="mb-[1.4rem] text-ft-mut">
-              Start typing to search everything, or browse a section. What you watch and add to My list will show up here.
-            </p>
-            <div class="flex flex-wrap gap-2">
+          <ft-empty
+            heading="Nothing watched yet"
+            text="Start typing to search everything, or browse a section. What you watch and add to My list will show up here."
+            [level]="1"
+          >
+            <div class="ft-chips">
               @for (section of sections; track section.tab) {
                 <button type="button" data-f [attr.data-k]="'first' + section.tab" class="ft-chip" (click)="open(section.tab)">
                   Browse {{ section.label }}
                 </button>
               }
             </div>
-          </section>
+          </ft-empty>
         }
         @for (row of rows(); track row.key) {
-          <section class="mb-[2.2rem]">
-            <div class="ft-hd">
-              <h2>{{ row.title }}</h2>
-              @if (row.note) {
-                <span class="ft-n">{{ row.note }}</span>
-              }
-              @if (row.seeAll; as target) {
-                <button type="button" data-f [attr.data-k]="row.key + 'more'" class="ft-more" (click)="open(target.tab, target.cat)">
-                  See all
-                </button>
-              }
-            </div>
-            @if (row.style === "posters") {
-              <div class="ft-grid ft-grid-one">
-                @for (item of row.items; track item.channel.id) {
-                  <button ftPoster [channel]="item.channel" [k]="row.key + '_'" [sub]="item.sub"></button>
-                }
-              </div>
-            } @else {
-              <div class="ft-tiles">
-                @for (item of row.items; track item.channel.id) {
-                  <button
-                    ftTile
-                    [channel]="item.channel"
-                    [k]="row.key + '_'"
-                    [sub]="item.sub"
-                    [percent]="item.percent"
-                    [poster]="item.poster"
-                  ></button>
-                }
-              </div>
-            }
-          </section>
+          <ft-section
+            [heading]="row.title"
+            [count]="row.note"
+            [actionLabel]="row.seeAll ? 'See all' : ''"
+            [actionKey]="row.key + 'more'"
+            (action)="row.seeAll && open(row.seeAll.tab, row.seeAll.cat)"
+          >
+            <ft-collection [items]="row.items" [layout]="row.layout" [k]="row.key + '_'" />
+          </ft-section>
         }
       }
     }

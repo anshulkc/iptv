@@ -1,5 +1,5 @@
-<div class="grid min-h-0 flex-1 grid-cols-[clamp(11.5rem,22vw,16rem)_minmax(0,1fr)]">
-  <nav data-zone="side" aria-label="Categories" class="overflow-auto border-r border-ft-line bg-ft-panel px-[.6rem] pt-[.9rem] pb-8">
+<div class="ft-split">
+  <nav data-zone="side" aria-label="Categories" class="ft-side">
     <button
       type="button"
       data-f
@@ -26,7 +26,7 @@
       <span>Favourites</span>
     </button>
     @if (categories().length) {
-      <div class="ft-label px-[.7rem] pt-4 pb-[.35rem]">Categories</div>
+      <div class="ft-label ft-side-label">Categories</div>
     }
     @for (category of categories(); track category.id) {
       <button
@@ -45,73 +45,42 @@
       </button>
     }
     @if (categoriesFailed()) {
-      <div class="px-[.7rem] pt-4 text-ft-sub text-ft-mut">
+      <div class="ft-side-note">
         Categories could not be loaded.
-        <button type="button" data-f data-k="catretry" class="ft-more !ml-0 block !px-0" (click)="loadCategories()">Try again</button>
+        <button type="button" data-f data-k="catretry" class="ft-more ft-more-inline" (click)="loadCategories()">Try again</button>
       </div>
     }
   </nav>
 
-  <section #content data-zone="content" class="overflow-auto px-[1.3rem] pt-[1.4rem] pb-12">
-    <div class="ft-hd">
-      <h1>{{ title() }}</h1>
-      <span class="ft-n">{{ countLine() }}</span>
-    </div>
-
-    @switch (status()) {
-      @case ("loading") {
-        @if (kind === "live") {
-          <div class="ft-rows" aria-hidden="true">
-            @for (_ of skeleton; track $index) {
-              <div class="flex items-center gap-[.8rem] px-[.55rem] py-2">
-                <div class="size-[2.6rem] flex-none animate-pulse rounded-ft-art bg-ft-raise"></div>
-                <div class="h-3 w-48 animate-pulse rounded bg-ft-raise"></div>
-              </div>
-            }
-          </div>
-        } @else {
-          <div class="ft-grid" aria-hidden="true">
-            @for (_ of skeleton; track $index) {
-              <div class="aspect-[2/3] animate-pulse rounded-ft-card bg-ft-raise"></div>
-            }
-          </div>
+  <section #content data-zone="content" class="ft-page ft-page-pane">
+    <ft-section [heading]="title()" [count]="countLine()" [level]="1">
+      @switch (status()) {
+        @case ("loading") {
+          <ft-collection-skeleton [layout]="layout" />
         }
-      }
-      @case ("error") {
-        <div class="flex max-w-[34rem] flex-wrap items-center gap-3 rounded-ft-card border border-ft-live/40 bg-ft-live/10 px-4 py-3" role="alert">
-          <span>This list could not be loaded.</span>
-          <button type="button" data-f data-k="retry" class="ft-btn px-[.9rem] py-[.4rem] text-[.9rem]" (click)="retry()">Try again</button>
-        </div>
-      }
-      @case ("ready") {
-        @if (items().length === 0) {
-          <p class="text-[.92rem] text-ft-mut">
-            @if (selection() === "fav") {
-              Nothing here yet. Use the star on a channel, or “Add to My list” on a title.
-            } @else {
-              Nothing in this category.
-            }
-          </p>
-        } @else if (kind === "live") {
-          <div class="ft-rows">
-            @for (item of items(); track item.id) {
-              <ft-channel-row [channel]="item" k="c" />
-            }
-          </div>
-        } @else {
-          <div class="ft-grid">
-            @for (item of items(); track item.id) {
-              <button ftPoster [channel]="item" k="p"></button>
-            }
-          </div>
+        @case ("error") {
+          <ft-notice message="This list could not be loaded." (retry)="retry()" />
         }
-        @if (hasMore()) {
-          <div #sentinel class="h-px" aria-hidden="true"></div>
-          @if (loadingMore()) {
-            <p class="pt-4 text-ft-sub text-ft-dim">Loading more…</p>
+        @case ("ready") {
+          @if (items().length === 0) {
+            <p class="ft-note">
+              @if (selection() === "fav") {
+                Nothing here yet. Use the star on a channel, or “Add to My list” on a title.
+              } @else {
+                Nothing in this category.
+              }
+            </p>
+          } @else {
+            <ft-collection [items]="items()" [layout]="layout" [k]="kind === 'live' ? 'c' : 'p'" />
+          }
+          @if (hasMore()) {
+            <div #sentinel class="ft-sentinel" aria-hidden="true"></div>
+            @if (loadingMore()) {
+              <p class="ft-note ft-note-below">Loading more…</p>
+            }
           }
         }
       }
-    }
+    </ft-section>
   </section>
 </div>

@@ -3,6 +3,7 @@ import { MemoryService } from "../../memory.service";
 import { Channel } from "../../models/channel";
 import { ActivationService } from "../activation.service";
 import { FavoritesService } from "../data/favorites.service";
+import { kindOf } from "../models";
 import { ArtComponent } from "./art.component";
 import { HlComponent } from "./hl.component";
 
@@ -142,4 +143,43 @@ export class ChannelRowComponent {
   readonly sub = input<string>("");
   readonly source = computed(() => sourceLine(this.memory, this.channel()));
   readonly favorite = computed(() => this.favorites.isFavorite(this.channel()));
+}
+
+/**
+ * The single best match of a search, drawn larger than the rest.
+ * Usage: <button ftTopResult [channel]="c" line="Movie"></button>
+ */
+@Component({
+  selector: "button[ftTopResult]",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [ArtComponent, HlComponent],
+  template: `
+    <ft-art
+      [image]="channel().image"
+      [name]="channel().name"
+      [shape]="live() ? 'logo' : 'poster'"
+      [class]="live() ? 'size-[3.6rem] text-[1.1rem]' : 'w-[3.6rem] text-[1.1rem]'"
+    />
+    <span class="min-w-0 flex-1">
+      <span class="ft-t text-[1.15rem]"><ft-hl [text]="channel().name" /></span>
+      <span class="ft-s">{{ line() }}</span>
+    </span>
+    <span class="ml-auto flex flex-none items-center gap-2 text-[.85rem] text-ft-mut">
+      <kbd class="ft-kbd">Enter</kbd>{{ live() ? "Play" : "Open" }}
+    </span>
+  `,
+  host: {
+    type: "button",
+    "data-f": "",
+    "data-k": "top",
+    class:
+      "flex w-full max-w-[44rem] items-center gap-4 border border-ft-line bg-ft-raise p-[.8rem] text-left hover:brightness-115",
+    "(click)": "activation.activate(channel())",
+  },
+})
+export class TopResultComponent {
+  protected activation = inject(ActivationService);
+  readonly channel = input.required<Channel>();
+  readonly line = input("");
+  protected readonly live = computed(() => kindOf(this.channel()) === "live");
 }

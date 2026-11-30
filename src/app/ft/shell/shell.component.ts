@@ -1,7 +1,6 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  ElementRef,
   OnDestroy,
   computed,
   inject,
@@ -27,6 +26,7 @@ import { PlayerService } from "../player/player.service";
 import { SearchService } from "../search/search.service";
 import { SearchViewComponent } from "../search/search-view.component";
 import { NowPlayingComponent } from "./now-playing.component";
+import { TopBarComponent } from "./top-bar.component";
 
 const ARROWS: Record<string, Direction> = {
   ArrowUp: "up",
@@ -48,7 +48,7 @@ function tabOfUrl(url: string): TabId {
 @Component({
   selector: "ft-shell",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterOutlet, SearchViewComponent, NowPlayingComponent, DetailsSheetComponent],
+  imports: [RouterOutlet, TopBarComponent, SearchViewComponent, NowPlayingComponent, DetailsSheetComponent],
   templateUrl: "./shell.component.html",
   host: {
     class: "grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden",
@@ -68,8 +68,7 @@ export class ShellComponent implements OnDestroy {
   protected details = inject(DetailsService);
   protected search = inject(SearchService);
 
-  private readonly searchInput = viewChild.required<ElementRef<HTMLInputElement>>("q");
-  private readonly searchWrap = viewChild.required<ElementRef<HTMLElement>>("searchWrap");
+  private readonly topBar = viewChild.required(TopBarComponent);
 
   private readonly url = toSignal(
     this.router.events.pipe(
@@ -159,9 +158,9 @@ export class ShellComponent implements OnDestroy {
 
   /** Sets the query from code (a recent search, Clear) and optionally focuses the box. */
   setQuery(query: string, focusBox: boolean) {
-    this.searchInput().nativeElement.value = query;
+    this.topBar().searchBox.value = query;
     this.search.setQuery(query);
-    if (focusBox) this.searchInput().nativeElement.focus();
+    if (focusBox) this.topBar().searchBox.focus();
   }
 
   selectTab(tab: TabId) {
@@ -195,19 +194,19 @@ export class ShellComponent implements OnDestroy {
 
   onFocusIn(event: FocusEvent) {
     this.focus.noteFocus(event.target);
-    this.searchFocused.set(this.searchWrap().nativeElement.contains(event.target as Node));
+    this.searchFocused.set(this.topBar().ownsSearchFocus(event.target as Element));
   }
 
   onFocusOut() {
     // The next focusin (if any) follows at once; decide after it.
     setTimeout(() =>
-      this.searchFocused.set(this.searchWrap().nativeElement.contains(document.activeElement)),
+      this.searchFocused.set(this.topBar().ownsSearchFocus(document.activeElement)),
     );
   }
 
   private focusSearch() {
     if (this.details.detail()) this.details.close();
-    const box = this.searchInput().nativeElement;
+    const box = this.topBar().searchBox;
     box.focus();
     box.select();
   }
@@ -223,7 +222,7 @@ export class ShellComponent implements OnDestroy {
       return;
     }
     const active = document.activeElement as HTMLElement | null;
-    const box = this.searchInput().nativeElement;
+    const box = this.topBar().searchBox;
     if (active?.closest('[data-zone="content"]')) {
       const category = document.querySelector<HTMLElement>('[data-zone="side"] [aria-current="true"]');
       if (category) {
@@ -245,7 +244,7 @@ export class ShellComponent implements OnDestroy {
 
   onKeyDown(event: KeyboardEvent) {
     const key = event.key;
-    const box = this.searchInput().nativeElement;
+    const box = this.topBar().searchBox;
     const inBox = event.target === box;
     const target = event.target as HTMLElement | null;
     // Another text field (none in the shell today) keeps its keys.

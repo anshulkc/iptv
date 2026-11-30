@@ -1,28 +1,28 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from "@angular/core";
 import { Router } from "@angular/router";
 import { Channel } from "../../models/channel";
-import { MediaType } from "../../models/mediaType";
 import { CatalogService } from "../data/catalog.service";
 import { FT_OPTIONS } from "../ft-options";
 import { HomeRow, KIND_TAB, MEDIA_KINDS, KIND_TO_MEDIA_TYPE, TabId, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
-import { PosterComponent, TileComponent } from "../ui/items";
+import {
+  CollectionComponent,
+  CollectionItem,
+  CollectionLayout,
+  CollectionSkeletonComponent,
+  EmptyComponent,
+  NoticeComponent,
+  SectionComponent,
+} from "../ui/blocks";
 import { progressLine } from "./progress-line";
-
-interface RowItem {
-  channel: Channel;
-  sub: string;
-  percent: number | null;
-  poster: boolean;
-}
 
 interface RowView {
   /** Unique within the page; part of the focus keys. */
   key: string;
   title: string;
   note: string;
-  style: "tiles" | "posters";
-  items: RowItem[];
+  layout: CollectionLayout;
+  items: CollectionItem[];
   /** Where "See all" leads, when the row has more behind it. */
   seeAll?: { tab: Exclude<TabId, "home">; cat: string };
 }
@@ -33,7 +33,7 @@ type State = { status: "loading" } | { status: "error"; error: unknown } | { sta
 @Component({
   selector: "ft-home-view",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TileComponent, PosterComponent],
+  imports: [SectionComponent, CollectionComponent, CollectionSkeletonComponent, NoticeComponent, EmptyComponent],
   templateUrl: "./home-view.component.html",
   host: { class: "flex min-w-0 flex-1" },
 })
@@ -43,7 +43,7 @@ export class HomeViewComponent {
   private router = inject(Router);
 
   protected readonly state = signal<State>({ status: "loading" });
-  protected readonly skeleton = Array.from({ length: 6 });
+  protected readonly layouts = FT_OPTIONS.layouts;
   protected readonly sections: { tab: Exclude<TabId, "home">; label: string }[] = [
     { tab: "live", label: "Live" },
     { tab: "movies", label: "Movies" },
@@ -59,9 +59,9 @@ export class HomeViewComponent {
     state.rows.forEach((row, index) => {
       const channels = row.channels ?? [];
       if (channels.length === 0) return;
-      const item = (channel: Channel, at: number): RowItem => {
+      const item = (channel: Channel, at: number): CollectionItem => {
         const line = row.kind === "continue" ? progressLine(row.progress?.[at], now) : { text: "", percent: null };
-        return { channel, sub: line.text, percent: line.percent, poster: kindOf(channel) !== "live" };
+        return { channel, sub: line.text, percent: line.percent };
       };
       if (row.kind === "favorites" && FT_OPTIONS.homeMyListLine) {
         // Favourite channels as tiles; favourite films and series as one line of posters.
@@ -72,7 +72,7 @@ export class HomeViewComponent {
             key: `r${index}l`,
             title: "Favourite channels",
             note: "",
-            style: "tiles",
+            layout: FT_OPTIONS.layouts.homeRow.live,
             items: live.map(item),
             seeAll: { tab: "live", cat: "fav" },
           });
@@ -82,7 +82,7 @@ export class HomeViewComponent {
             key: `r${index}t`,
             title: "My list",
             note: String(titles.length),
-            style: "posters",
+            layout: FT_OPTIONS.layouts.homeMyList,
             items: titles.map(item),
             seeAll: { tab: kindOf(titles[0]) === "series" ? "series" : "movies", cat: "fav" },
           });
@@ -95,7 +95,7 @@ export class HomeViewComponent {
         key: `r${index}`,
         title: row.title,
         note: "",
-        style: FT_OPTIONS.homeRowStyle === "posters" && allTitles ? "posters" : "tiles",
+        layout: allTitles ? FT_OPTIONS.layouts.homeRow.title : FT_OPTIONS.layouts.homeRow.live,
         items: channels.map(item),
         seeAll:
           row.kind === "category" && row.group_id != null
@@ -140,6 +140,4 @@ export class HomeViewComponent {
   protected open(tab: Exclude<TabId, "home">, cat?: string) {
     this.router.navigate([`/${tab}`], { queryParams: cat ? { cat } : {} });
   }
-
-  protected readonly MediaType = MediaType;
 }

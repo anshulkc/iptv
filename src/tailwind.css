@@ -40,6 +40,14 @@
   --ft-focus-width: 0.14rem;
   --ft-focus-offset: 0.14rem;
 
+  /* Spacing of the page frame and between blocks */
+  --ft-page-x: 1.15rem;
+  --ft-page-top: 1.5rem;
+  --ft-page-bottom: 3rem;
+  --ft-page-max: 86rem;
+  --ft-section-gap: 2.2rem;
+  --ft-bar-y: 0.75rem;
+
   /* The names spartan/ui components read, mapped onto the tokens above.
      The app has one (dark) theme, so there is no light set. */
   --radius: 0.5rem;
@@ -257,6 +265,194 @@ html.ft body[data-kbd] input[data-f]:focus {
     }
   }
 
+  /* Page frame: the scrolling area of a screen and its centred column. */
+  .ft-page {
+    flex: 1;
+    overflow: auto;
+    padding: var(--ft-page-top) var(--ft-page-x) var(--ft-page-bottom);
+  }
+
+  .ft-page-inner {
+    margin: 0 auto;
+    max-width: var(--ft-page-max);
+  }
+
+  .ft-section {
+    display: block;
+    margin-bottom: var(--ft-section-gap);
+  }
+
+  .ft-section:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Something failed. */
+  .ft-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: 34rem;
+    margin-bottom: 1.5rem;
+    border: 1px solid color-mix(in oklab, var(--ft-live) 40%, transparent);
+    border-radius: var(--radius-ft-card);
+    background: color-mix(in oklab, var(--ft-live) 10%, transparent);
+    padding: 0.75rem 1rem;
+  }
+
+  /* Nothing to show. */
+  .ft-empty {
+    display: block;
+    max-width: 34rem;
+    padding: 2.5rem 0;
+  }
+
+  .ft-empty-title {
+    margin-bottom: 0.5rem;
+    font-size: 1.35rem;
+    font-weight: 650;
+  }
+
+  .ft-empty-text {
+    margin-bottom: 1.4rem;
+    color: var(--ft-mut);
+  }
+
+  /* Results of an older query, shown while a newer one is running. */
+  .ft-stale {
+    opacity: 0.6;
+    transition: opacity 0.1s;
+  }
+
+  .ft-label-spaced {
+    margin: 1.4rem 0 0.6rem;
+  }
+
+  .ft-btn-block {
+    margin-top: 1.5rem;
+    padding: 0.65rem 1.1rem;
+  }
+
+  .ft-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .ft-note {
+    margin: -0.2rem 0 1.4rem;
+    color: var(--ft-mut);
+    font-size: 0.92rem;
+  }
+
+  .ft-note b {
+    color: var(--ft-text);
+  }
+
+  /* Loading placeholders. */
+  .ft-skeleton {
+    border-radius: var(--radius-ft-card);
+    background: var(--ft-raise);
+    animation: ft-pulse 1.6s ease-in-out infinite;
+  }
+
+  .ft-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.5rem 0.55rem;
+  }
+
+  .ft-skeleton-art {
+    flex: none;
+    width: 2.6rem;
+    height: 2.6rem;
+    border-radius: var(--radius-ft-art);
+  }
+
+  .ft-skeleton-line {
+    width: 12rem;
+    height: 0.75rem;
+  }
+
+  .ft-skeleton-tile {
+    height: 3.7rem;
+  }
+
+  .ft-skeleton-poster {
+    aspect-ratio: 2 / 3;
+  }
+
+  @keyframes ft-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ft-skeleton {
+      animation: none;
+    }
+  }
+
+  /* The bar across the top of the shell. */
+  .ft-bar {
+    position: relative;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    border-bottom: 1px solid var(--ft-line);
+    background: var(--ft-bg);
+    padding: var(--ft-bar-y) var(--ft-page-x);
+  }
+
+  @media (max-width: 52rem) {
+    .ft-bar {
+      gap: 0.6rem;
+    }
+  }
+
+  /* Two panes: a side list and the page beside it. */
+  .ft-split {
+    display: grid;
+    flex: 1;
+    grid-template-columns: clamp(11.5rem, 22vw, 16rem) minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  .ft-side {
+    overflow: auto;
+    border-right: 1px solid var(--ft-line);
+    background: var(--ft-panel);
+    padding: 0.9rem 0.6rem 2rem;
+  }
+
+  .ft-side-label {
+    padding: 1rem 0.7rem 0.35rem;
+  }
+
+  .ft-side-note {
+    padding: 1rem 0.7rem 0;
+    color: var(--ft-mut);
+    font-size: 0.84rem;
+  }
+
+  /* The page inside a split has slightly different insets. */
+  .ft-page-pane {
+    padding: 1.4rem 1.3rem var(--ft-page-bottom);
+  }
+
+  .ft-sentinel {
+    height: 1px;
+  }
+
+  .ft-note-below {
+    margin: 1rem 0 0;
+    color: var(--ft-dim);
+    font-size: 0.84rem;
+  }
+
   /* A category in the side list. */
   .ft-cat {
     display: flex;
@@ -324,6 +520,12 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-text);
   }
 
+  /* The same link-like action inside running text or a notice. */
+  .ft-more-inline {
+    margin-left: 0;
+    padding-inline: 0;
+  }
+
   .ft-chip {
     border: 1px solid var(--ft-line);
     border-radius: 2rem !important;
@@ -350,6 +552,11 @@ html.ft body[data-kbd] input[data-f]:focus {
     border-radius: 0.55rem;
     background: var(--ft-raise-2);
     font-weight: 600;
+  }
+
+  .ft-btn-small {
+    padding: 0.4rem 0.9rem;
+    font-size: 0.9rem;
   }
 
   .ft-btn-primary {

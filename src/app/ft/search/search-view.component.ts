@@ -1,11 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, inject, output } from "@angular/core";
 import { Channel } from "../../models/channel";
-import { ActivationService } from "../activation.service";
 import { FT_OPTIONS } from "../ft-options";
 import { KIND_LABEL, KIND_TAB, MEDIA_KINDS, MediaKind, TAB_KIND, TabId, kindOf } from "../models";
-import { ArtComponent } from "../ui/art.component";
+import { CollectionComponent, CollectionSkeletonComponent, EmptyComponent, NoticeComponent, SectionComponent } from "../ui/blocks";
 import { HlComponent } from "../ui/hl.component";
-import { ChannelRowComponent, PosterComponent } from "../ui/items";
+import { TopResultComponent } from "../ui/items";
+import { CategoryMatch } from "../models";
 import { SearchService } from "./search.service";
 
 interface GroupView {
@@ -23,22 +23,32 @@ interface GroupView {
 @Component({
   selector: "ft-search-view",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ArtComponent, HlComponent, ChannelRowComponent, PosterComponent],
+  imports: [
+    SectionComponent,
+    CollectionComponent,
+    CollectionSkeletonComponent,
+    NoticeComponent,
+    EmptyComponent,
+    HlComponent,
+    TopResultComponent,
+  ],
   templateUrl: "./search-view.component.html",
 })
 export class SearchViewComponent {
   protected search = inject(SearchService);
-  protected activation = inject(ActivationService);
   /** Leave search for a section, optionally on one category. */
   readonly goTo = output<{ tab: Exclude<TabId, "home">; categoryId?: number }>();
   readonly showAll = output<void>();
   /** Run one of the recent searches. */
   readonly recent = output<string>();
 
-  protected readonly kindOf = kindOf;
   protected readonly labels = KIND_LABEL;
-  protected readonly sections: Exclude<TabId, "home">[] = ["live", "movies", "series"];
-  protected readonly skeleton = Array.from({ length: 8 });
+  protected readonly layouts = FT_OPTIONS.layouts;
+  protected readonly sections: { tab: Exclude<TabId, "home">; label: string }[] = [
+    { tab: "live", label: "Live" },
+    { tab: "movies", label: "Movies" },
+    { tab: "series", label: "Series" },
+  ];
 
   readonly result = this.search.result;
   /** The kind the results are limited to, or null for all kinds. */
@@ -87,6 +97,20 @@ export class SearchViewComponent {
 
   protected plural(count: number, word: string, more = false): string {
     return `${count}${more ? "+" : ""} ${word}${count === 1 && !more ? "" : "s"}`;
+  }
+
+  protected openCategory(category: CategoryMatch) {
+    this.goTo.emit({ tab: KIND_TAB[category.kind ?? "live"], categoryId: category.id });
+  }
+
+  protected categoryWord(category: CategoryMatch): string {
+    return category.kind === "live"
+      ? "channels"
+      : category.kind === "movie"
+        ? "movies"
+        : category.kind === "series"
+          ? "series"
+          : "items";
   }
 
   protected topLine(top: Channel): string {
