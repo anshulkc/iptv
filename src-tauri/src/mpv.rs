@@ -85,11 +85,14 @@ const PLAYER_UI_ARGS: [&str; 6] = [
     "--osd-duration=1500",
 ];
 /// On-screen-controller options. Skipped when the user has their own osc.conf.
-const PLAYER_UI_OSC_OPTS: [&str; 4] = [
+const PLAYER_UI_OSC_OPTS: [&str; 5] = [
     "osc-layout=floating",
     "osc-hidetimeout=2000",
     "osc-timetotal=yes",
     "osc-idlescreen=no",
+    // The default left click cycles audio tracks, which on a single-track
+    // stream just switches the sound off. Open the track list instead.
+    "osc-audio_track_mbtn_left_command=script-binding select/select-aid",
 ];
 /// A live stream has no meaningful seek range to draw.
 const PLAYER_UI_OSC_LIVE_OPT: &str = "osc-seekrangestyle=none";
