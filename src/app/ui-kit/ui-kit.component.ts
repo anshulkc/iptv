@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, signal } from "@angular/core";
+import { ChangeDetectionStrategy, Component, signal } from "@angular/core";
+import { useFtLook } from "../ft/ft-look";
 import { HlmButtonImports } from "@spartan-ng/helm/button";
 import { HlmInputImports } from "@spartan-ng/helm/input";
 import { HlmKbdImports } from "@spartan-ng/helm/kbd";
@@ -16,7 +17,7 @@ import { HlmSwitchImports } from "@spartan-ng/helm/switch";
   imports: [HlmButtonImports, HlmInputImports, HlmKbdImports, HlmSkeletonImports, HlmSwitchImports],
   templateUrl: "./ui-kit.component.html",
 })
-export class UiKitComponent implements OnInit, OnDestroy {
+export class UiKitComponent {
   readonly colors = [
     "bg", "panel", "raise", "raise-2", "line", "text", "mut", "dim", "acc", "acc-ink", "live",
   ];
@@ -33,12 +34,8 @@ export class UiKitComponent implements OnInit, OnDestroy {
   readonly radii = ["kbd", "art", "card", "field", "pop"];
   readonly clicks = signal(0);
 
-  ngOnInit() {
-    // What the new shell will do: switch the page to the new look.
-    document.documentElement.classList.add("ft", "dark");
-  }
-
-  ngOnDestroy() {
-    document.documentElement.classList.remove("ft", "dark");
+  constructor() {
+    // What the new shell does: switch the page to the new look.
+    useFtLook();
   }
 }

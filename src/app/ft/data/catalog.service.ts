@@ -245,6 +245,41 @@ export class CatalogService {
     return all;
   }
 
+  /** Whether a source with this name exists already. */
+  sourceNameExists(name: string): Promise<boolean> {
+    return invoke<boolean>("source_name_exists", { name });
+  }
+
+  /**
+   * Adds a source and imports its catalogue. Resolves when the import is
+   * done, which can take a while for a large playlist.
+   */
+  async addSource(source: Source): Promise<void> {
+    switch (source.source_type) {
+      case SourceType.M3U:
+        await invoke("get_m3u8", { source });
+        break;
+      case SourceType.M3ULink:
+        await invoke("get_m3u8_from_link", { source });
+        break;
+      case SourceType.Xtream:
+        await invoke("get_xtream", { source });
+        break;
+      case SourceType.Custom:
+        await invoke("add_custom_source", { name: source.name });
+        break;
+      default:
+        throw new Error("Unsupported source type");
+    }
+    this.invalidate();
+  }
+
+  /** Imports a Fred TV export file as a new custom source. */
+  async importSource(path: string, nameOverride?: string): Promise<void> {
+    await invoke("import", { path, nameOverride });
+    this.invalidate();
+  }
+
   /** Marks or unmarks a channel, film or series as a favourite. */
   setFavorite(channel: Channel, favorite: boolean): Promise<void> {
     return invoke<void>(favorite ? "favorite_channel" : "unfavorite_channel", {

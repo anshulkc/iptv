@@ -20,6 +20,7 @@ import { DetailsService } from "../details/details.service";
 import { DetailsSheetComponent } from "../details/details-sheet.component";
 import { FocusService } from "../focus/focus.service";
 import { Direction } from "../focus/spatial";
+import { useFtLook } from "../ft-look";
 import { FT_OPTIONS } from "../ft-options";
 import { KIND_TAB, MEDIA_KINDS, TabId } from "../models";
 import { PlayerService } from "../player/player.service";
@@ -110,12 +111,11 @@ export class ShellComponent implements OnDestroy {
   );
 
   constructor() {
-    document.documentElement.classList.add("ft", "dark");
+    useFtLook();
     this.start();
   }
 
   ngOnDestroy() {
-    document.documentElement.classList.remove("ft", "dark");
     delete document.body.dataset["kbd"];
   }
 
