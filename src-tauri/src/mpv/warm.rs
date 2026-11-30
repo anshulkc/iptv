@@ -49,6 +49,8 @@ const MAX_FAILURES: u32 = 3;
 const WATCHDOG_FILE: &str = "open-tv-standby.lua";
 const WATCHDOG_PING: &str = "open-tv-ping";
 const WATCHDOG_READY: &str = "user-data/open-tv-standby";
+const WATCHDOG_READY_ATTEMPTS: u32 = 75;
+const WATCHDOG_READY_RETRY: Duration = Duration::from_millis(20);
 /// An idle standby has no window, so nobody could ever close it. This script
 /// makes it quit by itself once the app stops pinging it (crash, forced quit).
 /// It never touches a player that has been given something to play.
@@ -418,12 +420,17 @@ async fn connect(
     let mut ipc = IpcClient::connect(endpoint, CONNECT_TIMEOUT).await?;
     // Without the watchdog (mpv built without Lua) an orphaned standby would
     // stay around forever, so warm players are not used at all.
-    if ipc
-        .command(json!(["get_property", WATCHDOG_READY]))
-        .await
-        .ok()
-        != Some(Value::Bool(true))
-    {
+    // mpv can accept IPC clients a moment before its scripts have run.
+    let mut watchdog_ready = false;
+    for _ in 0..WATCHDOG_READY_ATTEMPTS {
+        let ready = ipc.command(json!(["get_property", WATCHDOG_READY])).await;
+        if ready.ok() == Some(Value::Bool(true)) {
+            watchdog_ready = true;
+            break;
+        }
+        tokio::time::sleep(WATCHDOG_READY_RETRY).await;
+    }
+    if !watchdog_ready {
         bail!("mpv did not load the standby watchdog script");
     }
     let mut baseline = HashMap::new();
