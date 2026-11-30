@@ -7,6 +7,8 @@ export interface NowPlaying {
   channel: Channel;
   /** Extra line for the bar, such as "S1 · E3". */
   detail?: string;
+  /** Title for the bar when it is not the channel's own name. */
+  title?: string;
 }
 
 /**
@@ -20,8 +22,12 @@ export class PlayerService {
   /** What is playing; set from the moment playback is requested. */
   readonly nowPlaying = this.current.asReadonly();
 
-  async play(channel: Channel, detail?: string): Promise<void> {
-    const entry: NowPlaying = { channel, detail };
+  /**
+   * @param detail extra text for the bar
+   * @param title shown instead of the channel's own name (a series title for an episode)
+   */
+  async play(channel: Channel, detail?: string, title?: string): Promise<void> {
+    const entry: NowPlaying = { channel, detail, title };
     this.current.set(entry);
     // Recorded as playback starts: `play` only resolves when the player closes.
     invoke("add_last_watched", { id: channel.id }).catch((e) => console.error(e));

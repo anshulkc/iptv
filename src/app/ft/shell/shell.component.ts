@@ -17,6 +17,7 @@ import { invoke } from "../../ipc";
 import { ToastService } from "../../toast/toast.service";
 import { CatalogService } from "../data/catalog.service";
 import { DetailsService } from "../details/details.service";
+import { DetailsSheetComponent } from "../details/details-sheet.component";
 import { FocusService } from "../focus/focus.service";
 import { Direction } from "../focus/spatial";
 import { FT_OPTIONS } from "../ft-options";
@@ -46,7 +47,7 @@ function tabOfUrl(url: string): TabId {
 @Component({
   selector: "ft-shell",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterOutlet, SearchViewComponent, NowPlayingComponent],
+  imports: [RouterOutlet, SearchViewComponent, NowPlayingComponent, DetailsSheetComponent],
   templateUrl: "./shell.component.html",
   host: {
     class: "grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden",

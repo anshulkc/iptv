@@ -22,8 +22,8 @@ import { ArtComponent } from "../ui/art.component";
           [class]="kind(playing.channel) === 'live' ? 'size-[2.2rem]' : 'w-[1.8rem]'"
         />
         <span class="min-w-0 flex-1">
-          <span class="ft-t">{{ playing.channel.name }}{{ playing.detail ? " · " + playing.detail : "" }}</span>
-          <span class="ft-s !text-[.8rem]">Playing in mpv</span>
+          <span class="ft-t">{{ playing.title ?? playing.channel.name }}{{ playing.detail ? " · " + playing.detail : "" }}</span>
+          <span class="ft-s !text-[.8rem]">Playing in mpv{{ playing.title ? " · " + playing.channel.name : "" }}</span>
         </span>
         <button type="button" data-f data-k="stop" class="ft-btn px-[.9rem] py-[.4rem] text-[.9rem]" (click)="player.stop()">
           Stop

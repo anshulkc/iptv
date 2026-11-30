@@ -336,6 +336,11 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-text);
   }
 
+  .ft-chip-current {
+    border-color: var(--ft-mut);
+    color: var(--ft-text);
+  }
+
   .ft-chip small {
     margin-left: 0.3rem;
     color: var(--ft-dim);

@@ -53,6 +53,8 @@ export class CatalogService {
   private library?: Promise<Library>;
   private categoryCountCache?: Promise<CategoryCount[]>;
   private categoryCache = new Map<MediaKind, Promise<Category[]>>();
+  /** Series whose episode list was fetched from the provider in this session. */
+  private episodesFetched = new Map<number, Promise<void>>();
 
   /** Settings and sources, loaded once. Also fills the state the old screens share. */
   loadLibrary(): Promise<Library> {
@@ -200,6 +202,47 @@ export class CatalogService {
     if (selection === "*") return this.search(base);
     if (selection === "fav") return this.search({ ...base, view_type: ViewMode.Favorites });
     return this.search({ ...base, view_type: ViewMode.Categories, group_id: selection });
+  }
+
+  /** The seasons of a series. Asks the provider for its episode list first, once per session. */
+  async seasons(series: Channel): Promise<Channel[]> {
+    await this.fetchEpisodes(series);
+    return this.allPages((page) => this.search(this.seriesFilters(series, page)));
+  }
+
+  /** The episodes of one season, in order. */
+  episodes(series: Channel, seasonId: number): Promise<Channel[]> {
+    return this.allPages((page) => this.search({ ...this.seriesFilters(series, page), season: seasonId }));
+  }
+
+  private seriesFilters(series: Channel, page: number): Partial<Filters> {
+    return {
+      // The backend keeps a series' own id in its url field.
+      series_id: parseInt(series.url ?? "", 10),
+      source_ids: [series.source_id!],
+      page,
+    };
+  }
+
+  private fetchEpisodes(series: Channel): Promise<void> {
+    const id = series.id!;
+    let fetched = this.episodesFetched.get(id);
+    if (!fetched) {
+      fetched = invoke<void>("get_episodes", { channel: series });
+      this.episodesFetched.set(id, fetched);
+      fetched.catch(() => this.episodesFetched.delete(id));
+    }
+    return fetched;
+  }
+
+  private async allPages(fetch: (page: number) => Promise<Channel[]>): Promise<Channel[]> {
+    const all: Channel[] = [];
+    for (let page = 1; page <= MAX_CATEGORY_PAGES; page++) {
+      const batch = await fetch(page);
+      all.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+    }
+    return all;
   }
 
   /** Marks or unmarks a channel, film or series as a favourite. */

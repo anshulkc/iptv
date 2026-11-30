@@ -8,8 +8,6 @@ export class DetailsService {
   readonly detail = this.current.asReadonly();
   /** `data-k` of the control that opened the sheet, to return focus to. */
   openerKey: string | null = null;
-  /** Set by the sheet component once it exists in the shell. */
-  sheetAvailable = false;
 
   open(channel: Channel) {
     this.openerKey = (document.activeElement as HTMLElement | null)?.dataset?.["k"] ?? null;
