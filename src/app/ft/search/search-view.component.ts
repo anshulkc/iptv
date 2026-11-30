@@ -4,7 +4,7 @@ import { FT_OPTIONS } from "../ft-options";
 import { CategoryMatch, Item, KIND_LABEL, KIND_WORD, MEDIA_KINDS, MediaKind, kindOf } from "../models";
 import { CollectionComponent, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { HlComponent } from "../ui/hl.component";
-import { LayoutSwitchComponent, LineComponent, NavLineComponent, itemFacts } from "../ui/items";
+import { LayoutSwitchComponent, LineComponent, NavLineComponent } from "../ui/items";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";

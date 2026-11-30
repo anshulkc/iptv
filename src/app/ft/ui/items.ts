@@ -20,22 +20,6 @@ import { HlComponent } from "./hl.component";
  * the feature components.
  */
 
-/** "2019 · 3 versions", "4K HDR": what is known about a title besides its name. */
-export function titleFacts(item: Item): string {
-  const versions = (item.variant_count ?? 1) > 1 ? `${item.variant_count} versions` : (item.quality ?? []).join(" ");
-  return [item.year, versions].filter(Boolean).join(" · ");
-}
-
-/** "US · FHD", "US · 2 versions": the same for a live channel. */
-export function channelFacts(item: Item): string {
-  const versions = (item.variant_count ?? 1) > 1 ? `${item.variant_count} versions` : (item.quality ?? []).join(" ");
-  return [item.prefix, versions].filter(Boolean).join(" · ");
-}
-
-export function itemFacts(item: Item): string {
-  return kindOf(item) === "live" ? channelFacts(item) : titleFacts(item);
-}
-
 /**
  * The artwork at the start of a line: a channel's logo on a neutral plate
  * (so transparent logos read), or a film's poster. Without an image it
@@ -227,7 +211,7 @@ export class NavLineComponent {
       [attr.aria-expanded]="open()"
       (click)="activation.activate(item(), key())"
     >
-      <span class="ft-poster-art">
+      <span class="ft-poster-art" [class.ft-poster-logo]="live()">
         @if (src(); as url) {
           <img [src]="url" alt="" loading="lazy" decoding="async" (error)="onError()" />
         } @else {
@@ -235,9 +219,16 @@ export class NavLineComponent {
         }
       </span>
       <span class="ft-poster-title"><ft-hl [text]="name()" /></span>
-      @if (facts()) {
-        <span class="ft-poster-meta">{{ facts() }}</span>
-      }
+      <span class="ft-poster-meta">
+        @if (marked()) {
+          <span class="ft-kd">{{ info().marker }}</span>
+        }
+        @if (info().status?.text; as status) {
+          <span class="ft-st" [attr.data-state]="info().status!.state">{{ status }}</span>
+        } @else {
+          {{ meta() || facts() }}
+        }
+      </span>
     </button>
   `,
   host: { class: "block min-w-0", "(contextmenu)": "openMenu($event)", "(focusin)": "preview()", "(mouseenter)": "preview(true)" },
@@ -247,8 +238,8 @@ export class PosterComponent {
   protected readonly previewed = computed(() => this.pane.enabled() && this.pane.shown()?.key === this.key());
 
   protected preview(pointer = false) {
-    if (pointer) this.pane.hover(this.item(), this.key());
-    else this.pane.show(this.item(), this.key());
+    if (pointer) this.pane.hover(this.item(), this.key(), this.history());
+    else this.pane.show(this.item(), this.key(), this.history());
   }
 
   protected activation = inject(ActivationService);
@@ -259,10 +250,24 @@ export class PosterComponent {
 
   readonly item = input.required<Item>();
   readonly k = input.required<string>();
+  /** Text under the title, instead of the item's own facts ("52 min left"). */
+  readonly meta = input("");
+  /** Listed because it was watched. */
+  readonly history = input(false);
+  /** Say what kind of thing it is, for rows that mix kinds. */
+  readonly marked = input(false);
+  private catalog = inject(CatalogService);
+  private clock = inject(NowService);
 
   protected readonly key = computed(() => this.k() + this.item().id);
   protected readonly name = computed(() => titleOf(this.item()));
-  protected readonly facts = computed(() => itemFacts(this.item()));
+  protected readonly live = computed(() => kindOf(this.item()) === "live");
+  protected readonly info = computed(() => {
+    const item = this.item();
+    return describe(item, item.event ? this.clock.now() : 0, this.catalog.categoryNames().get(item.group_id ?? -1));
+  });
+  /** The first telling fact: a film's year, a channel's place. */
+  protected readonly facts = computed(() => this.info().facts[0] ?? "");
   protected readonly open = computed(() => this.details.open()?.key === this.key());
   /** 0: resized URL, 1: the provider's own URL, 2: no image. Starts over for a new image. */
   private readonly stage = linkedSignal({ source: () => this.item().image, computation: () => 0 });
@@ -280,7 +285,7 @@ export class PosterComponent {
 
   protected openMenu(event: MouseEvent) {
     event.preventDefault();
-    this.menu.open(this.item(), this.element.nativeElement, event);
+    this.menu.open(this.item(), this.element.nativeElement, event, { history: this.history() });
   }
 }
 

@@ -1071,11 +1071,70 @@ html.ft body[data-kbd] input[data-f]:focus {
   }
 
   .ft-poster-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
     overflow: hidden;
     color: var(--ft-mut);
     font-size: 0.78rem;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .ft-poster-meta .ft-kd {
+    flex: none;
+    width: auto;
+    font-size: 0.6rem;
+  }
+
+  .ft-poster-meta .ft-st {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* A channel as a card: its logo on the light plate, at the poster's size. */
+  .ft-poster-logo {
+    border: 1px solid var(--ft-rule);
+    background: #f6f7f4;
+    color: #64736b;
+    font: 600 1.05rem/1.2 var(--ft-sans);
+  }
+
+  .ft-poster-logo:has(img) {
+    padding: 0.9rem;
+  }
+
+  .ft-poster-logo img {
+    object-fit: contain;
+  }
+
+  /* Cards on the home list: a little smaller than a poster grid. */
+  .ft-cards {
+    grid-template-columns: repeat(auto-fill, minmax(5.1rem, 1fr));
+    gap: 1.1rem 0.9rem;
+    padding: 0.5rem 0 0.4rem;
+  }
+
+  .ft-frame-pane .ft-posters.ft-cards {
+    grid-template-columns: repeat(auto-fill, minmax(5rem, 1fr));
+  }
+
+  .ft-cards .ft-poster-title {
+    font-size: 0.92rem;
+  }
+
+  .ft-cards .ft-poster-art {
+    margin-bottom: 0.35rem;
+    font-size: 0.82rem;
+  }
+
+  .ft-cards .ft-poster-logo:has(img) {
+    padding: 0.5rem;
+  }
+
+  /* Chips that belong to the line above them. */
+  .ft-chips-under {
+    margin: 0 0 0.7rem;
   }
 
   .ft-poster:hover .ft-poster-art,

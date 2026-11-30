@@ -254,6 +254,23 @@ export class CatalogService {
     };
   }
 
+  /**
+   * Events on air and starting soon, live first (most recently started on
+   * top), then upcoming by start. Feeds of one event come back as one item.
+   */
+  async liveNow(limit: number, upcomingHours: number): Promise<{ items: Item[]; total: number }> {
+    const request = {
+      source_ids: await this.enabledSourceIds(),
+      states: ["live", "upcoming"],
+      upcoming_hours: upcomingHours,
+      offset: 0,
+      limit,
+      collapse_variants: true,
+    };
+    const page = await invoke<{ total: number; items: Item[] }>("list_events", { request });
+    return { items: page.items ?? [], total: page.total ?? 0 };
+  }
+
   homeRows(): Promise<HomeRow[]> {
     return invoke<HomeRow[]>("get_home_rows");
   }

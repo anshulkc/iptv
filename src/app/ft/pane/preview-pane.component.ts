@@ -60,7 +60,9 @@ export class PreviewPaneComponent {
     const facts = this.info().facts;
     const item = this.pane.shown()!.item;
     const place = tidyCategory(this.catalog.categoryNames().get(item.group_id ?? -1), kindOf(item) !== "live");
-    return place && !facts.includes(place) ? [...facts, place] : facts;
+    if (!place || facts.includes(place)) return facts;
+    // "US" alone says nothing beside "US · NBA".
+    return [...facts.filter((fact) => !(fact === item.prefix && place.startsWith(fact))), place];
   });
 
   protected readonly info = computed(() => {

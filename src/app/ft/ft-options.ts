@@ -14,7 +14,7 @@ export const FT_OPTIONS = {
    * How many of the user's own things the empty search line shows per group.
    * Read by: HomeListComponent.
    */
-  home: { continue: 3, usual: 3, favourites: 4 },
+  home: { continue: 6, usual: 4, favourites: 12, liveNow: 5, liveNowHours: 3, topCategories: 4 },
 
   /**
    * How many results of each kind the search shows before "All N …".

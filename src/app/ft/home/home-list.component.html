@@ -8,7 +8,14 @@
   @case ("ready") {
     @for (group of groups(); track group.key) {
       <ft-group [label]="group.label">
-        <ft-collection [items]="group.items" [k]="group.key" />
+        @if (group.cards) {
+          <ft-cards [items]="group.items" [k]="group.key" />
+        } @else {
+          <ft-collection [items]="group.items" [k]="group.key" />
+        }
+        @if (group.key === "e" && liveTotal() > group.items.length) {
+          <button ftNav k="allev" [meta]="liveTotal().toLocaleString()" (click)="openLive()">All events on now and soon</button>
+        }
       </ft-group>
     } @empty {
       <p class="ft-fix">Nothing watched yet. Type to search, or start below.</p>
@@ -32,6 +39,13 @@
 <ft-group label="Everything else">
   @for (kind of kinds; track kind) {
     <button ftNav [k]="'br' + kind" [meta]="count(kind)" (click)="browse(kind)">Browse {{ words[kind] }} by category</button>
+    @if (top()[kind]; as categories) {
+      <div class="ft-chips ft-chips-under">
+        @for (category of categories; track category.id) {
+          <button type="button" data-f [attr.data-k]="'tc' + category.id" class="ft-chip" (click)="openCategory(kind, category.id)">{{ category.label }}</button>
+        }
+      </div>
+    }
   }
   <button ftNav k="hidden" (click)="openHidden()">Hidden</button>
   <button ftNav k="settings" (click)="openSettings()">Settings</button>

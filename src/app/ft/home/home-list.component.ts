@@ -1,12 +1,15 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked } from "@angular/core";
 import { Router } from "@angular/router";
 import { CatalogService } from "../data/catalog.service";
 import { DownloadsService } from "../data/downloads.service";
 import { LibraryService } from "../data/library.service";
 import { FT_OPTIONS } from "../ft-options";
 import { HomeRow, Item, KIND_WORD, MEDIA_KINDS, MediaKind } from "../models";
+import { PaneService } from "../pane/pane.service";
 import { PlayerService } from "../player/player.service";
-import { CollectionComponent, CollectionItem, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
+import { SearchService } from "../search/search.service";
+import { CardsComponent, CollectionComponent, CollectionItem, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
+import { nextEventChange, tidyCategory } from "../ui/describe";
 import { NavLineComponent } from "../ui/items";
 import { progressLine } from "./progress-line";
 
@@ -14,6 +17,8 @@ interface GroupView {
   key: string;
   label: string;
   items: CollectionItem[];
+  /** Drawn as cards rather than lines. */
+  cards?: boolean;
 }
 
 type State = { status: "loading" } | { status: "error" } | { status: "ready"; rows: HomeRow[] };
@@ -26,7 +31,7 @@ type State = { status: "loading" } | { status: "error" } | { status: "ready"; ro
 @Component({
   selector: "ft-home-list",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GroupComponent, CollectionComponent, LinesSkeletonComponent, NoticeComponent, NavLineComponent],
+  imports: [GroupComponent, CollectionComponent, CardsComponent, LinesSkeletonComponent, NoticeComponent, NavLineComponent],
   templateUrl: "./home-list.component.html",
   host: { class: "block" },
 })
@@ -36,6 +41,8 @@ export class HomeListComponent {
   protected downloads = inject(DownloadsService);
   private library = inject(LibraryService);
   private router = inject(Router);
+  private pane = inject(PaneService);
+  private search = inject(SearchService);
 
   protected readonly state = signal<State>({ status: "loading" });
   protected readonly kinds = MEDIA_KINDS;
@@ -57,10 +64,12 @@ export class HomeListComponent {
     const row = (kind: HomeRow["kind"]) => state.rows.find((r) => r.kind === kind);
     const plain = (r: HomeRow | undefined): CollectionItem[] => (r?.channels ?? []).map((item) => ({ item }));
     const continueRow = row("continue");
+    const live = this.live();
     const groups: GroupView[] = [
       {
         key: "c",
         label: "Continue",
+        cards: true,
         items: take(
           (continueRow?.channels ?? []).map((item: Item, at) => ({
             item,
@@ -70,14 +79,67 @@ export class HomeListComponent {
           FT_OPTIONS.home.continue,
         ),
       },
+      // Events on air and starting soon; an event is never held back for being listed above.
+      { key: "e", label: "Live now", items: live.map((item) => ({ item })) },
       { key: "u", label: "Usual at this hour", items: take(plain(row("usual")), FT_OPTIONS.home.usual) },
-      { key: "f", label: "Favourites", items: take(plain(row("favorites")), FT_OPTIONS.home.favourites) },
+      { key: "f", label: "Favourites", cards: true, items: take(plain(row("favorites")), FT_OPTIONS.home.favourites) },
     ];
     return groups.filter((group) => group.items.length > 0);
   });
 
+  /** Events on air and starting soon. */
+  private readonly live = signal<Item[]>([]);
+  protected readonly liveTotal = signal(0);
+  private liveTimer?: ReturnType<typeof setTimeout>;
+  /** The largest categories of each kind, as ways in. */
+  protected readonly top = signal<Partial<Record<MediaKind, { id: number; label: string }[]>>>({});
+
+  private async loadLive() {
+    clearTimeout(this.liveTimer);
+    try {
+      const { items, total } = await this.catalog.liveNow(FT_OPTIONS.home.liveNow, FT_OPTIONS.home.liveNowHours);
+      this.live.set(items);
+      this.liveTotal.set(total);
+      // Asked again when one of them starts or ends, and every ten minutes for new ones.
+      const now = Date.now() / 1000;
+      const changes = items.map((item) => nextEventChange(item.event, now)).filter((t): t is number => t != null);
+      const wait = Math.min(...changes.map((t) => (t - now + 1) * 1000), 600_000);
+      this.liveTimer = setTimeout(() => this.loadLive(), wait);
+    } catch (e) {
+      // The list is fine without this section.
+      console.error(e);
+      this.live.set([]);
+    }
+  }
+
+  private loadTopCategories() {
+    for (const kind of MEDIA_KINDS) {
+      this.catalog.categories(kind).then(
+        (categories) => {
+          const largest = [...categories]
+            .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
+            .slice(0, FT_OPTIONS.home.topCategories)
+            .map((category) => ({ id: category.id, label: tidyCategory(category.name, kind !== "live") }));
+          this.top.update((top) => ({ ...top, [kind]: largest }));
+        },
+        (e) => console.error(e),
+      );
+    }
+  }
+
   constructor() {
+    // The pane starts on the first of the user's own things rather than empty.
+    effect(() => {
+      const first = this.groups()[0];
+      const entry = first?.items[0];
+      untracked(() => {
+        if (entry && !this.search.active() && !this.pane.shown()) this.pane.show(entry.item, first.key + entry.item.id, !!entry.history);
+      });
+    });
     this.load();
+    this.loadLive();
+    this.loadTopCategories();
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.liveTimer));
     this.countEverything();
     // What was just watched belongs at the top of Continue.
     let first = true;
@@ -121,6 +183,14 @@ export class HomeListComponent {
 
   protected browse(kind: MediaKind) {
     this.router.navigateByUrl(`/browse/${kind}`);
+  }
+
+  protected openLive() {
+    this.router.navigateByUrl("/browse/live/all?ev=live");
+  }
+
+  protected openCategory(kind: MediaKind, id: number) {
+    this.router.navigateByUrl(`/browse/${kind}/${id}`);
   }
 
   protected openHidden() {
