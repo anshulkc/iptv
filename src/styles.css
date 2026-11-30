@@ -18,7 +18,9 @@ body {
   user-select: text;
 }
 
-p {
+/* Old screens only: unlayered, it would otherwise override every paragraph
+   margin of the new look. */
+:where(html:not(.ft)) p {
   margin-bottom: 0;
   margin-top: 0;
 }

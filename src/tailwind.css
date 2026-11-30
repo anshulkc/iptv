@@ -233,64 +233,6 @@ html.ft body[data-kbd] input[data-f]:focus {
     border-radius: var(--radius-ft-card);
   }
 
-  .ft-art {
-    display: grid;
-    flex: none;
-    place-items: center;
-    overflow: hidden;
-    border-radius: var(--radius-ft-art);
-    background: linear-gradient(155deg, hsl(var(--h, 200) 30% 30%), hsl(var(--h, 200) 34% 17%));
-    color: hsl(var(--h, 200) 40% 84%);
-    font-size: 0.82rem;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-  }
-
-  .ft-art-poster {
-    aspect-ratio: 2 / 3;
-  }
-
-  .ft-art-image:not(.ft-art-poster) {
-    background: var(--ft-raise-2);
-  }
-
-  .ft-t,
-  .ft-s {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ft-t {
-    font-weight: 570;
-  }
-
-  .ft-s {
-    color: var(--ft-mut);
-    font-size: 0.84rem;
-  }
-
-  /* Country/label prefix and quality tags at the end of a channel row. */
-  .ft-tags {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 0.5rem;
-    color: var(--ft-dim);
-    font-size: 0.76rem;
-    letter-spacing: 0.03em;
-  }
-
-  .ft-tag-box {
-    border: 1px solid var(--ft-line);
-    border-radius: 0.25rem;
-    padding: 0.05rem 0.3rem;
-    color: var(--ft-mut);
-    font-size: 0.72rem;
-    font-weight: 600;
-  }
-
   .ft-label {
     color: var(--ft-dim);
     font-size: 0.72rem;
@@ -299,69 +241,10 @@ html.ft body[data-kbd] input[data-f]:focus {
     text-transform: uppercase;
   }
 
-  .ft-kbd {
-    border: 1px solid var(--ft-line);
-    border-radius: var(--radius-ft-kbd);
-    background: var(--ft-panel);
-    padding: 0.2rem 0.35rem;
-    color: var(--ft-mut);
-    font: 500 0.72rem/1 var(--ft-font-mono);
-  }
-
   html.ft mark {
     background: none;
     color: var(--ft-acc);
     font-weight: 650;
-  }
-
-  .ft-tab {
-    padding: 0.5rem 0.8rem;
-    color: var(--ft-mut);
-    font-weight: 550;
-    white-space: nowrap;
-  }
-
-  .ft-tab:hover {
-    color: var(--ft-text);
-  }
-
-  .ft-tab[aria-current="true"] {
-    background: var(--ft-raise-2);
-    color: var(--ft-text);
-  }
-
-  .ft-tab small {
-    margin-left: 0.3rem;
-    color: var(--ft-dim);
-    font-size: 0.8em;
-    font-weight: 500;
-  }
-
-  @media (max-width: 52rem) {
-    .ft-tab {
-      padding: 0.5rem 0.55rem;
-    }
-  }
-
-  /* Page frame: the scrolling area of a screen and its centred column. */
-  .ft-page {
-    flex: 1;
-    overflow: auto;
-    padding: var(--ft-page-top) var(--ft-page-x) var(--ft-page-bottom);
-  }
-
-  .ft-page-inner {
-    margin: 0 auto;
-    max-width: var(--ft-page-max);
-  }
-
-  .ft-section {
-    display: block;
-    margin-bottom: var(--ft-section-gap);
-  }
-
-  .ft-section:last-child {
-    margin-bottom: 0;
   }
 
   /* Something failed. */
@@ -378,87 +261,10 @@ html.ft body[data-kbd] input[data-f]:focus {
     padding: 0.75rem 1rem;
   }
 
-  /* Nothing to show. */
-  .ft-empty {
-    display: block;
-    max-width: 34rem;
-    padding: 2.5rem 0;
-  }
-
-  .ft-empty-title {
-    margin-bottom: 0.5rem;
-    font-size: 1.35rem;
-    font-weight: 650;
-  }
-
-  .ft-empty-text {
-    margin-bottom: 1.4rem;
-    color: var(--ft-mut);
-  }
-
   /* Results of an older query, shown while a newer one is running. */
   .ft-stale {
     opacity: 0.6;
     transition: opacity 0.1s;
-  }
-
-  .ft-label-spaced {
-    margin: 1.4rem 0 0.6rem;
-  }
-
-  .ft-btn-block {
-    margin-top: 1.5rem;
-    padding: 0.65rem 1.1rem;
-  }
-
-  .ft-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-
-  .ft-note {
-    margin: -0.2rem 0 1.4rem;
-    color: var(--ft-mut);
-    font-size: 0.92rem;
-  }
-
-  .ft-note b {
-    color: var(--ft-text);
-  }
-
-  /* Loading placeholders. */
-  .ft-skeleton {
-    border-radius: var(--radius-ft-card);
-    background: var(--ft-raise);
-    animation: ft-pulse 1.6s ease-in-out infinite;
-  }
-
-  .ft-skeleton-row {
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
-    padding: 0.5rem 0.55rem;
-  }
-
-  .ft-skeleton-art {
-    flex: none;
-    width: 2.6rem;
-    height: 2.6rem;
-    border-radius: var(--radius-ft-art);
-  }
-
-  .ft-skeleton-line {
-    width: 12rem;
-    height: 0.75rem;
-  }
-
-  .ft-skeleton-tile {
-    height: 3.7rem;
-  }
-
-  .ft-skeleton-poster {
-    aspect-ratio: 2 / 3;
   }
 
   @keyframes ft-pulse {
@@ -467,162 +273,12 @@ html.ft body[data-kbd] input[data-f]:focus {
     }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .ft-skeleton {
-      animation: none;
-    }
-  }
-
-  /* The bar across the top of the shell. */
-  .ft-bar {
-    position: relative;
-    z-index: 5;
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    border-bottom: 1px solid var(--ft-line);
-    background: var(--ft-bg);
-    padding: var(--ft-bar-y) var(--ft-page-x);
-  }
-
-  @media (max-width: 52rem) {
-    .ft-bar {
-      gap: 0.6rem;
-    }
-  }
-
-  /* Two panes: a side list and the page beside it. */
-  .ft-split {
-    display: grid;
-    flex: 1;
-    grid-template-columns: clamp(11.5rem, 22vw, 16rem) minmax(0, 1fr);
-    min-height: 0;
-  }
-
-  .ft-side {
-    overflow: auto;
-    border-right: 1px solid var(--ft-line);
-    background: var(--ft-panel);
-    padding: 0.9rem 0.6rem 2rem;
-  }
-
-  .ft-side-label {
-    padding: 1rem 0.7rem 0.35rem;
-  }
-
-  .ft-side-note {
-    padding: 1rem 0.7rem 0;
-    color: var(--ft-mut);
-    font-size: 0.84rem;
-  }
-
-  /* The page inside a split has slightly different insets. */
-  .ft-page-pane {
-    padding: 1.4rem 1.3rem var(--ft-page-bottom);
-  }
-
   /* Hidden copy of a layout that a windowed list measures. */
   .ft-probe {
     visibility: hidden;
     height: 0;
     overflow: hidden;
     pointer-events: none;
-  }
-
-  .ft-note-below {
-    margin: 1rem 0 0;
-    color: var(--ft-dim);
-    font-size: 0.84rem;
-  }
-
-  /* A category in the side list. */
-  .ft-cat {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.5rem;
-    width: 100%;
-    padding: 0.45rem 0.7rem;
-    color: var(--ft-mut);
-    text-align: left;
-  }
-
-  .ft-cat span:first-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ft-cat small {
-    color: var(--ft-dim);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ft-cat:hover {
-    color: var(--ft-text);
-  }
-
-  .ft-cat[aria-current="true"] {
-    background: var(--ft-raise-2);
-    color: var(--ft-text);
-    font-weight: 600;
-  }
-
-  /* Section heading: title, a count, and an action pushed to the right. */
-  .ft-hd {
-    display: flex;
-    align-items: baseline;
-    gap: 0.8rem;
-    margin: 0 0 1rem;
-  }
-
-  .ft-hd h1,
-  .ft-hd h2 {
-    font-size: 1.3rem;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-  }
-
-  .ft-hd h2 {
-    font-size: 1.05rem;
-  }
-
-  .ft-n {
-    color: var(--ft-dim);
-    font-size: 0.88rem;
-  }
-
-  .ft-more {
-    margin-left: auto;
-    padding: 0.2rem 0.5rem;
-    color: var(--ft-mut);
-    font-size: 0.88rem;
-  }
-
-  .ft-more:hover {
-    color: var(--ft-text);
-  }
-
-  /* The same link-like action inside running text or a notice. */
-  .ft-more-inline {
-    margin-left: 0;
-    padding-inline: 0;
-  }
-
-  .ft-chip {
-    border: 1px solid var(--ft-line);
-    border-radius: 2rem !important;
-    padding: 0.4rem 0.75rem;
-    color: var(--ft-mut);
-    font-size: 0.9rem;
-  }
-
-  .ft-chip:hover {
-    color: var(--ft-text);
-  }
-
-  .ft-chip-current {
-    border-color: var(--ft-mut);
-    color: var(--ft-text);
   }
 
   /* The action menu of an item. */
@@ -663,104 +319,6 @@ html.ft body[data-kbd] input[data-f]:focus {
 
   .ft-menu-item:hover {
     background: var(--ft-raise);
-  }
-
-  /* One choice in a list of options (a version of a title). */
-  .ft-opt {
-    display: flex;
-    align-items: center;
-    gap: 0.7rem;
-    width: 100%;
-    padding: 0.55rem 0.6rem;
-    color: var(--ft-mut);
-    text-align: left;
-  }
-
-  .ft-opt:hover {
-    background: var(--ft-raise);
-  }
-
-  .ft-opt[aria-checked="true"] {
-    color: var(--ft-text);
-  }
-
-  .ft-opt i {
-    flex: none;
-    width: 0.8rem;
-    height: 0.8rem;
-    border: 0.12rem solid var(--ft-dim);
-    border-radius: 50%;
-  }
-
-  .ft-opt[aria-checked="true"] i {
-    border-color: var(--ft-acc);
-    background: radial-gradient(var(--ft-acc) 45%, transparent 50%);
-  }
-
-  .ft-chip small {
-    margin-left: 0.3rem;
-    color: var(--ft-dim);
-  }
-
-  .ft-btn {
-    border-radius: 0.55rem;
-    background: var(--ft-raise-2);
-    font-weight: 600;
-  }
-
-  .ft-btn-small {
-    padding: 0.4rem 0.9rem;
-    font-size: 0.9rem;
-  }
-
-  .ft-btn-primary {
-    background: var(--ft-acc);
-    color: var(--ft-acc-ink);
-  }
-
-  .ft-btn:disabled {
-    opacity: 0.6;
-  }
-
-  /* Lists: compact tiles, channel rows, poster grid. */
-  .ft-tiles {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-    gap: 0.6rem;
-  }
-
-  .ft-rows {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(24rem, 1fr));
-    gap: 0.15rem 1.2rem;
-  }
-
-  @media (max-width: 52rem) {
-    .ft-rows {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  .ft-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(7.4rem, 1fr));
-    gap: 1.3rem 1rem;
-  }
-
-  /* A poster grid cut to its first line; what does not fit is not shown. */
-  .ft-grid-one {
-    grid-template-rows: auto;
-    grid-auto-rows: 0;
-    row-gap: 0;
-    overflow: hidden;
-    /* Room for the focus ring inside the clipped box. The bottom has none,
-       or the next line would show through; the items carry it instead. */
-    margin: -0.35rem -0.35rem 0;
-    padding: 0.35rem 0.35rem 0;
-  }
-
-  .ft-grid-one > * {
-    margin-bottom: 0.35rem;
   }
 }
 
@@ -1209,7 +767,7 @@ html.ft body[data-kbd] input[data-f]:focus {
   }
 
   .ft-raw {
-    margin-top: 1.6rem;
+    margin-top: 0.9rem;
     color: var(--ft-mut);
     font: 0.7rem/1.5 var(--ft-mono);
     overflow-wrap: anywhere;
