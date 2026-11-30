@@ -1,6 +1,7 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from "@angular/core";
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input } from "@angular/core";
 import { MemoryService } from "../../memory.service";
 import { Channel } from "../../models/channel";
+import { ActionMenuService } from "../actions/action-menu.service";
 import { ActivationService } from "../activation.service";
 import { FavoritesService } from "../data/favorites.service";
 import { Item, displayName, kindOf } from "../models";
@@ -51,10 +52,20 @@ export function titleFacts(item: Item): string {
     class:
       "relative flex min-w-0 items-center gap-3 overflow-hidden bg-ft-raise p-[.55rem] text-left hover:brightness-115",
     "(click)": "activation.activate(channel())",
+    "data-menu": "",
+    "(contextmenu)": "openMenu($event)",
   },
 })
 export class TileComponent {
   protected activation = inject(ActivationService);
+  private menu = inject(ActionMenuService);
+  private element = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  /** Right-click, the Menu key or a held Enter: the item's action menu. */
+  protected openMenu(event: MouseEvent) {
+    event.preventDefault();
+    this.menu.open(this.channel(), this.element.nativeElement, event);
+  }
   readonly channel = input.required<Item>();
   /** Key prefix; keys must be unique on the page. */
   readonly k = input.required<string>();
@@ -91,10 +102,20 @@ export class TileComponent {
     "[attr.data-k]": "k() + channel().id",
     class: "group flex min-w-0 flex-col gap-[.15rem] text-left hover:brightness-115",
     "(click)": "activation.activate(channel())",
+    "data-menu": "",
+    "(contextmenu)": "openMenu($event)",
   },
 })
 export class PosterComponent {
   protected activation = inject(ActivationService);
+  private menu = inject(ActionMenuService);
+  private element = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  /** Right-click, the Menu key or a held Enter: the item's action menu. */
+  protected openMenu(event: MouseEvent) {
+    event.preventDefault();
+    this.menu.open(this.channel(), this.element.nativeElement, event);
+  }
   private memory = inject(MemoryService);
   readonly channel = input.required<Item>();
   readonly k = input.required<string>();
@@ -117,6 +138,7 @@ export class PosterComponent {
       type="button"
       data-f
       [attr.data-k]="k() + channel().id"
+      data-menu
       class="flex min-w-0 flex-1 items-center gap-[.8rem] px-[.55rem] py-2 text-left hover:brightness-115"
       (click)="activation.activate(channel())"
     >
@@ -151,10 +173,17 @@ export class PosterComponent {
       {{ favorite() ? "★" : "☆" }}
     </button>
   `,
-  host: { class: "flex min-w-0 items-center gap-[.2rem]" },
+  host: { class: "flex min-w-0 items-center gap-[.2rem]", "(contextmenu)": "openMenu($event)" },
 })
 export class ChannelRowComponent {
   protected activation = inject(ActivationService);
+  private menu = inject(ActionMenuService);
+  private element = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  protected openMenu(event: MouseEvent) {
+    event.preventDefault();
+    this.menu.open(this.channel(), this.element.nativeElement, event);
+  }
   protected favorites = inject(FavoritesService);
   private memory = inject(MemoryService);
   readonly channel = input.required<Item>();
@@ -203,10 +232,20 @@ export class ChannelRowComponent {
     class:
       "flex w-full max-w-[44rem] items-center gap-4 border border-ft-line bg-ft-raise p-[.8rem] text-left hover:brightness-115",
     "(click)": "activation.activate(channel())",
+    "data-menu": "",
+    "(contextmenu)": "openMenu($event)",
   },
 })
 export class TopResultComponent {
   protected activation = inject(ActivationService);
+  private menu = inject(ActionMenuService);
+  private element = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  /** Right-click, the Menu key or a held Enter: the item's action menu. */
+  protected openMenu(event: MouseEvent) {
+    event.preventDefault();
+    this.menu.open(this.channel(), this.element.nativeElement, event);
+  }
   readonly channel = input.required<Item>();
   readonly line = input("");
   protected readonly live = computed(() => kindOf(this.channel()) === "live");

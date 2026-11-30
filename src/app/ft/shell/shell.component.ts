@@ -14,6 +14,8 @@ import { filter, map } from "rxjs";
 import { ErrorService } from "../../error.service";
 import { invoke } from "../../ipc";
 import { ToastService } from "../../toast/toast.service";
+import { ActionMenuComponent } from "../actions/action-menu.component";
+import { ActionMenuService } from "../actions/action-menu.service";
 import { CatalogService } from "../data/catalog.service";
 import { DetailsService } from "../details/details.service";
 import { DetailsSheetComponent } from "../details/details-sheet.component";
@@ -27,6 +29,9 @@ import { SearchService } from "../search/search.service";
 import { SearchViewComponent } from "../search/search-view.component";
 import { NowPlayingComponent } from "./now-playing.component";
 import { TopBarComponent } from "./top-bar.component";
+
+/** How long Enter is held before the action menu opens instead of the item. */
+const HOLD_FOR_MENU_MS = 550;
 
 const ARROWS: Record<string, Direction> = {
   ArrowUp: "up",
@@ -48,11 +53,19 @@ function tabOfUrl(url: string): TabId {
 @Component({
   selector: "ft-shell",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterOutlet, TopBarComponent, SearchViewComponent, NowPlayingComponent, DetailsSheetComponent],
+  imports: [
+    RouterOutlet,
+    TopBarComponent,
+    SearchViewComponent,
+    NowPlayingComponent,
+    DetailsSheetComponent,
+    ActionMenuComponent,
+  ],
   templateUrl: "./shell.component.html",
   host: {
     class: "grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden",
     "(document:keydown)": "onKeyDown($event)",
+    "(document:keyup)": "onKeyUp($event)",
     "(document:mousedown)": "onMouseDown()",
     "(document:focusin)": "onFocusIn($event)",
     "(document:focusout)": "onFocusOut()",
@@ -66,6 +79,9 @@ export class ShellComponent implements OnDestroy {
   private focus = inject(FocusService);
   private player = inject(PlayerService);
   protected details = inject(DetailsService);
+  private menu = inject(ActionMenuService);
+  /** An Enter press on an item that has a menu: held long enough, it opens the menu. */
+  private heldEnter: { element: HTMLElement; timer: ReturnType<typeof setTimeout> | null } | null = null;
   protected search = inject(SearchService);
 
   private readonly topBar = viewChild.required(TopBarComponent);
@@ -212,6 +228,10 @@ export class ShellComponent implements OnDestroy {
 
   /** Escape, Backspace or the remote's Back: one step out at a time. */
   back() {
+    if (this.menu.state()) {
+      this.menu.close();
+      return;
+    }
     if (this.details.detail()) {
       this.details.close();
       return;
@@ -262,6 +282,28 @@ export class ShellComponent implements OnDestroy {
       this.back();
       return;
     }
+    // The action menu of the focused item: the Menu key or Shift+F10.
+    if (key === "ContextMenu" || (key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      this.openMenuOf(target);
+      return;
+    }
+    // Enter on an item that has a menu acts on release, so that holding it
+    // (the way a remote opens options) can open the menu instead.
+    if (key === "Enter" && !inBox && target?.matches?.("[data-menu]")) {
+      event.preventDefault();
+      if (!event.repeat && !this.heldEnter) {
+        const held = {
+          element: target,
+          timer: setTimeout(() => {
+            held.timer = null;
+            this.openMenuOf(target);
+          }, HOLD_FOR_MENU_MS) as ReturnType<typeof setTimeout> | null,
+        };
+        this.heldEnter = held;
+      }
+      return;
+    }
     const direction = ARROWS[key];
     if (inBox) {
       if (key === "Enter") {
@@ -296,6 +338,24 @@ export class ShellComponent implements OnDestroy {
       return;
     }
     // Type anywhere to search: the key itself lands in the box.
-    if (key.length === 1 && key !== " " && !this.details.detail()) box.focus();
+    if (key.length === 1 && key !== " " && !this.details.detail() && !this.menu.state()) box.focus();
+  }
+
+  onKeyUp(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !this.heldEnter) return;
+    const { element, timer } = this.heldEnter;
+    this.heldEnter = null;
+    // Released before the hold time: an ordinary press.
+    if (timer) {
+      clearTimeout(timer);
+      if (element.isConnected) element.click();
+    }
+  }
+
+  private openMenuOf(target: HTMLElement | null) {
+    const element = target?.closest<HTMLElement>("[data-menu]");
+    if (!element || this.menu.state()) return;
+    // The item opens its own menu, as it does for a right-click.
+    element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   }
 }
