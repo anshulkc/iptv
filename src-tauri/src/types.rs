@@ -33,6 +33,11 @@ pub struct Channel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_num: Option<i64>,
     pub hidden: Option<bool>,
+    /// On a season row its own number, on an episode row listed for a
+    /// season the number of that season. Left out everywhere else and when
+    /// the provider gave the season no number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_number: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize, Default)]
