@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, injec
 import { Router } from "@angular/router";
 import { CatalogService } from "../data/catalog.service";
 import { DownloadsService } from "../data/downloads.service";
+import { CustomListsService } from "../custom/custom-lists.service";
 import { LibraryService } from "../data/library.service";
 import { LivePrefsService } from "../data/live-prefs.service";
 import { FT_OPTIONS } from "../ft-options";
@@ -63,6 +64,7 @@ export class HomeListComponent {
   private library = inject(LibraryService);
   private router = inject(Router);
   private pane = inject(PaneService);
+  private customLists = inject(CustomListsService);
   protected livePrefs = inject(LivePrefsService);
   private search = inject(SearchService);
 
@@ -228,6 +230,19 @@ export class HomeListComponent {
     this.livePrefs.load().then(() => {
       this.loadLive();
       this.loadSuggestion();
+    });
+    // A custom channel or category changed: what is listed here may have.
+    let customSeen = this.customLists.revision();
+    effect(() => {
+      const revision = this.customLists.revision();
+      if (revision !== customSeen) {
+        untracked(() => {
+          this.load(true);
+          this.countEverything();
+          this.loadTopCategories();
+        });
+      }
+      customSeen = revision;
     });
     // Following or unfollowing changes what comes first.
     let seen = this.livePrefs.revision();

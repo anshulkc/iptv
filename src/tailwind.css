@@ -1738,6 +1738,21 @@ html.ft body[data-kbd] input[data-f]:focus {
     font-size: 0.68rem;
   }
 
+  /* A sentence inside a panel keeps a readable measure. */
+  .ft-ex .ft-fix {
+    max-width: 32rem;
+    line-height: 1.4;
+  }
+
+  /* A choice drawn with a radio mark needs no underline as well. */
+  .ft-pick:has(u)[aria-checked="true"] {
+    box-shadow: none;
+  }
+
+  .ft-opts-col .ft-pick:has(u)[aria-checked="true"] {
+    box-shadow: inset 0 -1px 0 var(--ft-rule);
+  }
+
   /* The preview pane: a full-height column with a hairline at its left. */
   .ft-pane {
     display: block;

@@ -10,6 +10,7 @@ import { LivePrefsService } from "../data/live-prefs.service";
 import { FocusService } from "../focus/focus.service";
 import { familyLabel, tidyCategory } from "../ui/describe";
 import { PickerComponent, PickerOption } from "../ui/picker";
+import { CustomListsService } from "../custom/custom-lists.service";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
@@ -227,6 +228,7 @@ export class BrowseItemsComponent {
 
   protected readonly prefs = inject(ViewPrefsService);
   private filters = inject(FiltersService);
+  private customLists = inject(CustomListsService);
 
   /** From the address; the same component serves /browse/live/… and /browse/movie/…, so it must follow it. */
   protected readonly kind = toSignal(this.route.paramMap.pipe(map((params) => kindFromParam(params.get("kind")))), {
@@ -249,6 +251,8 @@ export class BrowseItemsComponent {
     const kind = this.kind();
     const selection = this.selection();
     const filters = this.filters.itemFilters();
+    // A custom channel or category was added, edited or deleted: list again.
+    this.customLists.revision();
     return async (offset, limit, includeTotal) => {
       const range = await this.catalog.browseRange(kind, selection, offset, limit, includeTotal, filters);
       // They come with the first page of a listing, once.

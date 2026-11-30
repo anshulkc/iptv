@@ -378,10 +378,6 @@ export class SettingsViewComponent {
     });
   }
 
-  protected openOldTools() {
-    this.router.navigateByUrl("/legacy/settings");
-  }
-
   protected openWatch() {
     this.router.navigateByUrl("/welcome?from=settings");
   }
