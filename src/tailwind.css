@@ -1,0 +1,181 @@
+/*
+ * Tailwind CSS v4, spartan/ui and the Fred TV design tokens.
+ *
+ * This file sits beside the old Bootstrap/Material styles (styles.css) while
+ * the screens are rebuilt. Two rules keep the old screens unchanged:
+ *
+ * 1. Everything Tailwind emits is in a cascade layer. Bootstrap and Material
+ *    are not layered, so wherever both define something the old styles win.
+ * 2. Tailwind's global reset (preflight) is not imported. The reset, the
+ *    fluid root font size and the dark page colours below apply only while
+ *    <html> has the class "ft", which the new shell sets.
+ *
+ * In the other direction, Bootstrap is loaded from a generated copy whose
+ * rules apply only while <html> does NOT have the class "ft" (see
+ * tools/scope-legacy-css.mjs), so it cannot restyle the new screens.
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@import "@spartan-ng/brain/hlm-tailwind-preset.css";
+
+:root {
+  /* Fred TV tokens, taken from the layout mock */
+  --ft-bg: #0e1012;
+  --ft-panel: #131619;
+  --ft-raise: #1a1e22;
+  --ft-raise-2: #22272c;
+  --ft-line: #272c32;
+  --ft-text: #ecebe7;
+  --ft-mut: #9aa0a8;
+  --ft-dim: #6b727b;
+  --ft-acc: #e9b872;
+  --ft-acc-ink: #1c1508;
+  --ft-live: #e5604d;
+
+  --ft-root-size: clamp(14px, 0.55vw + 9.6px, 20px);
+  --ft-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ft-font-mono: ui-monospace, Menlo, monospace;
+  --ft-focus-width: 0.14rem;
+  --ft-focus-offset: 0.14rem;
+
+  /* The names spartan/ui components read, mapped onto the tokens above.
+     The app has one (dark) theme, so there is no light set. */
+  --radius: 0.5rem;
+  --font-sans: var(--ft-font);
+  --font-mono: var(--ft-font-mono);
+  --background: var(--ft-bg);
+  --foreground: var(--ft-text);
+  --card: var(--ft-panel);
+  --card-foreground: var(--ft-text);
+  --popover: var(--ft-panel);
+  --popover-foreground: var(--ft-text);
+  --primary: var(--ft-acc);
+  --primary-foreground: var(--ft-acc-ink);
+  --secondary: var(--ft-raise-2);
+  --secondary-foreground: var(--ft-text);
+  --muted: var(--ft-raise);
+  --muted-foreground: var(--ft-mut);
+  --accent: var(--ft-raise-2);
+  --accent-foreground: var(--ft-text);
+  --destructive: var(--ft-live);
+  --border: var(--ft-line);
+  --input: var(--ft-line);
+  --ring: var(--ft-acc);
+  --sidebar: var(--ft-panel);
+  --sidebar-foreground: var(--ft-text);
+  --sidebar-primary: var(--ft-acc);
+  --sidebar-primary-foreground: var(--ft-acc-ink);
+  --sidebar-accent: var(--ft-raise-2);
+  --sidebar-accent-foreground: var(--ft-text);
+  --sidebar-border: var(--ft-line);
+  --sidebar-ring: var(--ft-acc);
+}
+
+/* Utilities for the tokens: bg-ft-panel, text-ft-mut, border-ft-line,
+   text-ft-label, rounded-ft-card and so on. */
+@theme inline {
+  --color-ft-bg: var(--ft-bg);
+  --color-ft-panel: var(--ft-panel);
+  --color-ft-raise: var(--ft-raise);
+  --color-ft-raise-2: var(--ft-raise-2);
+  --color-ft-line: var(--ft-line);
+  --color-ft-text: var(--ft-text);
+  --color-ft-mut: var(--ft-mut);
+  --color-ft-dim: var(--ft-dim);
+  --color-ft-acc: var(--ft-acc);
+  --color-ft-acc-ink: var(--ft-acc-ink);
+  --color-ft-live: var(--ft-live);
+
+  /* Type scale of the mock */
+  --text-ft-label: 0.72rem;
+  --text-ft-label--letter-spacing: 0.08em;
+  --text-ft-label--font-weight: 600;
+  --text-ft-hint: 0.78rem;
+  --text-ft-sub: 0.84rem;
+  --text-ft-meta: 0.88rem;
+  --text-ft-body: 1rem;
+  --text-ft-body--line-height: 1.4;
+  --text-ft-search: 1.02rem;
+  --text-ft-h2: 1.05rem;
+  --text-ft-h2--font-weight: 650;
+  --text-ft-h1: 1.3rem;
+  --text-ft-h1--font-weight: 650;
+  --text-ft-h1--letter-spacing: -0.01em;
+
+  /* Radii of the mock */
+  --radius-ft-kbd: 0.3rem;
+  --radius-ft-art: 0.4rem;
+  --radius-ft-card: 0.5rem;
+  --radius-ft-field: 0.65rem;
+  --radius-ft-pop: 0.7rem;
+
+  --shadow-ft-pop: 0 1rem 2.5rem #0009;
+}
+
+/* The focus ring of the mock: accent outline, shown for keyboard and remote
+   focus only. */
+@utility ft-focus {
+  outline: 0;
+  &:focus-visible {
+    outline: var(--ft-focus-width) solid var(--ft-acc);
+    outline-offset: var(--ft-focus-offset);
+  }
+}
+
+/* Page-level look of the new shell. Not layered, so it wins over the old
+   global rules for html and body in styles.css. */
+html.ft {
+  font-size: var(--ft-root-size);
+  color-scheme: dark;
+}
+
+html.ft body {
+  background-color: var(--ft-bg);
+  color: var(--ft-text);
+  font: 1rem/1.4 var(--ft-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  /* The part of Tailwind's preflight the components rely on, limited to the
+     new shell. */
+  html.ft *,
+  html.ft ::before,
+  html.ft ::after {
+    box-sizing: border-box;
+    border: 0 solid var(--ft-line);
+    outline-color: color-mix(in oklab, var(--ft-acc) 50%, transparent);
+  }
+
+  html.ft :is(h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd) {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  html.ft :is(button, input, select, textarea) {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    background-color: transparent;
+    border-radius: 0;
+  }
+
+  html.ft :is(ol, ul, menu) {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  html.ft :is(img, svg, video, canvas) {
+    display: block;
+    vertical-align: middle;
+  }
+
+  html.ft :is(img, video) {
+    max-width: 100%;
+    height: auto;
+  }
+}

@@ -1,4 +1,6 @@
-@import "./assets/css/bootstrap.min.css";
+/* Bootstrap, limited to the screens that have not been rebuilt yet.
+   Generated from bootstrap.min.css by tools/scope-legacy-css.mjs. */
+@import "./assets/css/bootstrap.legacy.min.css";
 @import "@angular/material/prebuilt-themes/pink-bluegrey.css";
 @import "./assets/css/roboto.css";
 

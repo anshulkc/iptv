@@ -7,4 +7,9 @@ export const routes: Routes = [
   { path: "", component: HomeComponent },
   { path: "setup", component: SetupComponent },
   { path: "settings", component: SettingsComponent },
+  // Developer page for the design tokens and spartan/ui setup; not linked from the app.
+  {
+    path: "ui-kit",
+    loadComponent: () => import("./ui-kit/ui-kit.component").then((m) => m.UiKitComponent),
+  },
 ];
