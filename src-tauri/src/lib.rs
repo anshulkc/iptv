@@ -72,6 +72,7 @@ pub fn run() {
             get_variants,
             search_index_status,
             list_categories,
+            list_events,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -273,6 +274,11 @@ fn get_variants(channel_id: i64) -> Result<browse::Variants, String> {
 #[tauri::command(async)]
 fn list_categories(request: browse::CategoriesRequest) -> Result<Vec<browse::Category>, String> {
     browse::list_categories(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn list_events(request: browse::EventsRequest) -> Result<browse::EventsPage, String> {
+    browse::list_events(request).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -672,6 +678,7 @@ mod test_ipc {
                 list_categories,
                 search_index_status,
                 get_home_rows,
+                list_events,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -752,6 +759,39 @@ mod test_ipc {
         )
         .unwrap();
         assert!(categories.is_array());
+
+        let events = invoke(
+            &webview,
+            "list_events",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "states": ["live", "upcoming"],
+                "upcoming_hours": 12,
+                "family": null,
+                "offset": 0,
+                "limit": 20,
+                "collapse_variants": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(events["total"], 0);
+        assert!(events["families"].is_array());
+        // Filters and the facets flag travel inside the same request object.
+        let filtered = invoke(
+            &webview,
+            "browse",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "media_types": [1],
+                "prefixes": ["FR"],
+                "quality": ["4K"],
+                "event_states": [],
+                "include_facets": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["facets"]["has_4k"], true);
 
         let status = invoke(&webview, "search_index_status", json!({})).unwrap();
         assert!(status["state"].is_string());

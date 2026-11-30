@@ -444,6 +444,8 @@ pub struct Derived {
     pub event_end_estimate: Option<i64>,
     /// 0 for the main feed of an event, 1 for an alternate feed.
     pub event_feed: u8,
+    /// Leading country / language tag, upper-cased (`US`, `EN`).
+    pub prefix: Option<String>,
 }
 
 /// Derives the stored name columns. For live event slots (see
@@ -469,6 +471,7 @@ pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> D
             event_start: None,
             event_end_estimate: None,
             event_feed: 0,
+            prefix: prefix_tag(name).map(str::to_uppercase),
         };
     };
     let prefix = prefix_tag(name).unwrap_or_default();
@@ -482,6 +485,7 @@ pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> D
             event_start: None,
             event_end_estimate: None,
             event_feed: 0,
+            prefix: prefix_tag(name).map(str::to_uppercase),
         };
     }
     let core = fold(&event.title);
@@ -499,6 +503,7 @@ pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> D
         event_start,
         event_feed: u8::from(event.note.is_some()),
         name_core,
+        prefix: prefix_tag(name).map(str::to_uppercase),
     }
 }
 
@@ -896,6 +901,19 @@ mod test_search_text {
             Some("us|nba teams golden state warriors")
         );
         assert_eq!((team.event_start, team.event_feed), (None, 0));
+        assert_eq!(team.prefix.as_deref(), Some("US"));
+        assert_eq!(main.prefix.as_deref(), Some("US"));
+        assert_eq!(empty.prefix.as_deref(), Some("US"));
+        assert_eq!(
+            derive("  uk - BBC ONE", 0, false, reference)
+                .prefix
+                .as_deref(),
+            Some("UK")
+        );
+        assert_eq!(
+            derive("Discovery - Science", 0, false, reference).prefix,
+            None
+        );
         let movie = derive("EN - The 15:17 to Paris - 2018", 1, false, reference);
         assert_eq!(movie.event_start, None);
         assert_eq!(

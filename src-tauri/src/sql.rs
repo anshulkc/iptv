@@ -324,6 +324,34 @@ pub(crate) const EVENT_MIGRATION: &str = r#"
   ALTER TABLE channels ADD COLUMN event_feed INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// Migration: index over the few thousand rows that are timed events, so
+/// listing what is live or about to start does not walk every live channel;
+/// and the leading country / language tag of the name (`US`, `EN`) as a
+/// column, so results can be filtered and counted by it without taking
+/// every name apart in SQL.
+pub(crate) const EVENT_INDEX_MIGRATION: &str = r#"
+  CREATE INDEX IF NOT EXISTS index_channels_event_start
+    ON channels(event_start)
+    WHERE event_start IS NOT NULL;
+  ALTER TABLE channels ADD COLUMN prefix TEXT;
+"#;
+
+/// Fills `prefix` for every existing channel. Runs inside the migration
+/// transaction.
+fn backfill_prefixes(tx: &Transaction) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, Option<String>)> = tx
+        .prepare("SELECT id, name FROM channels")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut update = tx.prepare("UPDATE channels SET prefix = ? WHERE id = ?")?;
+    for (id, name) in rows {
+        if let Some(prefix) = search_text::prefix_tag(&name.unwrap_or_default()) {
+            update.execute(params![prefix.to_uppercase(), id])?;
+        }
+    }
+    Ok(())
+}
+
 thread_local! {
     /// Fixed clock for tests on this thread; 0 means the real clock.
     static TEST_NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
@@ -610,6 +638,12 @@ fn apply_migrations() -> Result<()> {
         // of it the slot is.
         M::up_with_hook(EVENT_MIGRATION, |tx: &Transaction| {
             backfill_events(tx)?;
+            Ok(())
+        }),
+        // "Live now" and filter chips: an index over timed events, and the
+        // country / language prefix as a column.
+        M::up_with_hook(EVENT_INDEX_MIGRATION, |tx: &Transaction| {
+            backfill_prefixes(tx)?;
             Ok(())
         }),
     ]);
@@ -1015,8 +1049,8 @@ pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
     // rebuilds it, and single-row callers mark it dirty.
     tx.prepare_cached(
         r#"
-INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed, prefix)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name, source_id, url, series_id, season_id)
 DO UPDATE SET
     url = excluded.url,
@@ -1032,7 +1066,8 @@ DO UPDATE SET
     variant_key = excluded.variant_key,
     event_start = excluded.event_start,
     event_end_estimate = excluded.event_end_estimate,
-    event_feed = excluded.event_feed;
+    event_feed = excluded.event_feed,
+    prefix = excluded.prefix;
 "#,
     )?
     .execute(params![
@@ -1055,6 +1090,7 @@ DO UPDATE SET
         derived.event_start,
         derived.event_end_estimate,
         derived.event_feed,
+        derived.prefix,
     ])?;
     Ok(())
 }
@@ -2358,7 +2394,7 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
         SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?,
             search_name = ?, name_core = ?, row_kind = ?,
             variant_key = ?, variant_rep = 1, variant_count = 1,
-            event_start = ?, event_end_estimate = ?, event_feed = ?
+            event_start = ?, event_end_estimate = ?, event_feed = ?, prefix = ?
         WHERE id = ?
     "#,
         params![
@@ -2374,6 +2410,7 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
             derived.event_start,
             derived.event_end_estimate,
             derived.event_feed,
+            derived.prefix,
             channel.data.id
         ],
     )?;
@@ -2920,6 +2957,7 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(VARIANT_INDEXES).unwrap();
     conn.execute_batch(CATEGORY_INDEX_MIGRATION).unwrap();
     conn.execute_batch(EVENT_MIGRATION).unwrap();
+    conn.execute_batch(EVENT_INDEX_MIGRATION).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -3867,7 +3905,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })
