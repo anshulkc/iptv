@@ -841,6 +841,21 @@ mod test_ipc {
         .unwrap();
         assert_eq!(lettered["letter_offsets"][0]["letter"], "E");
         assert_eq!(lettered["letter_offsets"][0]["offset"], 0);
+        let by_title = invoke(
+            &webview,
+            "browse",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "media_types": [1],
+                "sort": 3,
+                "collapse_variants": true,
+                "prefixes": ["EN"],
+                "include_letter_offsets": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(by_title["letter_offsets"][0]["letter"], "J");
+        assert_eq!(by_title["items"][0]["title"], "Joker");
 
         // Live preferences: a bare struct argument is named after the Rust
         // parameter, `preferences`.
