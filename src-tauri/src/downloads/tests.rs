@@ -161,6 +161,60 @@ fn an_episode_keeps_its_series_season_and_number() {
 }
 
 #[test]
+fn an_episode_of_an_unnumbered_season_has_no_season_number() {
+    let conn = db();
+    let episodes = series(&conn, 42, "The Wire", 1);
+    conn.execute(
+        "UPDATE seasons SET season_number = ?1 WHERE series_id = 42",
+        params![sql::UNNUMBERED_SEASON],
+    )
+    .unwrap();
+    let download = add(&conn, episodes[0]);
+    assert_eq!(download.season_number, None);
+    assert_eq!(
+        download.series_id,
+        Some(42),
+        "the provider's series id, as on the episode row"
+    );
+    assert_eq!(file_name(&download), "The Wire - E01 - Episode 1.mp4");
+}
+
+#[test]
+fn a_download_is_found_from_the_row_the_interface_holds() {
+    let conn = db();
+    let dir = folder().join("identity");
+    let episodes = series(&conn, 42, "The Wire", 1);
+    let path = finish_with_file(&conn, &add(&conn, episodes[0]), &dir);
+    // `search` does not put series_id on an episode row
+    let mut held = as_channel(&conn, episodes[0]);
+    held.series_id = None;
+    let mut changed = Vec::new();
+    assert_eq!(
+        offline(&conn, &held, &mut changed).unwrap().file,
+        Some(path)
+    );
+    // a film with the same stream id is a different item
+    let film_id = channel(
+        &conn,
+        1,
+        "Film",
+        "http://host/movie/u/p/4201.mkv",
+        1,
+        Some(4201),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        offline(&conn, &as_channel(&conn, film_id), &mut changed)
+            .unwrap()
+            .file,
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn live_channels_and_containers_are_refused() {
     let conn = db();
     let live = channel(
@@ -584,6 +638,7 @@ fn as_channel(conn: &Connection, id: i64) -> Channel {
                 season_id: row.get(7)?,
                 episode_num: row.get(8)?,
                 hidden: Some(false),
+                season_number: None,
             })
         },
     )

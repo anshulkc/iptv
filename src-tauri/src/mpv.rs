@@ -241,6 +241,7 @@ fn download_play_plan(download: &crate::downloads::Download) -> Result<PlayPlan>
         season_id: None,
         episode_num: None,
         hidden: Some(false),
+        season_number: None,
     };
     let local = crate::downloads::Offline {
         file: Some(download.path.clone()),
@@ -901,6 +902,7 @@ mod test_mpv {
             season_id: None,
             episode_num: None,
             hidden: Some(false),
+            season_number: None,
         }
     }
 
@@ -1571,6 +1573,8 @@ mod test_mpv {
         film.id = Some(id_of(&film));
         for episode in &mut episodes {
             episode.id = Some(id_of(episode));
+            // as the interface holds them: `search` leaves series_id out
+            episode.series_id = None;
         }
         let mut source = sql::get_source_from_id(source_id).unwrap();
         source.source_type = source_type::M3U;

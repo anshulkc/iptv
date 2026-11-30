@@ -266,12 +266,12 @@ fn read_item(conn: &Connection, channel_id: i64) -> Result<Item> {
                    (SELECT sc.name FROM channels sc
                      WHERE sc.media_type = 2 AND sc.url = CAST(c.series_id AS TEXT)
                        AND sc.source_id = c.source_id LIMIT 1),
-                   c.series_id, s.season_number, c.episode_num, c.image
+                   c.series_id, NULLIF(s.season_number, ?2), c.episode_num, c.image
             FROM channels c
             LEFT JOIN seasons s ON s.id = c.season_id
             WHERE c.id = ?1 AND c.source_id IS NOT NULL
             "#,
-            params![channel_id],
+            params![channel_id, sql::UNNUMBERED_SEASON],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -686,13 +686,43 @@ pub(crate) fn remove_source(conn: &Connection, source_id: i64) -> Result<Vec<Dow
     Ok(unfinished)
 }
 
+/// Stable identity of the catalog row `channel_id`, as
+/// `(source_id, kind, item_key)`.
+fn row_identity(conn: &Connection, channel_id: i64) -> Result<Option<(i64, u8, String)>> {
+    Ok(conn
+        .query_row(
+            r#"
+            SELECT c.source_id,
+                   CASE WHEN c.series_id IS NOT NULL THEN 3 ELSE c.media_type END,
+                   COALESCE(CAST(c.stream_id AS TEXT), 'n:' || c.name)
+            FROM channels c
+            WHERE c.id = ?1 AND c.source_id IS NOT NULL
+            "#,
+            params![channel_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
+}
+
 /// The finished download of `channel`, if there is one. Looked up by the
-/// item's stable identity, never by the cached `channel_id`.
+/// item's stable identity, never by the cached `channel_id`. The identity is
+/// read from the catalog row: the rows the interface holds do not say
+/// whether they are an episode (`search` leaves `series_id` out).
 pub(crate) fn finished_for(conn: &Connection, channel: &Channel) -> Result<Option<Download>> {
-    let Some(source_id) = channel.source_id else {
-        return Ok(None);
+    let from_row = match channel.id {
+        Some(id) => row_identity(conn, id)?,
+        None => None,
     };
-    let (kind, item_key) = item_identity(channel);
+    let (source_id, kind, item_key) = match from_row {
+        Some(identity) => identity,
+        None => {
+            let Some(source_id) = channel.source_id else {
+                return Ok(None);
+            };
+            let (kind, item_key) = item_identity(channel);
+            (source_id, kind, item_key)
+        }
+    };
     Ok(find_by_item(conn, source_id, kind, &item_key)?.filter(|download| download.state == DONE))
 }
 

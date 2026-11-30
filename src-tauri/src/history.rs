@@ -319,6 +319,7 @@ fn channel_from_row(row: &Row) -> rusqlite::Result<Channel> {
         tv_archive: row.get("tv_archive")?,
         season_id: row.get("season_id")?,
         hidden: row.get("hidden")?,
+        season_number: None,
     })
 }
 

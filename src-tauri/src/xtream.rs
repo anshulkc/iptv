@@ -39,7 +39,7 @@ const GET_LIVE_STREAM_CATEGORIES: &str = "get_live_categories";
 const GET_VOD_CATEGORIES: &str = "get_vod_categories";
 const GET_EPG: &str = "get_simple_data_table";
 const LIVE_STREAM_EXTENSION: &str = "ts";
-const NO_SEASON_NUMBER: i64 = -9999;
+const NO_SEASON_NUMBER: i64 = sql::UNNUMBERED_SEASON;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct XtreamStream {
@@ -387,6 +387,7 @@ fn convert_xtream_live_to_channel(
         season_id: None,
         episode_num: None,
         hidden: Some(false),
+        season_number: None,
     })
 }
 
@@ -615,6 +616,7 @@ fn episode_to_channel(
         favorite: false,
         tv_archive: None,
         hidden: Some(false),
+        season_number: None,
     })
 }
 

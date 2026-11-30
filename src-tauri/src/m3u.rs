@@ -333,6 +333,7 @@ fn get_channel_from_lines(
         season_id: None,
         episode_num: None,
         hidden: Some(false),
+        season_number: None,
     };
     Ok(channel)
 }

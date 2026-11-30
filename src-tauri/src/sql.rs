@@ -1633,9 +1633,15 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     } else {
         ""
     };
+    // Episodes of a season also carry that season's number.
+    let season_column = if filters.season.is_some() {
+        ", (SELECT s.season_number FROM seasons s WHERE s.id = CHANNELS.season_id) AS season_number"
+    } else {
+        ""
+    };
     let mut sql_query = format!(
         r#"
-        SELECT * FROM CHANNELS {index_hint}
+        SELECT *{season_column} FROM CHANNELS {index_hint}
         WHERE ({})
         AND media_type IN ({})
         AND source_id IN ({})
@@ -1760,7 +1766,17 @@ fn season_row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite::Er
         url: None,
         episode_num: None,
         hidden: Some(false),
+        season_number: known_season_number(row.get("season_number")?),
     })
+}
+
+/// A season the provider gave no number is stored under this placeholder
+/// (`NO_SEASON_NUMBER` in xtream.rs).
+pub(crate) const UNNUMBERED_SEASON: i64 = -9999;
+
+/// The season number to show, None for the placeholder.
+fn known_season_number(season_number: Option<i64>) -> Option<i64> {
+    season_number.filter(|number| *number != UNNUMBERED_SEASON)
 }
 
 use crate::bulk_action_type;
@@ -2196,6 +2212,7 @@ fn row_to_group(row: &Row) -> std::result::Result<Channel, rusqlite::Error> {
         season_id: None,
         episode_num: None,
         hidden: row.get("hidden")?,
+        season_number: None,
     };
     Ok(channel)
 }
@@ -2217,6 +2234,10 @@ pub(crate) fn row_to_channel(row: &Row) -> std::result::Result<Channel, rusqlite
         tv_archive: row.get("tv_archive")?,
         season_id: row.get("season_id")?,
         hidden: row.get("hidden")?,
+        // Only the episode listing of a season selects this column.
+        season_number: known_season_number(
+            row.get::<_, Option<i64>>("season_number").ok().flatten(),
+        ),
     };
     Ok(channel)
 }
@@ -2787,6 +2808,7 @@ fn row_to_custom_channel(row: &Row) -> Result<CustomChannel, rusqlite::Error> {
             season_id: None,
             episode_num: None,
             hidden: Some(false),
+            season_number: None,
         },
         headers: Some(ChannelHttpHeaders {
             http_origin: row.get("http_origin")?,
@@ -3610,6 +3632,7 @@ pub(crate) mod test_sql {
             season_id: None,
             episode_num: None,
             hidden: Some(false),
+            season_number: None,
         }
     }
 
@@ -3656,6 +3679,138 @@ pub(crate) mod test_sql {
             sort: sort_type::PROVIDER,
             season: None,
         }
+    }
+
+    #[test]
+    fn season_and_episode_rows_carry_the_season_number() {
+        let _guard = db_test();
+        let source_id = test_source("season-number");
+        let series_id = 7_001_u64;
+        let season = |number: i64, name: &str| Season {
+            id: None,
+            name: name.to_string(),
+            season_number: number,
+            image: None,
+            series_id,
+            source_id,
+        };
+        // The second season is called something a parser could not read; the
+        // third was given no number by the provider.
+        let (first, second, unnumbered) = do_tx(|tx| {
+            tx.execute(
+                "DELETE FROM channels WHERE source_id = ?1",
+                params![source_id],
+            )?;
+            tx.execute(
+                "DELETE FROM seasons WHERE source_id = ?1",
+                params![source_id],
+            )?;
+            let first = insert_season(tx, season(1, "Season 1"))?;
+            let second = insert_season(tx, season(2, "Deuxième saison"))?;
+            let unnumbered = insert_season(tx, season(UNNUMBERED_SEASON, "Uncategorized"))?;
+            for (season_id, count) in [(first, 1), (second, 2), (unnumbered, 1)] {
+                for number in 1..=count {
+                    let mut episode = test_channel(
+                        &format!("S{season_id} Episode {number}"),
+                        &format!("http://example.invalid/series/{season_id}/{number}.mkv"),
+                        source_id,
+                        1,
+                    );
+                    episode.series_id = Some(series_id);
+                    episode.season_id = Some(season_id);
+                    episode.episode_num = Some(number);
+                    insert_channel(tx, episode)?;
+                }
+            }
+            insert_channel(
+                tx,
+                test_channel(
+                    "A plain film",
+                    "http://example.invalid/film.mkv",
+                    source_id,
+                    1,
+                ),
+            )?;
+            Ok((first, second, unnumbered))
+        })
+        .unwrap();
+
+        // seasons of a series: `search` with series_id and no season
+        let mut listing = filters(source_id, "");
+        listing.series_id = Some(series_id as i64);
+        let seasons = search(listing.clone()).unwrap();
+        let numbered: Vec<(i64, Option<i64>)> = seasons
+            .iter()
+            .map(|season| (season.id.unwrap(), season.season_number))
+            .collect();
+        // order unchanged: by the stored number, the placeholder first
+        assert_eq!(
+            numbered,
+            [(unnumbered, None), (first, Some(1)), (second, Some(2))]
+        );
+        let json = serde_json::to_value(&seasons[2]).unwrap();
+        assert_eq!(json["season_number"], 2);
+        assert_eq!(json["name"], "Deuxième saison");
+        assert!(
+            serde_json::to_value(&seasons[0])
+                .unwrap()
+                .get("season_number")
+                .is_none()
+        );
+
+        // episodes of a season: `search` with series_id and season
+        listing.season = Some(second);
+        let episodes = search(listing.clone()).unwrap();
+        assert_eq!(episodes.len(), 2);
+        assert!(
+            episodes
+                .iter()
+                .all(|episode| episode.season_number == Some(2))
+        );
+        assert_eq!(
+            episodes.iter().map(|e| e.episode_num).collect::<Vec<_>>(),
+            [Some(1), Some(2)]
+        );
+        let json = serde_json::to_value(&episodes[0]).unwrap();
+        assert_eq!(json["season_number"], 2);
+        assert_eq!(json["season_id"], second);
+        // unchanged: an episode row from `search` has no series_id
+        assert!(json.get("series_id").is_none());
+        listing.season = Some(unnumbered);
+        let episodes = search(listing).unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].season_number, None);
+
+        // every other listing is as before: the field is absent
+        let everything = search(filters(source_id, "")).unwrap();
+        assert!(!everything.is_empty());
+        for row in everything {
+            assert_eq!(row.season_number, None);
+            assert!(
+                serde_json::to_value(&row)
+                    .unwrap()
+                    .get("season_number")
+                    .is_none()
+            );
+        }
+        // and a row the interface sends back without the field still parses
+        let parsed: Channel = serde_json::from_str(
+            r#"{"id":1,"name":"x","url":null,"group":null,"image":null,"media_type":1,"favorite":false,"hidden":false}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.season_number, None);
+        do_tx(|tx| {
+            tx.execute(
+                "DELETE FROM channels WHERE source_id = ?1",
+                params![source_id],
+            )?;
+            tx.execute(
+                "DELETE FROM seasons WHERE source_id = ?1",
+                params![source_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     }
 
     fn names(filters: Filters) -> Vec<String> {
