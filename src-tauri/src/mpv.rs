@@ -85,15 +85,103 @@ const PLAYER_UI_ARGS: [&str; 6] = [
     "--osd-duration=1500",
 ];
 /// On-screen-controller options. Skipped when the user has their own osc.conf.
-const PLAYER_UI_OSC_OPTS: [&str; 5] = [
+const PLAYER_UI_OSC_OPTS: [&str; 4] = [
     "osc-layout=floating",
     "osc-hidetimeout=2000",
     "osc-timetotal=yes",
     "osc-idlescreen=no",
-    // The default left click cycles audio tracks, which on a single-track
-    // stream just switches the sound off. Open the track list instead.
-    "osc-audio_track_mbtn_left_command=script-binding select/select-aid",
 ];
+/// Every click or scroll on the on-screen audio button runs the bundled audio
+/// script. mpv's own commands for it can all end with no audio selected: left
+/// click, middle click and the wheel cycle through "no audio", and its track
+/// list deselects the track that is already playing.
+const PLAYER_UI_OSC_AUDIO_OPTS: [&str; 5] = [
+    "osc-audio_track_mbtn_left_command=script-binding open_tv_audio/select-audio",
+    "osc-audio_track_mbtn_mid_command=script-binding open_tv_audio/select-audio",
+    "osc-audio_track_mbtn_right_command=script-binding open_tv_audio/select-audio",
+    "osc-audio_track_wheel_down_command=script-binding open_tv_audio/next-audio",
+    "osc-audio_track_wheel_up_command=script-binding open_tv_audio/previous-audio",
+];
+const ARG_SCRIPT: &str = "--script=";
+/// The file name is what mpv derives the script name `open_tv_audio` from.
+const AUDIO_SCRIPT_FILE: &str = "open-tv-audio.lua";
+/// Audio track selection that can never leave playback silent: with one track
+/// it (re)selects that track, with several it offers only real tracks and
+/// picking the current one keeps it.
+const AUDIO_SCRIPT: &str = r#"local has_input, input = pcall(require, "mp.input")
+
+local function audio_tracks()
+    local tracks = {}
+    for _, track in ipairs(mp.get_property_native("track-list") or {}) do
+        if track.type == "audio" then
+            tracks[#tracks + 1] = track
+        end
+    end
+    return tracks
+end
+
+local function describe(track)
+    local parts = {}
+    if track.lang then parts[#parts + 1] = track.lang end
+    if track.title then parts[#parts + 1] = track.title end
+    if track.codec then parts[#parts + 1] = track.codec end
+    if track["demux-channel-count"] then
+        parts[#parts + 1] = track["demux-channel-count"] .. "ch"
+    end
+    if #parts == 0 then parts[1] = "track " .. track.id end
+    return table.concat(parts, " ")
+end
+
+local function use(track, note)
+    mp.set_property_native("aid", track.id)
+    mp.osd_message("Audio: " .. describe(track) .. (note or ""))
+end
+
+local function selected_index(tracks)
+    for index, track in ipairs(tracks) do
+        if track.selected then return index end
+    end
+    return 0
+end
+
+-- Steps to the next or previous real track; "no audio" is never a stop.
+local function cycle_audio(step)
+    local tracks = audio_tracks()
+    if #tracks == 0 then
+        mp.osd_message("No audio track")
+    elseif #tracks == 1 then
+        use(tracks[1], " (only track)")
+    else
+        local current = selected_index(tracks)
+        use(tracks[current == 0 and 1 or (current - 1 + step) % #tracks + 1])
+    end
+end
+
+local function select_audio()
+    local tracks = audio_tracks()
+    if #tracks < 2 or not (has_input and input.select) then
+        cycle_audio(1)
+        return
+    end
+    local current = selected_index(tracks)
+    local items = {}
+    for index, track in ipairs(tracks) do
+        items[index] = (index == current and "● " or "○ ") .. describe(track)
+    end
+    input.select({
+        prompt = "Select an audio track:",
+        items = items,
+        default_item = current > 0 and current or 1,
+        submit = function(index)
+            if tracks[index] then use(tracks[index]) end
+        end,
+    })
+end
+
+mp.add_key_binding(nil, "select-audio", select_audio)
+mp.add_key_binding(nil, "next-audio", function() cycle_audio(1) end)
+mp.add_key_binding(nil, "previous-audio", function() cycle_audio(-1) end)
+"#;
 /// A live stream has no meaningful seek range to draw.
 const PLAYER_UI_OSC_LIVE_OPT: &str = "osc-seekrangestyle=none";
 /// The on-screen-controller's own default, for when a live channel is followed
@@ -390,6 +478,8 @@ struct PlayArgsInput<'a> {
     ytdlp_path: Option<String>,
     /// True when the user's mpv config dir has script-opts/osc.conf.
     has_user_osc_conf: bool,
+    /// Path of the bundled audio script, when it could be written.
+    audio_script: Option<String>,
     /// User supplied mpv parameters, already split. Always emitted last.
     extra_params: Vec<String>,
 }
@@ -435,6 +525,7 @@ fn get_play_plan(
         record_path,
         ytdlp_path,
         has_user_osc_conf: user_has_osc_conf(),
+        audio_script: write_audio_script(),
         extra_params,
     })
 }
@@ -512,6 +603,7 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         record_path,
         ytdlp_path,
         has_user_osc_conf,
+        audio_script,
         extra_params,
     } = input;
     let is_live = channel.media_type == media_type::LIVESTREAM;
@@ -582,6 +674,15 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
                     .iter()
                     .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}")),
             );
+            // Without the script the button keeps mpv's own commands.
+            if let Some(audio_script) = audio_script {
+                args.push(format!("{ARG_SCRIPT}{audio_script}"));
+                args.extend(
+                    PLAYER_UI_OSC_AUDIO_OPTS
+                        .iter()
+                        .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}")),
+                );
+            }
             if is_live {
                 plan.file_script_opts.push(PLAYER_UI_OSC_LIVE_OPT);
             } else {
@@ -590,6 +691,43 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         }
     }
     Ok(plan)
+}
+
+/// A per-user directory for the files handed to mpv: bundled scripts and the
+/// IPC socket.
+fn runtime_dir() -> Result<PathBuf> {
+    // Tests must not write into the real app's directories.
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join(format!("otv-test-{}-runtime", std::process::id()));
+    #[cfg(not(test))]
+    let dir = directories::ProjectDirs::from("dev", "fredol", "open-tv")
+        .context("can't find project folder")?
+        .cache_dir()
+        .to_owned();
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Writes the bundled audio script where mpv can load it. None when that is
+/// not possible; playback then goes on with mpv's default button behaviour.
+fn write_audio_script() -> Option<String> {
+    let written = runtime_dir().and_then(|dir| write_audio_script_to(&dir));
+    written
+        .map_err(|e| log::log(format!("audio script unavailable: {e:#}")))
+        .ok()
+}
+
+fn write_audio_script_to(dir: &Path) -> Result<String> {
+    let path = dir.join(AUDIO_SCRIPT_FILE);
+    // Rewritten only when missing or outdated, so a running mpv never sees
+    // a half-written file.
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(AUDIO_SCRIPT) {
+        std::fs::write(&path, AUDIO_SCRIPT)?;
+    }
+    Ok(path
+        .to_str()
+        .context("script path is not valid UTF-8")?
+        .to_string())
 }
 
 /// mpv's config directory, following mpv's own lookup order closely enough to
@@ -740,6 +878,7 @@ mod test_mpv {
             record_path: None,
             ytdlp_path: None,
             has_user_osc_conf: false,
+            audio_script: Some("/cache/open-tv-audio.lua".to_string()),
             extra_params: Vec::new(),
         }
     }
@@ -1148,5 +1287,79 @@ mod test_mpv {
         let movie = channel(media_type::MOVIE);
         let plan_movie = build_play_plan(input(&movie, &s, Some(&src))).unwrap();
         assert_eq!(plan_a.process_args, plan_movie.process_args);
+    }
+
+    #[test]
+    fn audio_button_always_runs_the_bundled_script() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let mut i = input(&c, &s, None);
+        i.extra_params = vec!["--scripts=mine.lua".to_string()];
+        let plan = build_play_plan(i).unwrap();
+        let args = plan.cli_args();
+        assert!(has(&args, "--script=/cache/open-tv-audio.lua"));
+        for button in ["left", "mid", "right"] {
+            let opt = format!(
+                "--script-opts-append=osc-audio_track_mbtn_{button}_command=script-binding open_tv_audio/select-audio"
+            );
+            assert!(has(&args, &opt), "missing {button} click");
+        }
+        for (wheel, binding) in [("down", "next-audio"), ("up", "previous-audio")] {
+            let opt = format!(
+                "--script-opts-append=osc-audio_track_wheel_{wheel}_command=script-binding open_tv_audio/{binding}"
+            );
+            assert!(has(&args, &opt), "missing wheel {wheel}");
+            assert!(AUDIO_SCRIPT.contains(&format!(r#"mp.add_key_binding(nil, "{binding}""#)));
+        }
+        // nothing may point the button at commands that can deselect audio
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("select-aid") || a.contains("cycle audio"))
+        );
+        // part of the process args, so the warm standby loads it as well
+        assert!(has(&plan.process_args, "--script=/cache/open-tv-audio.lua"));
+        assert_eq!(args.last().unwrap(), "--scripts=mine.lua");
+        // the binding name must match the script name mpv derives from the file
+        assert_eq!(
+            AUDIO_SCRIPT_FILE.replace('-', "_").trim_end_matches(".lua"),
+            "open_tv_audio"
+        );
+        assert!(AUDIO_SCRIPT.contains(r#"mp.add_key_binding(nil, "select-audio""#));
+    }
+
+    #[test]
+    fn audio_button_is_left_alone_without_script_or_when_opted_out() {
+        let audio = |args: &[String]| {
+            args.iter()
+                .any(|a| a.contains("audio_track_mbtn") || a.starts_with(ARG_SCRIPT))
+        };
+        let (c, mut s) = (channel(media_type::LIVESTREAM), settings());
+        // the script could not be written: mpv's defaults, playback unaffected
+        let mut i = input(&c, &s, None);
+        i.audio_script = None;
+        let args = build_play_args(i).unwrap();
+        assert!(!audio(&args));
+        assert!(has(&args, "--script-opts-append=osc-layout=floating"));
+        // the user has their own osc.conf
+        let mut i = input(&c, &s, None);
+        i.has_user_osc_conf = true;
+        assert!(!audio(&build_play_args(i).unwrap()));
+        // player UI switched off
+        s.enable_player_ui = Some(false);
+        assert!(!audio(&build_play_args(input(&c, &s, None)).unwrap()));
+    }
+
+    #[test]
+    fn audio_script_is_written_once_and_refreshed_when_outdated() {
+        let dir = std::env::temp_dir().join(format!("otv-test-{}-audio", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_audio_script_to(&dir).unwrap();
+        assert!(path.ends_with(AUDIO_SCRIPT_FILE));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), AUDIO_SCRIPT);
+        std::fs::write(&path, "old version").unwrap();
+        write_audio_script_to(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), AUDIO_SCRIPT);
+        assert!(write_audio_script_to(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

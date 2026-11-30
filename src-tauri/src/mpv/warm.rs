@@ -16,16 +16,14 @@
 use super::ipc::{self, IpcClient, UserOption};
 use super::{
     ARG_MSG_LEVEL, FILE_OPTIONS, GRACEFUL_EXIT_TIMEOUT, MPV_PATH, OPT_RECORD,
-    OPT_SAVE_POSITION_ON_QUIT, PlayPlan, collect_output_tail, exit_result, run_player,
+    OPT_SAVE_POSITION_ON_QUIT, PlayPlan, collect_output_tail, exit_result, run_player, runtime_dir,
     stop_gracefully,
 };
 use crate::log::log;
 use anyhow::{Context, Result, anyhow, bail};
-#[cfg(not(test))]
-use directories::ProjectDirs;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex as StdMutex};
@@ -331,20 +329,6 @@ async fn heartbeat() {
     }
 }
 
-/// A per-user directory for the IPC socket and the watchdog script.
-fn runtime_dir() -> Result<PathBuf> {
-    // Tests must not write into the real app's directories.
-    #[cfg(test)]
-    let dir = std::env::temp_dir().join(format!("otv-test-{}-runtime", std::process::id()));
-    #[cfg(not(test))]
-    let dir = ProjectDirs::from("dev", "fredol", "open-tv")
-        .context("can't find project folder")?
-        .cache_dir()
-        .to_owned();
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 /// Starts an idle mpv with the process-level arguments in `signature` and
 /// connects to it. The process is killed again if any part of that fails.
 async fn spawn_standby(dir: &Path, signature: Vec<String>) -> Result<WarmPlayer> {
@@ -457,8 +441,9 @@ async fn connect(
 
 #[cfg(test)]
 mod test_warm {
-    use super::super::{OPT_TITLE, OPT_USER_AGENT};
+    use super::super::{OPT_TITLE, OPT_USER_AGENT, write_audio_script_to};
     use super::*;
+    use std::path::PathBuf;
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("otv-test-{}-{name}", std::process::id()));
@@ -683,6 +668,135 @@ mod test_warm {
         if let Some(standby) = STANDBY.lock().await.take() {
             standby.stop().await;
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A player with the bundled audio script loaded, playing `media`.
+    async fn audio_player(name: &str, media: &str) -> (WarmPlayer, PathBuf) {
+        let dir = test_dir(name);
+        let mut signature = signature();
+        signature.push(format!("--script={}", write_audio_script_to(&dir).unwrap()));
+        let mut player = spawn_standby(&dir, signature.clone()).await.unwrap();
+        let mut plan = plan(media, "Audio");
+        plan.process_args = signature;
+        player.load(&plan, &HashMap::new()).await.unwrap();
+        wait_until_playing(&mut player).await;
+        (player, dir)
+    }
+
+    /// What every click on the on-screen audio button runs.
+    async fn click_audio_button(player: &mut WarmPlayer) {
+        player
+            .ipc
+            .command(json!(["script-binding", "open_tv_audio/select-audio"]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    /// What scrolling over the on-screen audio button runs.
+    async fn scroll_audio_button(player: &mut WarmPlayer, binding: &str) {
+        player
+            .ipc
+            .command(json!([
+                "script-binding",
+                format!("open_tv_audio/{binding}")
+            ]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    async fn press(player: &mut WarmPlayer, key: &str) {
+        player.ipc.command(json!(["keypress", key])).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    async fn set_aid(player: &mut WarmPlayer, aid: Value) {
+        player
+            .ipc
+            .command(json!(["set_property", "aid", aid]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_audio_button_never_silences_a_single_track_stream() {
+        let (mut player, dir) = audio_player("audio1", &media()).await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // stock mpv would switch to "no audio" on the first click
+        for _ in 0..3 {
+            click_audio_button(&mut player).await;
+            assert_eq!(property(&mut player, "aid").await, json!(1));
+        }
+        // audio is off for whatever reason: a click brings it back
+        set_aid(&mut player, json!("no")).await;
+        assert_eq!(property(&mut player, "aid").await, json!(false));
+        click_audio_button(&mut player).await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // no selection list was opened that a later key press could act on
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // scrolling over the button cannot switch it off either
+        for binding in ["next-audio", "previous-audio", "next-audio"] {
+            scroll_audio_button(&mut player, binding).await;
+            assert_eq!(property(&mut player, "aid").await, json!(1));
+        }
+        set_aid(&mut player, json!("no")).await;
+        scroll_audio_button(&mut player, "previous-audio").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA_2AUDIO pointing at a local file with two audio tracks"]
+    async fn real_mpv_audio_button_lists_only_real_tracks() {
+        let media = std::env::var("MPV_TEST_MEDIA_2AUDIO").expect("MPV_TEST_MEDIA_2AUDIO not set");
+        let (mut player, dir) = audio_player("audio2", &media).await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // choosing the track that is already playing keeps it (mpv's own list
+        // would deselect it)
+        click_audio_button(&mut player).await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // choosing the other one switches
+        click_audio_button(&mut player).await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(2));
+        click_audio_button(&mut player).await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(2));
+        // the list has exactly the two tracks: one step past the last entry
+        // wraps or stays, but can never land on a "none" entry
+        click_audio_button(&mut player).await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_ne!(property(&mut player, "aid").await, json!(false));
+        // closing the list changes nothing
+        set_aid(&mut player, json!(2)).await;
+        click_audio_button(&mut player).await;
+        press(&mut player, "ESC").await;
+        assert_eq!(property(&mut player, "aid").await, json!(2));
+        // audio off: the list still only offers real tracks
+        set_aid(&mut player, json!("no")).await;
+        click_audio_button(&mut player).await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // scrolling steps through the real tracks only, in both directions
+        let mut seen = Vec::new();
+        for binding in ["next-audio", "next-audio", "next-audio", "previous-audio"] {
+            scroll_audio_button(&mut player, binding).await;
+            seen.push(property(&mut player, "aid").await);
+        }
+        assert_eq!(seen, [json!(2), json!(1), json!(2), json!(1)]);
+        set_aid(&mut player, json!("no")).await;
+        scroll_audio_button(&mut player, "next-audio").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
