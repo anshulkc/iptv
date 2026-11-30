@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, viewChild } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, viewChild } from "@angular/core";
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
@@ -16,6 +16,10 @@ import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collectio
 /** Path segment for "everything of this kind" and for the favourites. */
 const ALL = "all";
 const FAVOURITES = "fav";
+
+function kindFromParam(kind: string | null): MediaKind {
+  return isMediaKind(kind) ? kind : "live";
+}
 
 function kindOfRoute(route: ActivatedRoute): MediaKind {
   const kind = route.snapshot.paramMap.get("kind");
@@ -193,8 +197,8 @@ export class BrowseCategoriesComponent {
   imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
   template: `
     <ft-group [label]="title()" [sub]="countLine()">
-      <button ftNav k="bk" (click)="up()">← {{ kindLabel }} by category</button>
-      @if (letters && (total() ?? 0) > 60) {
+      <button ftNav k="bk" (click)="up()">← {{ kindLabel() }} by category</button>
+      @if ((total() ?? 0) > 60 && letters(); as letters) {
         <div class="ft-az" role="group" aria-label="Jump to a letter">
           @for (letter of letters; track letter) {
             <button type="button" data-f [attr.data-k]="'az' + letter" class="ft-kn" [disabled]="jumping()" (click)="jump(letter)">{{ letter }}</button>
@@ -222,10 +226,13 @@ export class BrowseItemsComponent {
   protected readonly prefs = inject(ViewPrefsService);
   private filters = inject(FiltersService);
 
-  protected readonly kind = kindOfRoute(this.route);
-  protected readonly kindLabel = KIND_LABEL[this.kind];
+  /** From the address; the same component serves /browse/live/… and /browse/movie/…, so it must follow it. */
+  protected readonly kind = toSignal(this.route.paramMap.pipe(map((params) => kindFromParam(params.get("kind")))), {
+    initialValue: kindFromParam(this.route.snapshot.paramMap.get("kind")),
+  });
+  protected readonly kindLabel = computed(() => KIND_LABEL[this.kind()]);
   /** Channels are always lines; films and series follow the remembered choice. */
-  protected readonly layout = computed(() => (this.kind === "live" ? "lines" : this.prefs.titleLayout()));
+  protected readonly layout = computed(() => (this.kind() === "live" ? "lines" : this.prefs.titleLayout()));
   private readonly param = toSignal(this.route.paramMap.pipe(map((params) => params.get("cat"))), {
     initialValue: this.route.snapshot.paramMap.get("cat"),
   });
@@ -237,27 +244,28 @@ export class BrowseItemsComponent {
   });
   /** A new selection gives a new loader, which restarts the list. */
   protected readonly loader = computed<RangeLoader>(() => {
+    const kind = this.kind();
     const selection = this.selection();
     const filters = this.filters.itemFilters();
-    return (offset, limit, includeTotal) => this.catalog.browseRange(this.kind, selection, offset, limit, includeTotal, filters);
+    return (offset, limit, includeTotal) => this.catalog.browseRange(kind, selection, offset, limit, includeTotal, filters);
   });
   private readonly categories = signal<Category[]>([]);
   protected readonly total = signal<number | null>(null);
   protected readonly narrowed = computed(() => this.filters.narrowed());
   protected readonly title = computed(() => {
     const selection = this.selection();
-    if (selection === "*") return `All ${KIND_WORD[this.kind]}`;
-    if (selection === "fav") return this.kind === "live" ? "Favourites" : "My list";
+    if (selection === "*") return `All ${KIND_WORD[this.kind()]}`;
+    if (selection === "fav") return this.kind() === "live" ? "Favourites" : "My list";
     return this.categories().find((c) => c.id === selection)?.name ?? "";
   });
   /** The real size of the list, however long. */
   protected readonly countLine = computed(() => {
     const total = this.total();
     if (total === null) return "";
-    return `${total.toLocaleString()} ${this.kind === "live" ? (total === 1 ? "entry" : "entries") : total === 1 ? "title" : "titles"}`;
+    return `${total.toLocaleString()} ${this.kind() === "live" ? (total === 1 ? "entry" : "entries") : total === 1 ? "title" : "titles"}`;
   });
   /** Films and series are listed by name, so a letter can be jumped to. */
-  protected readonly letters = this.kind === "live" ? null : "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+  protected readonly letters = computed(() => (this.kind() === "live" ? null : "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")));
   protected readonly jumping = signal(false);
   private readonly list = viewChild<VirtualCollectionComponent>("list");
 
@@ -266,7 +274,7 @@ export class BrowseItemsComponent {
     if (!total || this.jumping()) return;
     this.jumping.set(true);
     try {
-      const offset = await this.catalog.letterOffset(this.kind, this.selection(), letter, total, this.filters.itemFilters());
+      const offset = await this.catalog.letterOffset(this.kind(), this.selection(), letter, total, this.filters.itemFilters());
       this.list()?.scrollToIndex(offset);
     } catch (e) {
       console.error(e);
@@ -275,17 +283,22 @@ export class BrowseItemsComponent {
   }
 
   constructor() {
-    this.catalog.categories(this.kind).then(
-      (categories) => this.categories.set(categories),
-      (e) => console.error(e),
-    );
+    effect(() => {
+      const kind = this.kind();
+      untracked(() =>
+        this.catalog.categories(kind).then(
+          (categories) => this.categories.set(categories),
+          (e) => console.error(e),
+        ),
+      );
+    });
     // Posters need a wider column while this page shows them.
     effect(() => this.prefs.wide.set(this.layout() === "posters"));
     inject(DestroyRef).onDestroy(() => this.prefs.wide.set(false));
   }
 
   protected up() {
-    this.router.navigateByUrl(`/browse/${this.kind}`);
+    this.router.navigateByUrl(`/browse/${this.kind()}`);
   }
 }
 
