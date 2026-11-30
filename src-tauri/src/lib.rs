@@ -343,22 +343,27 @@ async fn get_xtream(source: Source) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn refresh_source(source: Source) -> Result<(), String> {
-    utils::refresh_source(source)
-        .await
-        .map_err(map_err_frontend)
+async fn refresh_source(source: Source, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    let result = utils::refresh_source(source).await;
+    // A refresh gives every catalog row a new id and points the downloads
+    // at the new rows: tell the interface, also after a partial failure.
+    downloads::engine::announce_all(&state).await;
+    result.map_err(map_err_frontend)
 }
 
 #[tauri::command]
-async fn refresh_all() -> Result<(), String> {
-    utils::refresh_all().await.map_err(map_err_frontend)
+async fn refresh_all(state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    let result = utils::refresh_all().await;
+    downloads::engine::announce_all(&state).await;
+    result.map_err(map_err_frontend)
 }
 
 #[tauri::command]
-async fn get_episodes(channel: Channel) -> Result<(), String> {
-    xtream::get_episodes(channel)
-        .await
-        .map_err(map_err_frontend)
+async fn get_episodes(channel: Channel, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    let result = xtream::get_episodes(channel).await;
+    // Fetched episode rows are new: their downloads now point at them.
+    downloads::engine::announce_all(&state).await;
+    result.map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -407,11 +412,13 @@ fn get_enabled_sources() -> Result<Vec<Source>, String> {
 async fn delete_source(id: i64, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
     // Unfinished downloads of the source go first, so nothing is still
     // transferring from it while its rows are deleted.
-    downloads::engine::remove_source(&state, id)
+    let result = downloads::engine::remove_source(&state, id)
         .await
         .and_then(|_| sql::delete_source(id))
-        .and_then(|_| history::delete_source_events(id))
-        .map_err(map_err_frontend)
+        .and_then(|_| history::delete_source_events(id));
+    // The finished downloads that are kept lost their catalog row and source.
+    downloads::engine::announce_all(&state).await;
+    result.map_err(map_err_frontend)
 }
 
 #[tauri::command]

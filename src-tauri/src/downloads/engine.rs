@@ -808,6 +808,20 @@ pub async fn remove_source(state: &State<'_, Mutex<AppState>>, source_id: i64) -
     Ok(())
 }
 
+/// Reports every download to the interface again. A source refresh, a
+/// series fetch and a source removal change `channel_id` (and `source_id`)
+/// of downloads directly in the database, outside the queue, so nothing else
+/// tells the interface which catalog rows its downloads belong to now.
+pub async fn announce_all(state: &State<'_, Mutex<AppState>>) {
+    let engine = engine(state).await;
+    match sql::get_conn().and_then(|conn| super::list(&conn)) {
+        Ok(downloads) => downloads
+            .iter()
+            .for_each(|download| engine.changed(download)),
+        Err(e) => log(format!("downloads: {e:#}")),
+    }
+}
+
 /// The finished download `id`, checked to still have its file. A download
 /// whose file is gone is marked `missing` and refused.
 pub async fn playable(state: &State<'_, Mutex<AppState>>, id: i64) -> Result<Download> {
