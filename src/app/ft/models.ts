@@ -66,6 +66,10 @@ export interface Item extends Channel {
   event?: EventInfo;
   /** A permanent live channel, as opposed to a stream that exists for one event. */
   always_on?: true;
+  /** Why the personalised event list has it (from list_events only). */
+  reason?: "team" | "family" | "history" | "country" | "big_event";
+  /** The team, family or country that reason is about, in the provider's spelling. */
+  reason_name?: string;
 }
 
 /** A scheduled event read from a live stream's name. Names arrive in capitals. */

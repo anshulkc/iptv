@@ -1,34 +1,34 @@
 <div class="ft-acts">
   @if (waiting()) {
-    <button type="button" data-f data-k="play" class="ft-act ft-act-pri" (click)="engage()">Open</button>
+    <button type="button" data-f data-k="play" class="ft-btn-pri" (click)="engage()">Open</button>
   } @else if (isSeries()) {
-    <button type="button" data-f data-k="play" class="ft-act ft-act-pri" [disabled]="!firstEpisode()" (click)="firstEpisode() && playEpisode(firstEpisode()!)">
+    <button type="button" data-f data-k="play" class="ft-btn-pri" [disabled]="!firstEpisode()" (click)="firstEpisode() && playEpisode(firstEpisode()!)">
       {{ firstEpisode() ? "Play first episode" : seasons().status === "error" || episodes().status === "error" ? "Play" : "Loading…" }}
     </button>
   } @else {
-    <button type="button" data-f data-k="play" class="ft-act ft-act-pri" (click)="play()">{{ isLive() ? "Watch" : "Play" }}</button>
+    <button type="button" data-f data-k="play" class="ft-btn-pri" (click)="play()">{{ primaryLabel() }}</button>
   }
   <button type="button" data-f data-k="dfav" class="ft-act" [attr.aria-pressed]="favorite()" (click)="favorites.toggle(item())">
-    {{ isLive() ? (favorite() ? "Favourite ✓" : "Add to favourites") : favorite() ? "In My list ✓" : "Add to My list" }}
+    {{ isLive() ? (favorite() ? "Favourite ✓" : "Favourite") : favorite() ? "My list ✓" : "My list" }}
   </button>
+  @for (action of more(); track action.id) {
+    <button type="button" data-f [attr.data-k]="'m-' + action.id" class="ft-act" [class.ft-act-warn]="action.warn" (click)="run(action)">{{ action.label }}</button>
+  }
   @if (!pane()) {
     <button type="button" data-f data-k="x" class="ft-act" (click)="close()">Close</button>
   }
 </div>
-@if (more().length) {
-  <div class="ft-acts ft-acts-more">
-    @for (action of more(); track action.id) {
-      <button type="button" data-f [attr.data-k]="'m-' + action.id" class="ft-act" [class.ft-act-warn]="action.warn" (click)="run(action)">{{ action.label }}</button>
-    }
-  </div>
-}
 
 @if (variants().length > 1) {
-  <div class="ft-lbl" id="version-label">{{ opened().event ? "Feed" : "Version" }}</div>
-  <div class="ft-opts" role="radiogroup" aria-labelledby="version-label">
+  <div class="ft-lbl" id="version-label">{{ opened().event ? "Feeds" : "Versions" }}</div>
+  <div class="ft-opts ft-opts-col" role="radiogroup" aria-labelledby="version-label">
     @for (variant of variants(); track variant.id) {
       <button type="button" role="radio" data-f [attr.data-k]="'v' + variant.id" class="ft-pick" [attr.aria-checked]="variant.id === item().id" (click)="chooseVariant(variant)">
-        {{ variantLabel(variant) }}
+        <u></u>
+        <span>{{ variantLabel(variant) }}</span>
+        @for (chip of variantChips(variant); track chip) {
+          <span class="ft-q">{{ chip }}</span>
+        }
         @if (variantNote(variant)) {
           <small>{{ variantNote(variant) }}</small>
         }

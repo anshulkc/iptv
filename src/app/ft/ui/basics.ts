@@ -12,7 +12,12 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from "@an
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (label()) {
-      <div class="ft-gl">{{ label() }}</div>
+      <div class="ft-gl">
+        {{ label() }}
+        @if (sub()) {
+          <small>{{ sub() }}</small>
+        }
+      </div>
     }
     <ng-content />
   `,
@@ -20,6 +25,8 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from "@an
 })
 export class GroupComponent {
   readonly label = input("");
+  /** A quiet second line under the label: "4 found", "Sunday evening". */
+  readonly sub = input("");
 }
 
 /** Placeholder lines while a list loads. */
@@ -28,7 +35,7 @@ export class GroupComponent {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @for (_ of slots(); track $index) {
-      <div class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-lb"><span class="ft-skeleton-text"></span><span class="ft-skeleton-text ft-skeleton-short"></span></span></div>
+      <div class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-tx"><span class="ft-skeleton-text"></span><span class="ft-skeleton-text ft-skeleton-short"></span></span></div>
     }
   `,
   host: { class: "block", "aria-hidden": "true" },

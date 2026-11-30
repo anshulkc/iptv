@@ -4,6 +4,7 @@ import { CatalogService, Facets } from "../data/catalog.service";
 import { MEDIA_KINDS, MediaKind } from "../models";
 import { SearchService } from "../search/search.service";
 import { tidyCategory } from "../ui/describe";
+import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "./filters.service";
 
 const KIND_CHIP: Record<MediaKind, string> = { live: "Live", movie: "Films", series: "Series" };
@@ -15,7 +16,15 @@ interface Chip {
   key: string;
   label: string;
   on: boolean;
+  /** Marked with the live dot. */
+  live?: boolean;
   toggle: () => void;
+}
+
+interface ChipGroup {
+  /** "Country", "Category", "Quality"; empty for the first, unlabelled chips. */
+  label: string;
+  chips: Chip[];
 }
 
 /**
@@ -27,29 +36,42 @@ interface Chip {
   selector: "ft-filters",
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="ft-chips" role="group" aria-label="Kind">
+    <div class="ft-kinds" role="group" aria-label="Kind">
       @for (chip of kinds(); track chip.key) {
-        <button type="button" data-f [attr.data-k]="'fk' + chip.key" class="ft-chip" [attr.aria-pressed]="chip.on" (click)="chip.toggle()">
+        <button type="button" data-f [attr.data-k]="'fk' + chip.key" class="ft-kn" [attr.aria-pressed]="chip.on" (click)="chip.toggle()">
           {{ chip.label }}
           @if (chip.count != null) {
             <small>{{ chip.count.toLocaleString() }}</small>
           }
         </button>
       }
+      @if (filters.kind() === "movie" || filters.kind() === "series") {
+        <span class="ft-vw" role="group" aria-label="How the list is drawn">
+          @for (view of views; track view.id) {
+            <button type="button" data-f [attr.data-k]="'view' + view.id" class="ft-kn" [attr.aria-pressed]="prefs.titleLayout() === view.id" (click)="prefs.setTitleLayout(view.id)">
+              {{ view.label }}
+            </button>
+          }
+        </span>
+      }
     </div>
     @if (narrowing().length) {
-      <div class="ft-chips" role="group" aria-label="Narrow down">
-        @for (chip of narrowing(); track chip.key) {
-          <button type="button" data-f [attr.data-k]="'fn' + chip.key" class="ft-chip" [class.ft-chip-on]="chip.on" [attr.aria-pressed]="chip.on" (click)="chip.toggle()">
-            {{ chip.label }}
-            @if (chip.on) {
-              <span class="ft-chip-x" aria-hidden="true">×</span>
-              <span class="sr-only">, remove</span>
-            }
-          </button>
+      <div class="ft-nar" role="group" aria-label="Narrow down">
+        @for (group of narrowing(); track group.label) {
+          @if (group.label) {
+            <em>{{ group.label }}</em>
+          }
+          @for (chip of group.chips; track chip.key) {
+            <button type="button" data-f [attr.data-k]="'fn' + chip.key" class="ft-fc" [class.ft-fc-live]="chip.live" [attr.aria-pressed]="chip.on" (click)="chip.toggle()">
+              {{ chip.label }}
+              @if (chip.on) {
+                <span class="sr-only">, remove</span>
+              }
+            </button>
+          }
         }
         @if (filters.narrowed()) {
-          <button type="button" data-f data-k="fclear" class="ft-chip ft-chip-plain" (click)="filters.clear()">Clear</button>
+          <button type="button" data-f data-k="fclear" class="ft-fc ft-fc-plain" (click)="filters.clear()">Clear</button>
         }
       </div>
     }
@@ -60,6 +82,11 @@ export class FiltersComponent {
   protected filters = inject(FiltersService);
   private search = inject(SearchService);
   private catalog = inject(CatalogService);
+  protected prefs = inject(ViewPrefsService);
+  protected readonly views = [
+    { id: "posters" as const, label: "Posters" },
+    { id: "lines" as const, label: "Lines" },
+  ];
   private guard = new LatestGuard();
 
   private readonly facets = signal<Facets | null>(null);
@@ -81,36 +108,36 @@ export class FiltersComponent {
     ];
   });
 
-  /** The second row: chosen chips first, then what else the list could be narrowed by. */
-  protected readonly narrowing = computed<Chip[]>(() => {
+  /** The second row, by sort; within each, chosen chips come first. */
+  protected readonly narrowing = computed<ChipGroup[]>(() => {
     const kind = this.filters.kind();
     if (!kind) return [];
     const facets = this.facets();
-    const chips: Chip[] = [];
+    const groups: ChipGroup[] = [];
+    const chosenFirst = (chips: Chip[]) => [...chips.filter((chip) => chip.on), ...chips.filter((chip) => !chip.on)];
     if (kind === "live") {
-      chips.push({ key: "live", label: "Live events now", on: this.filters.liveNow(), toggle: () => this.filters.toggleLiveNow() });
-    } else if (facets?.has4k || this.filters.uhd()) {
-      chips.push({ key: "uhd", label: "4K only", on: this.filters.uhd(), toggle: () => this.filters.toggleUhd() });
-    }
-    if (kind === "live") {
+      groups.push({ label: "", chips: [{ key: "live", label: "Live events now", live: true, on: this.filters.liveNow(), toggle: () => this.filters.toggleLiveNow() }] });
       const chosen = this.filters.prefixes();
       const offered = (facets?.prefixes ?? []).filter((prefix) => !chosen.includes(prefix)).slice(0, PREFIX_CHOICES);
-      for (const prefix of [...chosen, ...offered]) {
-        chips.push({ key: "p" + prefix, label: prefix, on: chosen.includes(prefix), toggle: () => this.filters.togglePrefix(prefix) });
-      }
+      const countries = [...chosen, ...offered].map((prefix) => ({ key: "p" + prefix, label: prefix, on: chosen.includes(prefix), toggle: () => this.filters.togglePrefix(prefix) }));
+      if (countries.length) groups.push({ label: "Country", chips: countries });
     }
     const category = this.filters.category();
     const names = this.catalog.categoryNames();
     const drop = kind !== "live";
+    const categories: Chip[] = [];
     if (typeof category === "number") {
       const name = facets?.categories.find((c) => c.id === category)?.name ?? names.get(category);
-      chips.push({ key: "c" + category, label: tidyCategory(name, drop) || "Category", on: true, toggle: () => this.filters.setCategory(null) });
+      categories.push({ key: "c" + category, label: tidyCategory(name, drop) || "Category", on: true, toggle: () => this.filters.setCategory(null) });
     }
     for (const entry of (facets?.categories ?? []).filter((c) => c.id !== category).slice(0, CATEGORY_CHOICES)) {
-      chips.push({ key: "c" + entry.id, label: tidyCategory(entry.name, drop), on: false, toggle: () => this.filters.setCategory(entry.id) });
+      categories.push({ key: "c" + entry.id, label: tidyCategory(entry.name, drop), on: false, toggle: () => this.filters.setCategory(entry.id) });
     }
-    // Chosen first, in the order above.
-    return [...chips.filter((chip) => chip.on), ...chips.filter((chip) => !chip.on)];
+    if (categories.length) groups.push({ label: "Category", chips: chosenFirst(categories) });
+    if (kind !== "live" && (facets?.has4k || this.filters.uhd())) {
+      groups.push({ label: "Quality", chips: [{ key: "uhd", label: "4K only", on: this.filters.uhd(), toggle: () => this.filters.toggleUhd() }] });
+    }
+    return groups;
   });
 
   constructor() {

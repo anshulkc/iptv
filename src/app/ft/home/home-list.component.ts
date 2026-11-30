@@ -9,7 +9,7 @@ import { PaneService } from "../pane/pane.service";
 import { PlayerService } from "../player/player.service";
 import { SearchService } from "../search/search.service";
 import { CardsComponent, CollectionComponent, CollectionItem, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
-import { nextEventChange, tidyCategory } from "../ui/describe";
+import { familyLabel, nextEventChange, tidyCategory } from "../ui/describe";
 import { NavLineComponent } from "../ui/items";
 import { progressLine } from "./progress-line";
 
@@ -19,6 +19,15 @@ interface GroupView {
   items: CollectionItem[];
   /** Drawn as cards rather than lines. */
   cards?: boolean;
+  /** A quiet second line under the label. */
+  sub?: string;
+}
+
+/** "Sunday evening": when the habits shown were formed. */
+function partOfWeek(now: Date): string {
+  const hour = now.getHours();
+  const part = hour < 5 ? "night" : hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+  return `${now.toLocaleDateString(undefined, { weekday: "long" })} ${part}`;
 }
 
 type State = { status: "loading" } | { status: "error" } | { status: "ready"; rows: HomeRow[] };
@@ -74,14 +83,15 @@ export class HomeListComponent {
           (continueRow?.channels ?? []).map((item: Item, at) => ({
             item,
             meta: progressLine(continueRow?.progress?.[at], now).text,
+            percent: progressLine(continueRow?.progress?.[at], now).percent,
             history: true,
           })),
           FT_OPTIONS.home.continue,
         ),
       },
       // Events on air and starting soon; an event is never held back for being listed above.
-      { key: "e", label: "Live now", items: live.map((item) => ({ item })) },
-      { key: "u", label: "Usual at this hour", items: take(plain(row("usual")), FT_OPTIONS.home.usual) },
+      { key: "e", label: "Live now", sub: "events", items: live.map((item) => ({ item })) },
+      { key: "u", label: "Usual at this hour", sub: partOfWeek(now), items: take(plain(row("usual")), FT_OPTIONS.home.usual) },
       { key: "f", label: "Favourites", cards: true, items: take(plain(row("favorites")), FT_OPTIONS.home.favourites) },
     ];
     return groups.filter((group) => group.items.length > 0);
@@ -90,6 +100,9 @@ export class HomeListComponent {
   /** Events on air and starting soon. */
   private readonly live = signal<Item[]>([]);
   protected readonly liveTotal = signal(0);
+  /** The families with most events on air, as ways into the event list. */
+  protected readonly families = signal<{ name: string; label: string }[]>([]);
+  protected readonly entryLabels: Record<MediaKind, string> = { live: "Channels and events", movie: "Films", series: "Series" };
   private liveTimer?: ReturnType<typeof setTimeout>;
   /** The largest categories of each kind, as ways in. */
   protected readonly top = signal<Partial<Record<MediaKind, { id: number; label: string }[]>>>({});
@@ -97,9 +110,16 @@ export class HomeListComponent {
   private async loadLive() {
     clearTimeout(this.liveTimer);
     try {
-      const { items, total } = await this.catalog.liveNow(FT_OPTIONS.home.liveNow, FT_OPTIONS.home.liveNowHours);
+      const { items, total, families } = await this.catalog.liveNow(FT_OPTIONS.home.liveNow, FT_OPTIONS.home.liveNowHours);
       this.live.set(items);
       this.liveTotal.set(total);
+      this.families.set(
+        [...families]
+          .filter((family) => family.live > 0)
+          .sort((a, b) => b.live - a.live)
+          .slice(0, FT_OPTIONS.home.families)
+          .map((family) => ({ name: family.name, label: `${familyLabel(family.name)} · ${family.live} live` })),
+      );
       // Asked again when one of them starts or ends, and every ten minutes for new ones.
       const now = Date.now() / 1000;
       const changes = items.map((item) => nextEventChange(item.event, now)).filter((t): t is number => t != null);
@@ -182,11 +202,15 @@ export class HomeListComponent {
   }
 
   protected browse(kind: MediaKind) {
-    this.router.navigateByUrl(`/browse/${kind}`);
+    this.router.navigateByUrl(`/browse/${kind}/all`);
   }
 
-  protected openLive() {
-    this.router.navigateByUrl("/browse/live/all?ev=live");
+  protected openEvents(family?: string) {
+    this.router.navigate(["/events"], { queryParams: family ? { f: family } : {} });
+  }
+
+  protected openCategories(kind: MediaKind) {
+    this.router.navigateByUrl(`/browse/${kind}`);
   }
 
   protected openCategory(kind: MediaKind, id: number) {

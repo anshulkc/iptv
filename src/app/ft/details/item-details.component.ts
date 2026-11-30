@@ -151,11 +151,21 @@ export class ItemDetailsComponent {
     return variant.variant_label?.trim() || "Standard";
   }
 
-  /** The small print beside a feed: its slot and quality. */
+  /** The small print beside a feed: its slot. */
   protected variantNote(variant: Item): string {
-    if (!variant.event) return "";
-    return [tidyCase(variant.event.slot), ...(variant.quality ?? [])].filter(Boolean).join(" · ");
+    return variant.event ? tidyCase(variant.event.slot) : "";
   }
+
+  protected variantChips(variant: Item): string[] {
+    return variant.event ? (variant.quality ?? []) : [];
+  }
+
+  /** "Watch", "Watch · LA Clippers In-arena" when an event has several feeds, "Play". */
+  protected readonly primaryLabel = computed(() => {
+    if (!this.isLive()) return "Play";
+    const item = this.item();
+    return item.event && this.variants().length > 1 ? `Watch · ${feedName(item.event)}` : "Watch";
+  });
 
   protected retry() {
     if (this.seasons().status === "error") this.loadSeasons(this.item());

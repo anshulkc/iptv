@@ -10,7 +10,7 @@ import { CatalogService } from "../data/catalog.service";
 import { Item, displayName, kindOf } from "../models";
 import { NowService } from "../now.service";
 import { PaneService } from "../pane/pane.service";
-import { describe, titleOf } from "./describe";
+import { describe, slotPlate, titleOf } from "./describe";
 import { HlComponent } from "./hl.component";
 
 /**
@@ -21,9 +21,10 @@ import { HlComponent } from "./hl.component";
  */
 
 /**
- * The artwork at the start of a line: a channel's logo on a neutral plate
- * (so transparent logos read), or a film's poster. Without an image it
- * shows the name's initials, set in the title face.
+ * An item's artwork: a film's poster, or a channel's logo on a plate (so
+ * transparent logos read). Without an image it still looks intended: a
+ * channel shows a two-letter mark, an event its slot ("NBA" over "09"), a
+ * film or series its title set small on the plate.
  */
 @Component({
   selector: "ft-thumb",
@@ -31,25 +32,41 @@ import { HlComponent } from "./hl.component";
   template: `
     @if (src(); as url) {
       <img [src]="url" alt="" loading="lazy" decoding="async" (error)="onError()" />
+    } @else if (plate(); as plate) {
+      <span class="ft-th-slot" aria-hidden="true"><b>{{ plate.family }}</b><i>{{ plate.number }}</i></span>
+    } @else if (live()) {
+      <span class="ft-th-mark" aria-hidden="true">{{ letters() }}</span>
     } @else {
-      <span aria-hidden="true">{{ letters() }}</span>
+      <span class="ft-th-title" aria-hidden="true">{{ title() }}</span>
     }
   `,
-  host: { class: "ft-th", "[class.ft-th-ident]": "live()", "[class.ft-th-none]": "!src()", "[class.ft-th-large]": "large()" },
+  host: {
+    class: "ft-th",
+    "[class.ft-th-sq]": "live() && !tall()",
+    "[class.ft-th-logo]": "live()",
+    "[class.ft-th-none]": "!src()",
+    "[class.ft-th-large]": "large()",
+  },
 })
 export class ThumbComponent {
   readonly item = input.required<Item>();
   /** For the preview pane: drawn large, from a larger image. */
   readonly large = input(false);
+  /** For cards: a channel takes the poster's shape too, its logo centred on the plate. */
+  readonly tall = input(false);
   protected readonly live = computed(() => kindOf(this.item()) === "live");
-  /** Two letters for a channel's plate, one for a poster. */
-  protected readonly letters = computed(() => nameInitials(titleOf(this.item())).slice(0, this.live() ? 2 : 1));
+  protected readonly title = computed(() => titleOf(this.item()));
+  protected readonly letters = computed(() => nameInitials(this.title()).slice(0, 2));
+  protected readonly plate = computed(() => {
+    const slot = this.item().event?.slot;
+    return slot ? slotPlate(slot) : null;
+  });
   /** 0: resized URL, 1: the provider's own URL, 2: no image. Starts over for a new image. */
   private readonly stage = linkedSignal({ source: () => this.item().image, computation: () => 0 });
   protected readonly src = computed(() => {
     const original = this.item().image?.trim() || undefined;
     if (!original || this.stage() >= 2) return undefined;
-    const resized = tileImageUrl(original, this.large() ? TMDB_POSTER_SIZE : TMDB_TILE_SIZE);
+    const resized = tileImageUrl(original, this.large() || this.tall() ? TMDB_POSTER_SIZE : TMDB_TILE_SIZE);
     if (this.stage() === 0) return resized;
     return resized === original ? undefined : original;
   });
@@ -83,25 +100,25 @@ export class ThumbComponent {
       (click)="activation.activate(item(), key())"
     >
       <ft-thumb [item]="item()" />
-      <span class="ft-lb">
-        <span class="ft-l1">
-          <span class="ft-tt"><ft-hl [text]="info().title" /></span>
-          @if (change() || meta()) {
-            <span class="ft-mm">{{ change() ? (change() === "hidden" ? "Hidden" : "Shown again") : meta() }}</span>
-          }
-        </span>
-        <span class="ft-l2">
-          <span class="ft-kd" [attr.data-kind]="info().marker">{{ info().marker }}</span>
+      <span class="ft-tx">
+        <span class="ft-tt"><ft-hl [text]="info().title" /></span>
+        <span class="ft-r2">
           @if (info().status?.text; as status) {
-            <span class="ft-st" [attr.data-state]="info().status!.state">{{ status }}</span>
+            <span class="ft-st" [attr.data-tone]="info().status!.tone">{{ status }}</span>
           }
-          @for (fact of info().facts; track $index) {
-            <span class="ft-fa">{{ fact }}</span>
+          @if (row()) {
+            <span class="ft-x">{{ row() }}</span>
           }
           @for (chip of info().chips; track chip) {
             <span class="ft-q">{{ chip }}</span>
           }
         </span>
+      </span>
+      <span class="ft-rt">
+        <span class="ft-kd" [attr.data-kind]="info().marker"><i></i>{{ info().marker }}</span>
+        @if (info().note) {
+          <span>{{ info().note }}</span>
+        }
       </span>
     </button>
     @if (panel(); as open) {
@@ -135,7 +152,7 @@ export class LineComponent {
   readonly item = input.required<Item>();
   /** Focus key prefix; with the item's id it must be unique on the page. */
   readonly k = input.required<string>();
-  /** Text for the right-hand side, instead of the item's own facts. */
+  /** Said first in the second row: why it is listed ("Following Warriors"), or where it was left. */
   readonly meta = input("");
   /** The best match of a search: Enter in the search line activates it. */
   readonly top = input(false);
@@ -153,6 +170,14 @@ export class LineComponent {
     const item = this.item();
     const now = item.event ? this.clock.now() : 0;
     return describe(item, now, this.catalog.categoryNames().get(item.group_id ?? -1));
+  });
+  /** The second row's text: why it is listed, then its facts. */
+  protected readonly row = computed(() => {
+    const change = this.change();
+    const parts = [change ? (change === "hidden" ? "Hidden" : "Shown again") : "", this.meta(), ...this.info().facts].filter(Boolean);
+    if (this.info().reason) parts.push(this.info().reason!);
+    const text = parts.join(" · ");
+    return text && this.info().status?.text ? "· " + text : text;
   });
   /** Films and series expand on Enter; a channel plays, and expands only from its menu. */
   protected readonly expandable = computed(() => kindOf(this.item()) !== "live" || !!this.panel());
@@ -198,11 +223,11 @@ export class NavLineComponent {
 @Component({
   selector: "ft-poster",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [HlComponent],
+  imports: [HlComponent, ThumbComponent],
   template: `
     <button
       type="button"
-      class="ft-poster"
+      class="ft-cd"
       [class.ft-gone]="library.changeOf(item()) === 'hidden'"
       [class.ft-cur]="previewed()"
       data-f
@@ -211,24 +236,18 @@ export class NavLineComponent {
       [attr.aria-expanded]="open()"
       (click)="activation.activate(item(), key())"
     >
-      <span class="ft-poster-art" [class.ft-poster-logo]="live()">
-        @if (src(); as url) {
-          <img [src]="url" alt="" loading="lazy" decoding="async" (error)="onError()" />
-        } @else {
-          <span aria-hidden="true">{{ name() }}</span>
-        }
-      </span>
-      <span class="ft-poster-title"><ft-hl [text]="name()" /></span>
-      <span class="ft-poster-meta">
-        @if (marked()) {
-          <span class="ft-kd">{{ info().marker }}</span>
-        }
+      <ft-thumb [item]="item()" [tall]="true" />
+      <span class="ft-ct"><ft-hl [text]="name()" /></span>
+      <span class="ft-cs">
         @if (info().status?.text; as status) {
-          <span class="ft-st" [attr.data-state]="info().status!.state">{{ status }}</span>
+          <span class="ft-st" [attr.data-tone]="info().status!.tone">{{ status }}</span>
         } @else {
           {{ meta() || facts() }}
         }
       </span>
+      @if (percent(); as done) {
+        <span class="ft-pb"><i [style.width.%]="done"></i></span>
+      }
     </button>
   `,
   host: { class: "block min-w-0", "(contextmenu)": "openMenu($event)", "(focusin)": "preview()", "(mouseenter)": "preview(true)" },
@@ -254,8 +273,8 @@ export class PosterComponent {
   readonly meta = input("");
   /** Listed because it was watched. */
   readonly history = input(false);
-  /** Say what kind of thing it is, for rows that mix kinds. */
-  readonly marked = input(false);
+  /** How far through it was left, 1 to 100: drawn as a rule under the card. */
+  readonly percent = input<number | null>(null);
   private catalog = inject(CatalogService);
   private clock = inject(NowService);
 
@@ -269,55 +288,8 @@ export class PosterComponent {
   /** The first telling fact: a film's year, a channel's place. */
   protected readonly facts = computed(() => this.info().facts[0] ?? "");
   protected readonly open = computed(() => this.details.open()?.key === this.key());
-  /** 0: resized URL, 1: the provider's own URL, 2: no image. Starts over for a new image. */
-  private readonly stage = linkedSignal({ source: () => this.item().image, computation: () => 0 });
-  protected readonly src = computed(() => {
-    const original = this.item().image?.trim() || undefined;
-    if (!original || this.stage() >= 2) return undefined;
-    const resized = tileImageUrl(original, TMDB_POSTER_SIZE);
-    if (this.stage() === 0) return resized;
-    return resized === original ? undefined : original;
-  });
-
-  protected onError() {
-    this.stage.update((stage) => stage + 1);
-  }
-
   protected openMenu(event: MouseEvent) {
     event.preventDefault();
     this.menu.open(this.item(), this.element.nativeElement, event, { history: this.history() });
   }
 }
-
-/**
- * The small "Lines / Posters" choice above a list of films or series.
- * Usage: <ft-layout-switch [layout]="layout()" (layoutChange)="set($event)" />
- */
-@Component({
-  selector: "ft-layout-switch",
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    @for (option of options; track option.id) {
-      <button
-        type="button"
-        data-f
-        [attr.data-k]="'view' + option.id"
-        class="ft-pick"
-        [attr.aria-pressed]="layout() === option.id"
-        (click)="layoutChange.emit(option.id)"
-      >
-        {{ option.label }}
-      </button>
-    }
-  `,
-  host: { class: "ft-switch", role: "group", "aria-label": "How the list is drawn" },
-})
-export class LayoutSwitchComponent {
-  readonly layout = input.required<"lines" | "posters">();
-  readonly layoutChange = output<"lines" | "posters">();
-  protected readonly options = [
-    { id: "lines" as const, label: "Lines" },
-    { id: "posters" as const, label: "Posters" },
-  ];
-}
-

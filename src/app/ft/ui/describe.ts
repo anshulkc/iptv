@@ -13,6 +13,8 @@ export type EventState = EventInfo["state"];
 
 export interface Status {
   state: EventState;
+  /** How it is drawn: on air (the warm colour), about to start (bold ink), plain, or stepped back. */
+  tone: "live" | "soon" | "plain" | "muted";
   /** "Live now · started 8:30 PM", "Starts in 25 min", "Today 8:30 PM", "Ended", "No event". Empty when nothing is known. */
   text: string;
 }
@@ -24,6 +26,12 @@ export interface Description {
   status?: Status;
   /** Short facts for the second row, most telling first. */
   facts: string[];
+  /** Under the kind marker: "3 feeds", "2 versions". */
+  note: string;
+  /** Why a personalised list has it: "Following Warriors", "Several feeds". */
+  reason?: string;
+  /** Event plates: the slot's family and number, "NBA" and "09". */
+  plate?: { family: string; number: string };
   /** Quality tags, drawn as small chips: "FHD", "4K". */
   chips: string[];
   /** Ended events and empty slots step back. */
@@ -107,24 +115,43 @@ export function eventStatus(event: EventInfo, now: number): Status {
   const start = event.starts_at;
   switch (state) {
     case "live":
-      return { state, text: start != null ? `Live now · started ${clock(start)}` : "Live now" };
+      return { state, tone: "live", text: start != null ? `Live now · started ${clock(start)}` : "Live now" };
     case "upcoming": {
       const minutes = Math.ceil((start! - now) / 60);
-      if (minutes <= 60) return { state, text: `Starts in ${Math.max(1, minutes)} min` };
+      if (minutes <= 60) return { state, tone: "soon", text: `Starts in ${Math.max(1, minutes)} min` };
       const days = daysFromToday(start!, now);
-      if (days === 0) return { state, text: `Today ${clock(start!)}` };
-      if (days === 1) return { state, text: `Tomorrow ${clock(start!)}` };
+      if (days === 0) return { state, tone: "plain", text: `Today ${clock(start!)}` };
+      if (days === 1) return { state, tone: "plain", text: `Tomorrow ${clock(start!)}` };
       // A date guessed from a bare time is not shown as a fact.
-      if (event.date_inferred) return { state, text: clock(start!) };
+      if (event.date_inferred) return { state, tone: "plain", text: clock(start!) };
       const date = new Date(start! * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
-      return { state, text: `${date} · ${clock(start!)}` };
+      return { state, tone: "plain", text: `${date} · ${clock(start!)}` };
     }
     case "ended":
-      return { state, text: "Ended" };
+      return { state, tone: "muted", text: "Ended" };
     case "empty":
-      return { state, text: "No event" };
+      return { state, tone: "muted", text: "No event scheduled" };
     default:
-      return { state, text: "" };
+      return { state, tone: "plain", text: "" };
+  }
+}
+
+/** Why the personalised event list shows an item, in words. Never "popular". */
+export function reasonText(item: Item): string {
+  const name = item.reason_name ? tidyCase(item.reason_name) : "";
+  switch (item.reason) {
+    case "team":
+      return name ? `Following ${name}` : "";
+    case "family":
+      return name ? familyLabel(item.reason_name!) : "";
+    case "history":
+      return name ? `You watch ${name}` : "";
+    case "country":
+      return name;
+    case "big_event":
+      return "Several feeds";
+    default:
+      return "";
   }
 }
 
@@ -134,9 +161,16 @@ export function nextEventChange(event: EventInfo | undefined, now: number): numb
   return [event.starts_at, event.ends_at_estimate].filter((t): t is number => t != null && t > now).sort((a, b) => a - b)[0];
 }
 
-/** "Main broadcast", or the feed's note tidied: "LA Clippers In-arena". */
+/** "Main feed", or the feed's note tidied: "LA Clippers In-arena". */
 export function feedName(event: EventInfo): string {
-  return event.note ? tidyCase(event.note) : "Main broadcast";
+  return event.note ? tidyCase(event.note) : "Main feed";
+}
+
+/** "NBA GAME 09" as a plate: the family's first word and the slot's number. */
+export function slotPlate(slot: string): { family: string; number: string } {
+  const number = /(\d+)\s*$/.exec(slot)?.[1] ?? "";
+  const word = slot.trim().split(/\s+/)[0] ?? "";
+  return { family: word.length <= 5 ? word.toUpperCase() : word.slice(0, 3).toUpperCase(), number };
 }
 
 /** The title to show: an event's title (its slot when the slot is empty), else the parsed name. */
@@ -162,13 +196,17 @@ export function describe(item: Item, now: number, category = ""): Description {
   if (kind === "live" && item.event) {
     const event = item.event;
     const status = eventStatus(event, now);
-    const feeds = versions(item, "feed") || (event.note ? feedName(event) : "");
+    const count = item.variant_count ?? 1;
+    const feeds = count > 1 ? `${feedName(event)} + ${count - 1} more` : feedName(event);
     return {
       marker: "Event",
       title: titleOf(item),
       status,
-      facts: [event.title ? tidyCase(event.slot) : "", feeds, item.prefix ?? ""].filter(Boolean),
-      chips,
+      facts: status.state === "empty" ? [] : [event.title ? tidyCase(event.slot) : "", feeds].filter(Boolean),
+      reason: reasonText(item),
+      note: versions(item, "feed"),
+      plate: slotPlate(event.slot),
+      chips: [],
       muted: status.state === "ended" || status.state === "empty",
     };
   }
@@ -176,7 +214,8 @@ export function describe(item: Item, now: number, category = ""): Description {
     return {
       marker: "Live",
       title: titleOf(item),
-      facts: [item.always_on ? "Always on" : "", place || (item.prefix ?? ""), versions(item, "version")].filter(Boolean),
+      facts: [item.always_on ? "Always on" : "", place || (item.prefix ?? "")].filter(Boolean),
+      note: versions(item, "version"),
       chips,
       muted: false,
     };
@@ -184,8 +223,16 @@ export function describe(item: Item, now: number, category = ""): Description {
   return {
     marker: kind === "series" ? "Series" : "Film",
     title: titleOf(item),
-    facts: [item.year ? String(item.year) : "", place, ...(item.tags ?? []).map(tidyCase), versions(item, "version")].filter(Boolean),
+    facts: [item.year ? String(item.year) : "", place, ...(item.tags ?? []).map(tidyCase)].filter(Boolean),
+    note: versions(item, "version"),
     chips,
     muted: false,
   };
 }
+
+/** A family of event streams as providers spell it, for a chip: "NBA GAME" reads "NBA", "ESPN+" stays. */
+export function familyLabel(name: string): string {
+  const tidy = tidyCase(name.replace(/\s+(GAME|GAMES|EVENT|EVENTS|MATCH|PPV)\s*$/i, ""));
+  return tidy || tidyCase(name);
+}
+

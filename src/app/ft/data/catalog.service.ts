@@ -31,6 +31,30 @@ export interface Category {
   count: number | null;
 }
 
+/** A family of event streams as the provider spells it ("NBA GAME", "ESPN+"), with how many are on. */
+export interface EventFamily {
+  name: string;
+  live: number;
+  upcoming: number;
+}
+
+export interface EventsPage {
+  items: Item[];
+  total: number;
+  families: EventFamily[];
+}
+
+export interface EventOptions {
+  upcomingHours?: number;
+  /** Only this family, in the provider's spelling. */
+  family?: string | null;
+  prefixes?: readonly string[];
+  /** Order by the user's preferences and history (the backend's default). */
+  personalise?: boolean;
+  /** Only the user's countries, families and teams. */
+  onlyPreferred?: boolean;
+}
+
 /** Ways to narrow a list of one kind, besides its category. */
 export interface ItemFilters {
   /** Country or label prefixes: "US", "UK". */
@@ -258,17 +282,26 @@ export class CatalogService {
    * Events on air and starting soon, live first (most recently started on
    * top), then upcoming by start. Feeds of one event come back as one item.
    */
-  async liveNow(limit: number, upcomingHours: number): Promise<{ items: Item[]; total: number }> {
+  async liveNow(limit: number, upcomingHours: number, options: EventOptions = {}): Promise<EventsPage> {
+    return this.events(0, limit, { ...options, upcomingHours });
+  }
+
+  /** A range of the events on air and coming up, in the backend's order. */
+  async events(offset: number, limit: number, options: EventOptions = {}): Promise<EventsPage> {
     const request = {
       source_ids: await this.enabledSourceIds(),
       states: ["live", "upcoming"],
-      upcoming_hours: upcomingHours,
-      offset: 0,
+      upcoming_hours: options.upcomingHours ?? null,
+      family: options.family ?? null,
+      prefixes: options.prefixes ?? [],
+      personalise: options.personalise ?? true,
+      only_preferred: options.onlyPreferred ?? false,
+      offset,
       limit,
       collapse_variants: true,
     };
-    const page = await invoke<{ total: number; items: Item[] }>("list_events", { request });
-    return { items: page.items ?? [], total: page.total ?? 0 };
+    const page = await invoke<{ total: number; items: Item[]; families?: EventFamily[] }>("list_events", { request });
+    return { items: page.items ?? [], total: page.total ?? 0, families: page.families ?? [] };
   }
 
   homeRows(): Promise<HomeRow[]> {

@@ -26,6 +26,8 @@ export interface CollectionItem {
   meta?: string;
   /** Listed because it was watched. */
   history?: boolean;
+  /** How far through it was left, 1 to 100. */
+  percent?: number | null;
 }
 
 /** A short set of items, one line each. Long lists use ft-virtual-collection. */
@@ -60,13 +62,13 @@ export class CollectionComponent {
   imports: [PosterComponent, ItemDetailsComponent],
   template: `
     @for (entry of list(); track entry.item.id) {
-      <ft-poster [item]="entry.item" [k]="k()" [meta]="entry.meta ?? ''" [history]="!!entry.history" [marked]="true" />
+      <ft-poster [item]="entry.item" [k]="k()" [meta]="entry.meta ?? ''" [history]="!!entry.history" [percent]="entry.percent ?? null" />
     }
     @if (open(); as open) {
       <ft-item-details class="ft-ex-row" [opened]="open.item" [lineKey]="open.key" [history]="open.history" />
     }
   `,
-  host: { class: "ft-posters ft-cards" },
+  host: { class: "ft-cards" },
 })
 export class CardsComponent {
   private details = inject(DetailsService);

@@ -2,10 +2,11 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, injec
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
-import { BrowseSelection, CatalogService, Category } from "../data/catalog.service";
+import { BrowseSelection, CatalogService, Category, EventFamily } from "../data/catalog.service";
 import { Item, KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
 import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
-import { LayoutSwitchComponent, NavLineComponent } from "../ui/items";
+import { NavLineComponent } from "../ui/items";
+import { familyLabel } from "../ui/describe";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
@@ -92,13 +93,10 @@ export class BrowseCategoriesComponent {
 @Component({
   selector: "ft-browse-items",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GroupComponent, NavLineComponent, LayoutSwitchComponent, VirtualCollectionComponent],
+  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
   template: `
     <ft-group [label]="title()">
       <button ftNav k="bk" [meta]="countLine()" (click)="up()">← {{ kindLabel }}</button>
-      @if (kind !== "live") {
-        <ft-layout-switch [layout]="layout()" (layoutChange)="prefs.setTitleLayout($event)" />
-      }
       <ft-virtual-collection [load]="loader()" [layout]="layout()" k="b" (totalChange)="total.set($event)">
         <p empty class="ft-fix">
           @if (selection() === "fav") {
@@ -196,6 +194,72 @@ export class HiddenListComponent {
     const all = await (this.all ??= this.catalog.hiddenItems().then((items) => items.map((item) => ({ ...item, hidden: true }))));
     return { items: all.slice(offset, offset + limit), total: all.length };
   };
+
+  protected up() {
+    this.router.navigateByUrl("/");
+  }
+}
+
+/** How many family chips are offered before "More…". */
+const FAMILY_CHOICES = 6;
+
+/**
+ * Every event on air or starting soon, in the backend's order (the user's
+ * teams, families and countries first), with the busiest families as chips.
+ */
+@Component({
+  selector: "ft-events-list",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
+  template: `
+    <ft-group label="Live and soon" [sub]="total() == null ? '' : total()!.toLocaleString() + ' events'">
+      <button ftNav k="bk" (click)="up()">← Back</button>
+      @if (families().length) {
+        <div class="ft-nar ft-nar-top">
+          @for (chip of families(); track chip.name) {
+            <button type="button" data-f [attr.data-k]="'ef' + chip.name" class="ft-fc" [attr.aria-pressed]="chip.name === family()" (click)="choose(chip.name)">
+              {{ chip.label }}
+            </button>
+          }
+        </div>
+      }
+      <ft-virtual-collection [load]="loader()" layout="lines" k="v" (totalChange)="total.set($event)">
+        <p empty class="ft-fix">Nothing is on or starting soon{{ family() ? " in this family" : "" }}.</p>
+      </ft-virtual-collection>
+    </ft-group>
+  `,
+  host: { class: "block" },
+})
+export class EventsListComponent {
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private catalog = inject(CatalogService);
+  protected readonly total = signal<number | null>(null);
+  /** The chosen family, in the provider's spelling; kept in the address. */
+  protected readonly family = toSignal(this.route.queryParamMap.pipe(map((params) => params.get("f"))), {
+    initialValue: this.route.snapshot.queryParamMap.get("f"),
+  });
+  private readonly known = signal<EventFamily[]>([]);
+  /** The chosen family first, then the busiest. */
+  protected readonly families = computed(() => {
+    const chosen = this.family();
+    const busiest = [...this.known()].sort((a, b) => b.live + b.upcoming - (a.live + a.upcoming));
+    const names = [...(chosen ? [chosen] : []), ...busiest.map((f) => f.name).filter((name) => name !== chosen)].slice(0, FAMILY_CHOICES);
+    return names.map((name) => ({ name, label: familyLabel(name) }));
+  });
+  protected readonly loader = computed<RangeLoader>(() => {
+    const family = this.family();
+    return async (offset, limit) => {
+      const page = await this.catalog.events(offset, limit, { family });
+      // Families are counted before the family filter, so the chips stay put.
+      if (offset === 0) this.known.set(page.families);
+      return { items: page.items, total: page.total };
+    };
+  });
+
+  protected choose(family: string) {
+    this.router.navigate([], { relativeTo: this.route, queryParams: { f: family === this.family() ? null : family }, replaceUrl: true });
+  }
 
   protected up() {
     this.router.navigateByUrl("/");

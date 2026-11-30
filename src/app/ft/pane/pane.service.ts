@@ -3,7 +3,7 @@ import { FocusService } from "../focus/focus.service";
 import { Item } from "../models";
 
 /** The window is wide enough for the preview pane beside the list. */
-const WIDE = "(min-width: 72rem)";
+const WIDE = "(min-width: 1000px)";
 /** How long focus or the pointer rests on a line before its details are fetched. */
 const SETTLE_MS = 180;
 const HOVER_MS = 120;

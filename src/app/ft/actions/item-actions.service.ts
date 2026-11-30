@@ -64,7 +64,7 @@ export class ItemActionsService {
     if (kind === "live") {
       // Only Xtream sources carry a guide.
       if (key && this.memory.XtreamSourceIds.has(item.source_id!)) {
-        actions.push({ id: "guide", label: "Programme guide", run: () => this.details.show(item, key, "guide") });
+        actions.push({ id: "guide", label: "Guide", run: () => this.details.show(item, key, "guide") });
       }
       actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
     }
@@ -78,13 +78,13 @@ export class ItemActionsService {
     }
     // A series has no address of its own; its episodes do.
     if (kind !== "series" && item.url) {
-      actions.push({ id: "copy-url", label: "Copy stream address", run: () => this.copyUrl(item) });
+      actions.push({ id: "copy-url", label: "Copy address", run: () => this.copyUrl(item) });
     }
     if (context.history) {
       actions.push({ id: "unwatch", label: "Remove from history", warn: true, run: () => this.library.removeFromHistory(item) });
     }
     const hidden = this.library.isHidden(item);
-    actions.push({ id: "hide", label: hidden ? "Unhide" : "Hide", warn: !hidden, run: () => this.library.setHidden(item, !hidden) });
+    actions.push({ id: "hide", label: hidden ? "Unhide" : "Hide", run: () => this.library.setHidden(item, !hidden) });
     return actions;
   }
 

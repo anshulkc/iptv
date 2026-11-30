@@ -4,7 +4,7 @@ import { FT_OPTIONS } from "../ft-options";
 import { CategoryMatch, Item, KIND_LABEL, KIND_WORD, MEDIA_KINDS, MediaKind, kindOf } from "../models";
 import { CollectionComponent, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { HlComponent } from "../ui/hl.component";
-import { LayoutSwitchComponent, LineComponent, NavLineComponent } from "../ui/items";
+import { LineComponent, NavLineComponent } from "../ui/items";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
@@ -32,7 +32,6 @@ interface GroupView {
     HlComponent,
     LineComponent,
     NavLineComponent,
-    LayoutSwitchComponent,
     VirtualCollectionComponent,
   ],
   templateUrl: "./search-view.component.html",
@@ -70,14 +69,14 @@ export class SearchViewComponent {
     return MEDIA_KINDS.map((kind): GroupView => {
       const group = result.groups[kind];
       const rest = group.items.filter((item) => item.id !== top?.id);
-      const items = rest.slice(0, FT_OPTIONS.searchGroupSize);
+      const items = rest.slice(0, kind === "live" ? FT_OPTIONS.searchGroupSize + 1 : FT_OPTIONS.searchGroupSize);
       const hidden = group.total - items.length - (top && kindOf(top) === kind ? 1 : 0);
       return {
         kind,
-        label: KIND_LABEL[kind],
+        label: kind === "live" ? "Live and events" : KIND_LABEL[kind],
         total: group.total,
         items,
-        more: hidden > 0 ? `All ${group.total.toLocaleString()} ${KIND_WORD[kind]}` : "",
+        more: hidden > 0 ? `All ${group.total.toLocaleString()} in ${kind === "live" ? "Live" : KIND_LABEL[kind]}` : "",
       };
     })
       .filter((group) => group.items.length > 0)

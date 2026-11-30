@@ -69,7 +69,10 @@ describe("describe", () => {
     expect(d.marker).toBe("Event");
     expect(d.title).toBe("Golden State Warriors @ LA Clippers");
     expect(d.status?.state).toBe("live");
-    expect(d.facts).toEqual(["NBA Game 09", "3 feeds", "US"]);
+    expect(d.facts).toEqual(["NBA Game 09", "Main feed + 2 more"]);
+    expect(d.note).toBe("3 feeds");
+    expect(d.plate).toEqual({ family: "NBA", number: "09" });
+    expect(d.status?.tone).toBe("live");
     expect(d.muted).toBeFalse();
   });
 
@@ -78,7 +81,7 @@ describe("describe", () => {
     const empty = describeItem({ ...live, event: event({ title: "", state: "empty" }) }, NOW);
     expect(empty.muted).toBeTrue();
     expect(empty.title).toBe("NBA Game 09");
-    expect(empty.status?.text).toBe("No event");
+    expect(empty.status?.text).toBe("No event scheduled");
   });
 
   it("describes channels, films and series", () => {
@@ -87,7 +90,7 @@ describe("describe", () => {
     );
     const film: Item = { id: 2, name: "x", title: "Midnight Harbor", media_type: MediaType.movie, year: 2020, quality: ["4K"], variant_count: 2 };
     expect(describeItem(film, NOW, "VOD | DRAMA")).toEqual(
-      jasmine.objectContaining({ marker: "Film", facts: ["2020", "Drama", "2 versions"], chips: ["4K"] }),
+      jasmine.objectContaining({ marker: "Film", facts: ["2020", "Drama"], note: "2 versions", chips: ["4K"] }),
     );
     expect(describeItem({ ...film, media_type: MediaType.serie }, NOW).marker).toBe("Series");
     expect(titleOf(film)).toBe("Midnight Harbor");
