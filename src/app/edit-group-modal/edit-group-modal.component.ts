@@ -1,4 +1,4 @@
-import { Component, OnInit, ChangeDetectionStrategy } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { Group } from '../models/group';
 import { ErrorService } from '../error.service';
@@ -15,14 +15,14 @@ import { GroupNameExistsValidator } from './validators/group-name-exists.directi
     imports: [FormsModule, GroupNameExistsValidator]
 })
 export class EditGroupModalComponent {
+  activeModal = inject(NgbActiveModal);
+  private error = inject(ErrorService);
+  private memory = inject(MemoryService);
+
   editing: boolean = false;
   group: Group = {};
   loading = false;
   originalName?: string;
-
-  constructor(public activeModal: NgbActiveModal, private error: ErrorService, private memory: MemoryService) {
-
-  }
 
   save() {
     this.loading = true;

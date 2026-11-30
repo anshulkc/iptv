@@ -1,4 +1,4 @@
-import { Component, NgZone, OnDestroy, OnInit, ChangeDetectionStrategy } from "@angular/core";
+import { Component, NgZone, OnDestroy, OnInit, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Channel } from "../models/channel";
 import { invoke } from "@tauri-apps/api/core";
 import { ErrorService } from "../error.service";
@@ -18,6 +18,10 @@ import { FormsModule } from "@angular/forms";
     imports: [FormsModule]
 })
 export class RestreamModalComponent implements OnInit, OnDestroy {
+  private error = inject(ErrorService);
+  activeModal = inject(NgbActiveModal);
+  private ngZone = inject(NgZone);
+
   channel?: Channel;
   loading = false;
   watching = false;
@@ -25,12 +29,6 @@ export class RestreamModalComponent implements OnInit, OnDestroy {
   networkInfo?: NetworkInfo;
   selectedIP?: string;
   toUnlisten: UnlistenFn[] = [];
-
-  constructor(
-    private error: ErrorService,
-    public activeModal: NgbActiveModal,
-    private ngZone: NgZone,
-  ) {}
 
   ngOnInit(): void {
     invoke("get_network_info").then((network) => {

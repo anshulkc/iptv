@@ -1,4 +1,4 @@
-import { Component, HostListener, ChangeDetectionStrategy } from "@angular/core";
+import { Component, HostListener, ChangeDetectionStrategy, inject } from "@angular/core";
 import { DownloadService } from "./download.service";
 import { RouterOutlet } from "@angular/router";
 import { DownloadManagerComponent } from "./download-manager/download-manager.component";
@@ -12,9 +12,9 @@ import { ToastContainerComponent } from "./toast/toast-container.component";
     imports: [RouterOutlet, DownloadManagerComponent, ToastContainerComponent]
 })
 export class AppComponent {
-  title = "open-tv";
+  private download = inject(DownloadService);
 
-  constructor(private download: DownloadService) {}
+  title = "open-tv";
 
   @HostListener("document:contextmenu", ["$event"])
   onRightClick(event: MouseEvent) {

@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal, NgbTypeaheadSelectItemEvent, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { debounceTime, distinctUntilChanged, filter, from, map, Observable, switchMap } from 'rxjs';
 import { IdName } from '../models/idName';
@@ -17,6 +17,10 @@ import { FormsModule } from '@angular/forms';
     imports: [FormsModule, NgbTypeahead]
 })
 export class DeleteGroupModalComponent {
+  activeModal = inject(NgbActiveModal);
+  private error = inject(ErrorService);
+  private memory = inject(MemoryService);
+
   loading: boolean = false;
   group?: Channel;
   new_group_id?: number;
@@ -31,10 +35,6 @@ export class DeleteGroupModalComponent {
       }),
     );
   formatter = (result: IdName) => result.name;
-
-  constructor(public activeModal: NgbActiveModal, private error: ErrorService, private memory: MemoryService) {
-
-  }
 
   selectGroup(e: NgbTypeaheadSelectItemEvent) {
     this.new_group_id = (e.item as IdName).id;

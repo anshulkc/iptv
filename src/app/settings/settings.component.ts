@@ -1,4 +1,4 @@
-import { Component, ElementRef, HostListener, ViewChild, ChangeDetectionStrategy } from "@angular/core";
+import { Component, ElementRef, HostListener, ViewChild, ChangeDetectionStrategy, inject } from "@angular/core";
 import { debounceTime, distinctUntilChanged, fromEvent, map, Subscription } from "rxjs";
 import { Settings } from "../models/settings";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,6 +23,11 @@ import { SourceTileComponent } from "./source-tile/source-tile.component";
     imports: [NgbTooltip, FormsModule, NgClass, SourceTileComponent]
 })
 export class SettingsComponent {
+  private router = inject(Router);
+  memory = inject(MemoryService);
+  private nav = inject(Router);
+  private modal = inject(NgbModal);
+
   subscriptions: Subscription[] = [];
   settings: Settings = {
     use_stream_caching: true,
@@ -42,13 +47,6 @@ export class SettingsComponent {
   expiries: Record<number, number> = {};
   sortTypes = SORT_TYPES;
   @ViewChild("mpvParams") mpvParams!: ElementRef;
-
-  constructor(
-    private router: Router,
-    public memory: MemoryService,
-    private nav: Router,
-    private modal: NgbModal,
-  ) { }
 
   _getSortTypeText(sortType: SortType) {
     return getSortTypeText(sortType);

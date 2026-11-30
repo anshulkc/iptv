@@ -1,4 +1,4 @@
-import { Component, Input, NgZone, OnDestroy, ChangeDetectionStrategy } from "@angular/core";
+import { Component, Input, NgZone, OnDestroy, ChangeDetectionStrategy, inject } from "@angular/core";
 import { EPG } from "../../models/epg";
 import { MemoryService } from "../../memory.service";
 import { invoke } from "@tauri-apps/api/core";
@@ -22,12 +22,11 @@ import { NgClass } from "@angular/common";
     imports: [NgbTooltip, NgClass]
 })
 export class EpgModalItemComponent implements OnDestroy {
-  constructor(
-    public memory: MemoryService,
-    private error: ErrorService,
-    private download: DownloadService,
-    private ngZone: NgZone,
-  ) { }
+  memory = inject(MemoryService);
+  private error = inject(ErrorService);
+  private download = inject(DownloadService);
+  private ngZone = inject(NgZone);
+
   @Input()
   epg?: EPG;
   @Input()

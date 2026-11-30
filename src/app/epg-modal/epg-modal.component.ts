@@ -1,4 +1,4 @@
-import { Component, OnInit, ChangeDetectionStrategy } from "@angular/core";
+import { Component, OnInit, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { EPG } from "../models/epg";
 import { invoke } from "@tauri-apps/api/core";
@@ -14,16 +14,15 @@ import { EpgModalItemComponent } from "./epg-modal-item/epg-modal-item.component
     imports: [NgClass, EpgModalItemComponent]
 })
 export class EpgModalComponent implements OnInit {
+  activeModal = inject(NgbActiveModal);
+  private memory = inject(MemoryService);
+
   name?: string;
   sourceId?: number;
   channelId?: number;
   epg: EPG[] = [];
   filteredEPGs: EPG[] = [];
   currentDate = new Date();
-  constructor(
-    public activeModal: NgbActiveModal,
-    private memory: MemoryService,
-  ) { }
 
   ngOnInit() {
     invoke("get_epg_ids").then((x) => {

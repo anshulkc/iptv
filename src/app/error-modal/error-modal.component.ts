@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { ToastService } from '../toast/toast.service';
@@ -10,9 +10,10 @@ import { ToastService } from '../toast/toast.service';
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ErrorModalComponent {
+  activeModal = inject(NgbActiveModal);
+  private toastr = inject(ToastService);
+
   error?: string;
-  constructor(public activeModal: NgbActiveModal, private toastr: ToastService) {
-  }
 
   async copy() {
     await writeText(this.error!);

@@ -1,4 +1,4 @@
-import { Component, OnInit, ChangeDetectionStrategy } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal, NgbTypeaheadSelectItemEvent, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { CustomChannel } from '../models/customChannel';
 import { MediaType } from '../models/mediaType';
@@ -19,6 +19,10 @@ import { FormsModule } from '@angular/forms';
     imports: [FormsModule, NgbTypeahead]
 })
 export class EditChannelModalComponent implements OnInit {
+  activeModal = inject(NgbActiveModal);
+  private memory = inject(MemoryService);
+  private error = inject(ErrorService);
+
   channel: CustomChannel = {
     data: {},
     headers: {}
@@ -42,10 +46,6 @@ export class EditChannelModalComponent implements OnInit {
   nameSubject = new Subject<string>();
   urlSubject = new Subject<string>();
   subscriptions: Subscription[] = [];
-
-  constructor(public activeModal: NgbActiveModal, private memory: MemoryService, private error: ErrorService) {
-
-  }
 
   onNameChange(val: string) {
     this.nameSubject.next(val);

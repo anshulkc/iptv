@@ -1,4 +1,4 @@
-import { Component, Input, ChangeDetectionStrategy } from "@angular/core";
+import { Component, Input, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Source } from "../../models/source";
 import { SourceType } from "../../models/sourceType";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,6 +23,9 @@ import { TimeUntilPipe } from "../../pipes/time-until.pipe";
     imports: [NgClass, FormsModule, NgbTooltip, TimeAgoPipe, TimeUntilPipe]
 })
 export class SourceTileComponent {
+  memory = inject(MemoryService);
+  private modal = inject(NgbModal);
+
   @Input("source")
   source?: Source;
   @Input("expiry")
@@ -34,11 +37,6 @@ export class SourceTileComponent {
   editing = false;
   editableSource: Source = {};
   defaultUserAgent = "Fred TV";
-
-  constructor(
-    public memory: MemoryService,
-    private modal: NgbModal,
-  ) { }
 
   get_source_type_name() {
     if (!this.source) return null;

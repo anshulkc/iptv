@@ -1,15 +1,4 @@
-import {
-  AfterViewInit,
-  Component,
-  ElementRef,
-  HostListener,
-  NgZone,
-  OnDestroy,
-  QueryList,
-  ViewChild,
-  ViewChildren,
-  ChangeDetectionStrategy
-} from "@angular/core";
+import { AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, QueryList, ViewChild, ViewChildren, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Router } from "@angular/router";
 import { Shortcut, findShortcut, isTextEntry } from "../shortcuts/shortcuts";
 import { Subscription, debounce, filter, fromEvent, map, skip, tap, timer } from "rxjs";
@@ -78,6 +67,13 @@ import { TileMenuComponent } from "./tile-menu/tile-menu.component";
     imports: [ShortcutHelpComponent, MatMenuTrigger, MatMenu, MatMenuItem, SortButtonComponent, NgClass, FormsModule, ChannelTileComponent, TileMenuComponent]
 })
 export class HomeComponent implements AfterViewInit, OnDestroy {
+  private router = inject(Router);
+  memory = inject(MemoryService);
+  toast = inject(ToastService);
+  private error = inject(ErrorService);
+  private modal = inject(NgbModal);
+  private zone = inject(NgZone);
+
   channels: Channel[] = [];
   readonly viewModeEnum = ViewMode;
   bulkActionType = BulkActionType;
@@ -127,14 +123,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  constructor(
-    private router: Router,
-    public memory: MemoryService,
-    public toast: ToastService,
-    private error: ErrorService,
-    private modal: NgbModal,
-    private zone: NgZone,
-  ) {
+  constructor() {
     this.getSources();
   }
 

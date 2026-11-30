@@ -1,4 +1,4 @@
-import { Injectable } from "@angular/core";
+import { Injectable, inject } from "@angular/core";
 import { Source } from "./models/source";
 import { BehaviorSubject, Subject } from "rxjs";
 import { MatMenuTrigger } from "@angular/material/menu";
@@ -14,10 +14,10 @@ import { SetNodeDTO } from "./models/setNodeDTO";
   providedIn: "root",
 })
 export class MemoryService {
-  constructor(
-    private toastr: ToastService,
-    private error: ErrorService,
-  ) {
+  private toastr = inject(ToastService);
+  private error = inject(ErrorService);
+
+  constructor() {
     invoke("is_container").then((val) => (this.IsContainer = val as boolean));
   }
   public SetNode: Subject<SetNodeDTO> = new Subject();

@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 
 @Component({
@@ -8,7 +8,5 @@ import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ConfirmModalComponent {
-  constructor(public activeModal: NgbActiveModal){
-    
-  }
+  activeModal = inject(NgbActiveModal);
 }

@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { ErrorService } from '../error.service';
 import { invoke } from '@tauri-apps/api/core';
@@ -10,9 +10,9 @@ import { invoke } from '@tauri-apps/api/core';
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ConfirmDeleteModalComponent {
-  constructor(public activeModal: NgbActiveModal, private error: ErrorService) {
+  activeModal = inject(NgbActiveModal);
+  private error = inject(ErrorService);
 
-  }
   loading: boolean = false;
   
   async delete() {

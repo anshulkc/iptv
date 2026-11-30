@@ -1,4 +1,4 @@
-import { Component, HostListener, ChangeDetectionStrategy } from "@angular/core";
+import { Component, HostListener, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Router } from "@angular/router";
 import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { ToastService } from "../toast/toast.service";
@@ -24,14 +24,13 @@ import { LoadingComponent } from "../loading/loading.component";
     imports: [NgbTooltip, NgClass, FormsModule, SourceNameExistsValidator, NotEmptyValidatorDirective, LoadingComponent]
 })
 export class SetupComponent {
-  constructor(
-    private nav: Router,
-    private toastr: ToastService,
-    private modalService: NgbModal,
-    public memory: MemoryService,
-    private error: ErrorService,
-    private modal: NgbModal,
-  ) { }
+  private nav = inject(Router);
+  private toastr = inject(ToastService);
+  private modalService = inject(NgbModal);
+  memory = inject(MemoryService);
+  private error = inject(ErrorService);
+  private modal = inject(NgbModal);
+
   loading = false;
   sourceTypeEnum = SourceType;
   source: Source = {

@@ -1,18 +1,4 @@
-import {
-  AfterViewInit,
-  ChangeDetectionStrategy,
-  ChangeDetectorRef,
-  Component,
-  ElementRef,
-  EventEmitter,
-  Input,
-  OnChanges,
-  OnDestroy,
-  Output,
-  Renderer2,
-  SimpleChanges,
-  ViewChild,
-} from "@angular/core";
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, Renderer2, SimpleChanges, ViewChild, inject } from "@angular/core";
 import { Channel } from "../models/channel";
 import { MemoryService } from "../memory.service";
 import { MediaType } from "../models/mediaType";
@@ -48,16 +34,15 @@ import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
-  constructor(
-    public memory: MemoryService,
-    private toastr: ToastService,
-    private error: ErrorService,
-    private modal: NgbModal,
-    private el: ElementRef,
-    private renderer: Renderer2,
-    private download: DownloadService,
-    private cdr: ChangeDetectorRef,
-  ) { }
+  memory = inject(MemoryService);
+  private toastr = inject(ToastService);
+  private error = inject(ErrorService);
+  private modal = inject(NgbModal);
+  private el = inject(ElementRef);
+  private renderer = inject(Renderer2);
+  private download = inject(DownloadService);
+  private cdr = inject(ChangeDetectorRef);
+
   @Input() channel?: Channel;
   @Input() id!: number;
   @Input() viewMode: number = 0;

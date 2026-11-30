@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from "@angular/core";
+import { Component, ChangeDetectionStrategy, inject } from "@angular/core";
 import { ToastService } from "./toast.service";
 
 @Component({
@@ -19,7 +19,8 @@ import { ToastService } from "./toast.service";
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ToastContainerComponent {
-  constructor(public toasts: ToastService) {}
+  toasts = inject(ToastService);
+
 
   trackToast(_index: number, toast: { id: number }) {
     return toast.id;

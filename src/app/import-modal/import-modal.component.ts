@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from "@angular/core";
+import { Component, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
@@ -13,12 +13,11 @@ import { FormsModule } from "@angular/forms";
     imports: [FormsModule]
 })
 export class ImportModalComponent {
+  activeModal = inject(NgbActiveModal);
+  memory = inject(MemoryService);
+
   source_id?: number;
   nameOverride?: string;
-  constructor(
-    public activeModal: NgbActiveModal,
-    public memory: MemoryService,
-  ) {}
 
   async selectFile() {
     const file = await open({

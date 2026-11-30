@@ -1,4 +1,4 @@
-import { Component, ChangeDetectionStrategy } from "@angular/core";
+import { Component, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { MemoryService } from "../memory.service";
 import { open } from "@tauri-apps/plugin-shell";
@@ -11,10 +11,9 @@ import { open } from "@tauri-apps/plugin-shell";
     standalone: false
 })
 export class WhatsNewModalComponent {
-  constructor(
-    private activeModal: NgbActiveModal,
-    public memory: MemoryService,
-  ) {}
+  private activeModal = inject(NgbActiveModal);
+  memory = inject(MemoryService);
+
   content?: string;
 
   close() {

@@ -1,4 +1,4 @@
-import { Component, Input, ChangeDetectionStrategy } from "@angular/core";
+import { Component, Input, ChangeDetectionStrategy, inject } from "@angular/core";
 import { SortType, getSortTypeText } from "../../../models/sortType";
 import { MemoryService } from "../../../memory.service";
 import { MatMenuItem } from "@angular/material/menu";
@@ -11,7 +11,8 @@ import { MatMenuItem } from "@angular/material/menu";
     imports: [MatMenuItem]
 })
 export class SortItemComponent {
-  constructor(public memory: MemoryService) {}
+  memory = inject(MemoryService);
+
 
   @Input()
   sortType?: SortType;

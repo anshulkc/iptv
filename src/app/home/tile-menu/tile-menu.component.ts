@@ -1,4 +1,4 @@
-import { Component, ElementRef, ViewChild, ChangeDetectionStrategy } from "@angular/core";
+import { Component, ElementRef, ViewChild, ChangeDetectionStrategy, inject } from "@angular/core";
 import { MatMenuTrigger, MatMenu, MatMenuContent, MatMenuItem } from "@angular/material/menu";
 import { take } from "rxjs";
 import { MemoryService } from "../../memory.service";
@@ -24,6 +24,8 @@ export interface TileMenuRequest {
     imports: [MatMenuTrigger, MatMenu, MatMenuContent, MatMenuItem]
 })
 export class TileMenuComponent {
+  private memory = inject(MemoryService);
+
   @ViewChild(MatMenuTrigger, { static: true }) trigger!: MatMenuTrigger;
   @ViewChild("anchor", { static: true }) anchor!: ElementRef<HTMLElement>;
   readonly viewModeEnum = ViewMode;
@@ -31,8 +33,6 @@ export class TileMenuComponent {
   isFavorite = false;
   isHidden = false;
   downloading = false;
-
-  constructor(private memory: MemoryService) {}
 
   open(request: TileMenuRequest) {
     const current = this.memory.currentContextMenu;
