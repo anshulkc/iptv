@@ -24,8 +24,7 @@ import { Shortcut } from "./shortcuts";
       </div>
     </div>
     `,
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ShortcutHelpComponent {
   @Input() shortcuts: Shortcut[] = [];

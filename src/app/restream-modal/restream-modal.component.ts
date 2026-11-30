@@ -8,13 +8,14 @@ import { UnlistenFn, listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { sanitizeFileName } from "../utils";
 import { CHANNEL_EXTENSION } from "../models/extensions";
+import { FormsModule } from "@angular/forms";
 
 @Component({
     selector: "app-restream-modal",
     templateUrl: "./restream-modal.component.html",
     styleUrl: "./restream-modal.component.css",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [FormsModule]
 })
 export class RestreamModalComponent implements OnInit, OnDestroy {
   channel?: Channel;

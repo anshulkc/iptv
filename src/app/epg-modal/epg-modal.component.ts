@@ -3,13 +3,15 @@ import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { EPG } from "../models/epg";
 import { invoke } from "@tauri-apps/api/core";
 import { MemoryService } from "../memory.service";
+import { NgClass } from "@angular/common";
+import { EpgModalItemComponent } from "./epg-modal-item/epg-modal-item.component";
 
 @Component({
     selector: "app-epg-modal",
     templateUrl: "./epg-modal.component.html",
     styleUrl: "./epg-modal.component.css",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [NgClass, EpgModalItemComponent]
 })
 export class EpgModalComponent implements OnInit {
   name?: string;

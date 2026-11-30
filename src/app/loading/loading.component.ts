@@ -4,8 +4,7 @@ import { Component, Input, OnDestroy, OnInit, ChangeDetectionStrategy } from "@a
     selector: "app-loading",
     templateUrl: "./loading.component.html",
     styleUrl: "./loading.component.css",
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class LoadingComponent implements OnInit, OnDestroy {
   @Input()

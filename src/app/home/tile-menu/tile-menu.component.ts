@@ -1,5 +1,5 @@
 import { Component, ElementRef, ViewChild, ChangeDetectionStrategy } from "@angular/core";
-import { MatMenuTrigger } from "@angular/material/menu";
+import { MatMenuTrigger, MatMenu, MatMenuContent, MatMenuItem } from "@angular/material/menu";
 import { take } from "rxjs";
 import { MemoryService } from "../../memory.service";
 import { MediaType } from "../../models/mediaType";
@@ -21,7 +21,7 @@ export interface TileMenuRequest {
     selector: "app-tile-menu",
     templateUrl: "./tile-menu.component.html",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [MatMenuTrigger, MatMenu, MatMenuContent, MatMenuItem]
 })
 export class TileMenuComponent {
   @ViewChild(MatMenuTrigger, { static: true }) trigger!: MatMenuTrigger;

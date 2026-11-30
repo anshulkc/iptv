@@ -7,8 +7,7 @@ import { ToastService } from '../toast/toast.service';
     selector: 'app-error-modal',
     templateUrl: './error-modal.component.html',
     styleUrl: './error-modal.component.css',
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ErrorModalComponent {
   error?: string;

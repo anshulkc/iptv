@@ -1,9 +1,6 @@
 import { Pipe, PipeTransform } from '@angular/core';
 
-@Pipe({
-    name: 'timeUntil',
-    standalone: false
-})
+@Pipe({ name: 'timeUntil' })
 export class TimeUntilPipe implements PipeTransform {
 
     transform(value: any): string {

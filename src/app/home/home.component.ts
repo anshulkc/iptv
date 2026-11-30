@@ -40,6 +40,13 @@ import { Stack } from "../models/stack";
 import { BulkActionType } from '../models/bulkActionType';
 import { LatestGuard, searchDebounceMs } from "./search-pipeline";
 import { ChannelTileComponent } from "../channel-tile/channel-tile.component";
+import { ShortcutHelpComponent } from "../shortcuts/shortcut-help.component";
+import { MatMenuTrigger, MatMenu, MatMenuItem } from "@angular/material/menu";
+import { SortButtonComponent } from "./sort-button/sort-button.component";
+import { NgClass } from "@angular/common";
+import { FormsModule } from "@angular/forms";
+import { TileMenuComponent } from "./tile-menu/tile-menu.component";
+
 
 @Component({
     selector: "app-home",
@@ -68,7 +75,7 @@ import { ChannelTileComponent } from "../channel-tile/channel-tile.component";
         ]),
     ],
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [ShortcutHelpComponent, MatMenuTrigger, MatMenu, MatMenuItem, SortButtonComponent, NgClass, FormsModule, ChannelTileComponent, TileMenuComponent]
 })
 export class HomeComponent implements AfterViewInit, OnDestroy {
   channels: Channel[] = [];

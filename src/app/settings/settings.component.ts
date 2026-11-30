@@ -7,16 +7,20 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Source } from "../models/source";
 import { MemoryService } from "../memory.service";
 import { ViewMode } from "../models/viewMode";
-import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
+import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-delete-modal.component";
 import { SORT_TYPES, SortType, getSortTypeText } from "../models/sortType";
+import { FormsModule } from "@angular/forms";
+import { NgClass } from "@angular/common";
+import { SourceTileComponent } from "./source-tile/source-tile.component";
+
 
 @Component({
     selector: "app-settings",
     templateUrl: "./settings.component.html",
     styleUrl: "./settings.component.css",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [NgbTooltip, FormsModule, NgClass, SourceTileComponent]
 })
 export class SettingsComponent {
   subscriptions: Subscription[] = [];

@@ -16,8 +16,7 @@ import { ToastService } from "./toast.service";
       }
     </div>
     `,
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ToastContainerComponent {
   constructor(public toasts: ToastService) {}

@@ -6,8 +6,7 @@ import { Download } from "../models/download";
     selector: "app-download-manager",
     templateUrl: "./download-manager.component.html",
     styleUrl: "./download-manager.component.css",
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class DownloadManagerComponent implements OnInit {
   isMinimized: boolean = false;

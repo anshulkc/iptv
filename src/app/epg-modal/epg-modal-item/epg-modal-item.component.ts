@@ -11,13 +11,15 @@ import { Subscription, take } from "rxjs";
 import { Download } from "../../models/download";
 import { save } from "@tauri-apps/plugin-dialog";
 import { getDateFormatted, getExtension, sanitizeFileName } from "../../utils";
+import { NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
+import { NgClass } from "@angular/common";
 
 @Component({
     selector: "app-epg-modal-item",
     templateUrl: "./epg-modal-item.component.html",
     styleUrl: "./epg-modal-item.component.css",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [NgbTooltip, NgClass]
 })
 export class EpgModalItemComponent implements OnDestroy {
   constructor(

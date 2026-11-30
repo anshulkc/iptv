@@ -1,12 +1,15 @@
 import { Component, HostListener, ChangeDetectionStrategy } from "@angular/core";
 import { DownloadService } from "./download.service";
+import { RouterOutlet } from "@angular/router";
+import { DownloadManagerComponent } from "./download-manager/download-manager.component";
+import { ToastContainerComponent } from "./toast/toast-container.component";
 
 @Component({
     selector: "app-root",
     templateUrl: "./app.component.html",
     styleUrl: "./app.component.css",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [RouterOutlet, DownloadManagerComponent, ToastContainerComponent]
 })
 export class AppComponent {
   title = "open-tv";

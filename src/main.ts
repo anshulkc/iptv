@@ -1,10 +1,17 @@
-import { provideZoneChangeDetection } from "@angular/core";
 /// <reference types="@angular/localize" />
 
-import { platformBrowserDynamic } from '@angular/platform-browser-dynamic';
+import { provideZoneChangeDetection } from "@angular/core";
+import { bootstrapApplication } from "@angular/platform-browser";
+import { provideAnimationsAsync } from "@angular/platform-browser/animations/async";
+import { provideRouter } from "@angular/router";
+import { AppComponent } from "./app/app.component";
+import { routes } from "./app/app.routes";
 
-import { AppModule } from './app/app.module';
-
-
-platformBrowserDynamic().bootstrapModule(AppModule, { applicationProviders: [provideZoneChangeDetection()], })
-  .catch(err => console.error(err));
+bootstrapApplication(AppComponent, {
+  providers: [
+    // Zoneless is the default from Angular 21; this app still relies on zone.js.
+    provideZoneChangeDetection(),
+    provideRouter(routes),
+    provideAnimationsAsync(),
+  ],
+}).catch((err) => console.error(err));

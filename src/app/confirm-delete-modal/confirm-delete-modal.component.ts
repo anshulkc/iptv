@@ -7,8 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
     selector: 'app-confirm-delete-modal',
     templateUrl: './confirm-delete-modal.component.html',
     styleUrl: './confirm-delete-modal.component.css',
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ConfirmDeleteModalComponent {
   constructor(public activeModal: NgbActiveModal, private error: ErrorService) {

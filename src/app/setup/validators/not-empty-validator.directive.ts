@@ -9,8 +9,7 @@ import { AbstractControl, NG_VALIDATORS, ValidationErrors, Validator } from '@an
             useExisting: forwardRef(() => NotEmptyValidatorDirective),
             multi: true
         }
-    ],
-    standalone: false
+    ]
 })
 export class NotEmptyValidatorDirective implements Validator, OnChanges {
 

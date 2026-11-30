@@ -11,8 +11,7 @@ import { from, map, Observable, of, switchMap, timer } from 'rxjs';
             useExisting: forwardRef(() => SourceNameExistsValidator),
             multi: true,
         },
-    ],
-    standalone: false
+    ]
 })
 
 export class SourceNameExistsValidator implements AsyncValidator {

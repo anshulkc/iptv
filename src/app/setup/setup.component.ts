@@ -1,6 +1,6 @@
 import { Component, HostListener, ChangeDetectionStrategy } from "@angular/core";
 import { Router } from "@angular/router";
-import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
+import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { ToastService } from "../toast/toast.service";
 import { invoke } from "@tauri-apps/api/core";
 import { SourceType } from "../models/sourceType";
@@ -10,13 +10,18 @@ import { ConfirmModalComponent } from "./confirm-modal/confirm-modal.component";
 import { MemoryService } from "../memory.service";
 import { ErrorService } from "../error.service";
 import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-delete-modal.component";
+import { NgClass } from "@angular/common";
+import { FormsModule } from "@angular/forms";
+import { SourceNameExistsValidator } from "./validators/source-name-exists-validator.directive";
+import { NotEmptyValidatorDirective } from "./validators/not-empty-validator.directive";
+import { LoadingComponent } from "../loading/loading.component";
 
 @Component({
     selector: "app-setup",
     templateUrl: "./setup.component.html",
     styleUrl: "./setup.component.css",
     changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    imports: [NgbTooltip, NgClass, FormsModule, SourceNameExistsValidator, NotEmptyValidatorDirective, LoadingComponent]
 })
 export class SetupComponent {
   constructor(

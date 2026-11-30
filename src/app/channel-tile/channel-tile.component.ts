@@ -45,8 +45,7 @@ import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
     styleUrl: "./channel-tile.component.css",
     // Every state change that does not come from an @Input or from an event in
     // this component's own template must call changed().
-    changeDetection: ChangeDetectionStrategy.OnPush,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class ChannelTileComponent implements OnChanges, OnDestroy, AfterViewInit {
   constructor(

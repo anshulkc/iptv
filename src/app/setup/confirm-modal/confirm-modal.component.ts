@@ -5,8 +5,7 @@ import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
     selector: 'app-confirm-modal',
     templateUrl: './confirm-modal.component.html',
     styleUrl: './confirm-modal.component.css',
-    changeDetection: ChangeDetectionStrategy.Eager,
-    standalone: false
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ConfirmModalComponent {
   constructor(public activeModal: NgbActiveModal){
