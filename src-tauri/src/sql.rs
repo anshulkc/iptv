@@ -1035,9 +1035,20 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         filters.use_keywords,
         filters.series_id.is_some(),
     );
+    // ANALYZE runs right after an import, when no channel is a favorite and
+    // no episode exists, so the statistics call these indexes useless and
+    // the planner scans the whole table instead (measured: 30-40 ms instead
+    // of well under 1 ms). Name the index for the two affected views.
+    let index_hint = if filters.season.is_some() {
+        "INDEXED BY index_channels_season_id"
+    } else if filters.view_type == view_type::FAVORITES && filters.series_id.is_none() {
+        "INDEXED BY index_channel_favorite"
+    } else {
+        ""
+    };
     let mut sql_query = format!(
         r#"
-        SELECT * FROM CHANNELS
+        SELECT * FROM CHANNELS {index_hint}
         WHERE ({})
         AND media_type IN ({})
         AND source_id IN ({})
@@ -1494,11 +1505,12 @@ fn generate_placeholders(size: usize) -> String {
 
 pub fn series_has_episodes(series_id: u64, source_id: i64) -> Result<bool> {
     let sql = get_conn()?;
+    // INDEXED BY: see the note on index hints in `search`.
     let series_exists = sql
         .query_row(
             r#"
       SELECT 1
-      FROM channels
+      FROM channels INDEXED BY index_channel_series_id
       WHERE series_id = ? AND source_id = ?
       LIMIT 1
     "#,
@@ -3633,6 +3645,49 @@ mod test_sql {
             )
             .unwrap();
         assert_eq!(indexes, 1);
+    }
+
+    #[test]
+    fn season_and_favorite_views_use_their_indexes() {
+        let _guard = db_test();
+        let source_id = seed_catalog("hints");
+        let conn = get_conn().unwrap();
+        conn.execute(
+            "UPDATE channels SET favorite = 1 WHERE source_id = ? AND name IN ('US - ESPN HD ◉', 'UK - BBC TWO FHD')",
+            params![source_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO channels (name, url, media_type, source_id, favorite, hidden, series_id, season_id, episode_num, search_name, name_core) VALUES ('Pilot', 'http://example.invalid/hints/e1.mkv', 1, ?1, 0, 0, 77, 700, 1, 'pilot', 'pilot'), ('The Second One', 'http://example.invalid/hints/e2.mkv', 1, ?1, 0, 0, 77, 700, 2, 'the second one', 'the second one')",
+            params![source_id],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(series_has_episodes(77, source_id).unwrap());
+        assert!(!series_has_episodes(78, source_id).unwrap());
+
+        let mut favorites = filters(source_id, "");
+        favorites.view_type = view_type::FAVORITES;
+        assert_eq!(
+            names(favorites.clone()),
+            vec!["US - ESPN HD ◉", "UK - BBC TWO FHD"]
+        );
+        favorites.sort = sort_type::ALPHABETICAL_ASC;
+        assert_eq!(
+            names(favorites.clone()),
+            vec!["UK - BBC TWO FHD", "US - ESPN HD ◉"]
+        );
+        favorites.query = Some("bbc".to_string());
+        assert_eq!(names(favorites.clone()), vec!["UK - BBC TWO FHD"]);
+        favorites.query = Some("b".to_string());
+        assert_eq!(names(favorites), vec!["UK - BBC TWO FHD"]);
+
+        let mut episodes = filters(source_id, "");
+        episodes.series_id = Some(77);
+        episodes.season = Some(700);
+        assert_eq!(names(episodes.clone()), vec!["Pilot", "The Second One"]);
+        episodes.query = Some("second".to_string());
+        assert_eq!(names(episodes), vec!["The Second One"]);
     }
 }
 
