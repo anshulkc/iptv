@@ -1,6 +1,7 @@
 import { Injectable, computed, inject, signal } from "@angular/core";
 import { NavigationEnd, Router } from "@angular/router";
 import { ItemFilters } from "../data/catalog.service";
+import { LivePrefsService } from "../data/live-prefs.service";
 import { MediaKind, isMediaKind } from "../models";
 import { SearchService } from "../search/search.service";
 
@@ -30,6 +31,23 @@ export class FiltersService {
   readonly uhd = signal(false);
   readonly liveNow = signal(false);
   private readonly searchCategory = signal<number | null>(null);
+  /** The user switched from their own countries to all of them (browsing Live). */
+  readonly allCountries = signal(false);
+  private livePrefs = inject(LivePrefsService);
+
+  /**
+   * Browsing Live starts on the user's countries when they have named any.
+   * A text search is never limited this way.
+   */
+  readonly yourCountries = computed(() => {
+    const mine = this.livePrefs.preferences().preferred_prefixes;
+    const applies = !this.search.active() && this.kind() === "live" && mine.length > 0 && this.prefixes().length === 0;
+    return applies && !this.allCountries() ? mine : null;
+  });
+  /** Whether that default is on offer at all here. */
+  readonly canUseYourCountries = computed(
+    () => !this.search.active() && this.kind() === "live" && this.livePrefs.preferences().preferred_prefixes.length > 0 && this.prefixes().length === 0,
+  );
 
   /** The kind the list is limited to, or null for everything. */
   readonly kind = computed<MediaKind | null>(() => {
@@ -49,7 +67,7 @@ export class FiltersService {
 
   /** What list requests take, besides the kind and the browse selection. */
   readonly itemFilters = computed<ItemFilters>(() => ({
-    prefixes: this.prefixes(),
+    prefixes: this.yourCountries() ?? this.prefixes(),
     uhd: this.uhd(),
     liveNow: this.liveNow(),
     category: this.searchCategory(),
@@ -79,6 +97,7 @@ export class FiltersService {
     if (!sameList(prefixes, this.prefixes())) this.prefixes.set(prefixes);
     this.uhd.set(params.get("uhd") === "1");
     this.liveNow.set(params.get("ev") === "live");
+    this.allCountries.set(params.get("cc") === "all");
     const category = Number(params.get("c"));
     this.searchCategory.set(params.get("c") && Number.isInteger(category) ? category : null);
   }
@@ -103,6 +122,7 @@ export class FiltersService {
     if (this.prefixes().length) params["p"] = this.prefixes().join(",");
     if (this.uhd()) params["uhd"] = "1";
     if (this.liveNow()) params["ev"] = "live";
+    if (this.allCountries() && !searching) params["cc"] = "all";
     tree.queryParams = params;
     return this.router.navigateByUrl(tree, { replaceUrl: path == null });
   }
@@ -119,6 +139,7 @@ export class FiltersService {
   }
 
   private clearNarrowing() {
+    this.allCountries.set(false);
     this.prefixes.set([]);
     this.uhd.set(false);
     this.liveNow.set(false);
@@ -150,6 +171,17 @@ export class FiltersService {
   togglePrefix(prefix: string) {
     const now = this.prefixes();
     this.prefixes.set(now.includes(prefix) ? now.filter((p) => p !== prefix) : [...now, prefix]);
+    this.write();
+  }
+
+  /** Between the user's countries and all of them. */
+  toggleYourCountries() {
+    this.allCountries.update((all) => !all);
+    this.write();
+  }
+
+  setPrefixes(prefixes: readonly string[]) {
+    this.prefixes.set(prefixes);
     this.write();
   }
 

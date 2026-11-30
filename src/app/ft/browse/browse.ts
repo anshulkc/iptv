@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, viewChild } from "@angular/core";
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
@@ -6,7 +6,9 @@ import { BrowseSelection, CatalogService, Category, EventFamily } from "../data/
 import { Item, KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
 import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { NavLineComponent } from "../ui/items";
-import { familyLabel } from "../ui/describe";
+import { LivePrefsService } from "../data/live-prefs.service";
+import { FocusService } from "../focus/focus.service";
+import { familyLabel, tidyCategory } from "../ui/describe";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
@@ -20,32 +22,77 @@ function kindOfRoute(route: ActivatedRoute): MediaKind {
   return isMediaKind(kind) ? kind : "live";
 }
 
-/** Browsing, step one: the categories of a kind, each a plain line with its count. */
+/** The region a provider files a category under: "AM | USA | NBA" is USA, "US | SPORTS" is US. */
+export function regionOf(name: string): string {
+  const parts = name
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length >= 3) return parts[1];
+  return parts.length === 2 ? parts[0] : "";
+}
+
+/** The name without the region it is grouped under. */
+function withoutRegion(name: string): string {
+  const parts = name.split("|").map((part) => part.trim());
+  return parts.length >= 2 ? parts.slice(parts.length >= 3 ? 2 : 1).join(" | ") : name;
+}
+
+interface CategoryGroup {
+  region: string;
+  label: string;
+  categories: { id: number; label: string; count: string }[];
+}
+
+/**
+ * Browsing, step one: the categories of a kind. There can be hundreds, so
+ * the list starts with a field to type in and is grouped by the region in
+ * the provider's names, the user's countries first.
+ */
 @Component({
   selector: "ft-browse-categories",
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [GroupComponent, NavLineComponent, LinesSkeletonComponent, NoticeComponent],
   template: `
-    <ft-group [label]="label">
+    <ft-group [label]="label" [sub]="shownCount()">
       <button ftNav k="bk" (click)="up()">← Back to your things</button>
-      <button ftNav k="call" [name]="true" [meta]="total()" (click)="open('all')">All {{ word }}</button>
-      <button ftNav k="cfav" [name]="true" (click)="open('fav')">{{ kind === "live" ? "Favourites" : "My list" }}</button>
-      @switch (status()) {
-        @case ("loading") {
-          <ft-lines-skeleton [count]="6" />
-        }
-        @case ("error") {
-          <ft-notice message="The categories could not be loaded." (retry)="load()" />
-        }
-        @default {
-          @for (category of categories(); track category.id) {
-            <button ftNav [k]="'bc' + category.id" [name]="true" [meta]="category.count?.toLocaleString() ?? ''" (click)="open(category.id)">
-              {{ category.name }}
-            </button>
-          }
-        }
+      <input
+        #field
+        class="ft-field ft-field-list"
+        data-f
+        data-k="catq"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Type to find a category"
+        aria-label="Find a category"
+        (input)="query.set(field.value)"
+        (keydown)="onFieldKey($event)"
+      />
+      @if (!query().trim()) {
+        <button ftNav k="call" [name]="true" [meta]="total()" (click)="open('all')">All {{ word }}</button>
+        <button ftNav k="cfav" [name]="true" (click)="open('fav')">{{ kind === "live" ? "Favourites" : "My list" }}</button>
       }
     </ft-group>
+    @switch (status()) {
+      @case ("loading") {
+        <ft-group label=""><ft-lines-skeleton [count]="6" /></ft-group>
+      }
+      @case ("error") {
+        <ft-notice message="The categories could not be loaded." (retry)="load()" />
+      }
+      @default {
+        @for (group of groups(); track group.region) {
+          <ft-group [label]="group.label" [sub]="group.categories.length > 1 ? group.categories.length + ' categories' : ''">
+            @for (category of group.categories; track category.id) {
+              <button ftNav [k]="'bc' + category.id" [name]="true" [meta]="category.count" (click)="open(category.id)">{{ category.label }}</button>
+            }
+          </ft-group>
+        } @empty {
+          <p class="ft-fix">No category matches “{{ query().trim() }}”.</p>
+        }
+      }
+    }
   `,
   host: { class: "block" },
 })
@@ -53,6 +100,8 @@ export class BrowseCategoriesComponent {
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private catalog = inject(CatalogService);
+  private livePrefs = inject(LivePrefsService);
+  private focus = inject(FocusService);
 
   protected readonly kind = kindOfRoute(this.route);
   protected readonly label = KIND_LABEL[this.kind];
@@ -60,8 +109,48 @@ export class BrowseCategoriesComponent {
   protected readonly categories = signal<Category[]>([]);
   protected readonly status = signal<"loading" | "ready" | "error">("loading");
   protected readonly total = signal("");
+  protected readonly query = signal("");
+
+  private readonly matching = computed(() => {
+    const words = this.query().toLowerCase().split(/\s+/).filter(Boolean);
+    return this.categories().filter((category) => {
+      const name = category.name.toLowerCase();
+      return words.every((word) => name.includes(word));
+    });
+  });
+  protected readonly shownCount = computed(() => {
+    const all = this.categories().length;
+    const shown = this.matching().length;
+    if (!all) return "";
+    return shown === all ? `${all} categories` : `${shown} of ${all}`;
+  });
+  /** By region; the user's countries first, then the regions with most in them. */
+  protected readonly groups = computed<CategoryGroup[]>(() => {
+    const mine = this.livePrefs.preferences().preferred_prefixes.map((prefix) => prefix.toUpperCase());
+    const byRegion = new Map<string, Category[]>();
+    for (const category of this.matching()) {
+      const region = regionOf(category.name);
+      byRegion.set(region, [...(byRegion.get(region) ?? []), category]);
+    }
+    const preferred = (region: string) => {
+      const upper = region.toUpperCase();
+      return upper !== "" && mine.some((prefix) => upper === prefix || upper.startsWith(prefix));
+    };
+    return [...byRegion.entries()]
+      .sort(([a, listA], [b, listB]) => Number(preferred(b)) - Number(preferred(a)) || Number(a === "") - Number(b === "") || listB.length - listA.length)
+      .map(([region, list]) => ({
+        region,
+        label: region || "Other",
+        categories: list.map((category) => ({
+          id: category.id,
+          label: tidyCategory(region ? withoutRegion(category.name) : category.name),
+          count: category.count?.toLocaleString() ?? "",
+        })),
+      }));
+  });
 
   constructor() {
+    this.livePrefs.load();
     this.load();
     this.catalog.total(this.kind).then(
       (total) => this.total.set(total.toLocaleString()),
@@ -80,6 +169,14 @@ export class BrowseCategoriesComponent {
     }
   }
 
+  /** The shell leaves a text field its keys; Up and Down still have to get out of it. */
+  protected onFieldKey(event: KeyboardEvent) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.focus.move(event.key === "ArrowDown" ? "down" : "up");
+  }
+
   protected up() {
     this.router.navigateByUrl("/");
   }
@@ -95,9 +192,16 @@ export class BrowseCategoriesComponent {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
   template: `
-    <ft-group [label]="title()">
-      <button ftNav k="bk" [meta]="countLine()" (click)="up()">← {{ kindLabel }}</button>
-      <ft-virtual-collection [load]="loader()" [layout]="layout()" k="b" (totalChange)="total.set($event)">
+    <ft-group [label]="title()" [sub]="countLine()">
+      <button ftNav k="bk" (click)="up()">← {{ kindLabel }} by category</button>
+      @if (letters && (total() ?? 0) > 60) {
+        <div class="ft-az" role="group" aria-label="Jump to a letter">
+          @for (letter of letters; track letter) {
+            <button type="button" data-f [attr.data-k]="'az' + letter" class="ft-kn" [disabled]="jumping()" (click)="jump(letter)">{{ letter }}</button>
+          }
+        </div>
+      }
+      <ft-virtual-collection #list [load]="loader()" [layout]="layout()" k="b" (totalChange)="total.set($event)">
         <p empty class="ft-fix">
           @if (selection() === "fav") {
             Nothing here yet. Open an item's menu and add it.
@@ -146,10 +250,29 @@ export class BrowseItemsComponent {
     if (selection === "fav") return this.kind === "live" ? "Favourites" : "My list";
     return this.categories().find((c) => c.id === selection)?.name ?? "";
   });
+  /** The real size of the list, however long. */
   protected readonly countLine = computed(() => {
     const total = this.total();
-    return total === null ? "" : total.toLocaleString();
+    if (total === null) return "";
+    return `${total.toLocaleString()} ${this.kind === "live" ? (total === 1 ? "entry" : "entries") : total === 1 ? "title" : "titles"}`;
   });
+  /** Films and series are listed by name, so a letter can be jumped to. */
+  protected readonly letters = this.kind === "live" ? null : "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+  protected readonly jumping = signal(false);
+  private readonly list = viewChild<VirtualCollectionComponent>("list");
+
+  protected async jump(letter: string) {
+    const total = this.total();
+    if (!total || this.jumping()) return;
+    this.jumping.set(true);
+    try {
+      const offset = await this.catalog.letterOffset(this.kind, this.selection(), letter, total, this.filters.itemFilters());
+      this.list()?.scrollToIndex(offset);
+    } catch (e) {
+      console.error(e);
+    }
+    this.jumping.set(false);
+  }
 
   constructor() {
     this.catalog.categories(this.kind).then(

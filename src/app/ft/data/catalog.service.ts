@@ -215,7 +215,7 @@ export class CatalogService {
     this.facetCache.clear();
   }
 
-  private async enabledSourceIds(): Promise<number[]> {
+  async enabledSourceIds(): Promise<number[]> {
     const { sources } = await this.loadLibrary();
     return sources.filter((s) => s.enabled).map((s) => s.id!);
   }
@@ -400,6 +400,30 @@ export class CatalogService {
     };
     const page = await invoke<BrowsePage>("browse", { request });
     return { items: page.items ?? [], total: page.total };
+  }
+
+  /**
+   * Where titles starting with `letter` begin in a list sorted by name: found
+   * by halving the list, one row per step (about a dozen small requests),
+   * since the backend has no command for it yet.
+   */
+  async letterOffset(kind: MediaKind, selection: BrowseSelection, letter: string, total: number, filters?: ItemFilters): Promise<number> {
+    const key = (title: string) =>
+      title
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim()
+        .toUpperCase();
+    let low = 0;
+    let high = total;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const { items } = await this.browseRange(kind, selection, middle, 1, false, filters);
+      const title = key(items[0]?.title ?? items[0]?.name ?? "");
+      if (!title || title.localeCompare(letter, undefined, { sensitivity: "base" }) < 0) low = middle + 1;
+      else high = middle;
+    }
+    return low;
   }
 
   private facetCache = new Map<string, Promise<Facets>>();

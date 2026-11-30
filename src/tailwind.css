@@ -1847,6 +1847,42 @@ html.ft body[data-kbd] input[data-f]:focus {
     }
   }
 
+  /* "More…": a field and the matching choices, opened under the chips. */
+  .ft-pk {
+    display: block;
+    margin: 0.3rem 0 0.6rem;
+    border-left: 0.14rem solid var(--ft-accent);
+    padding: 0.1rem 0 0.2rem 0.9rem;
+  }
+
+  .ft-pk .ft-field {
+    max-width: 22rem;
+    margin-bottom: 0.6rem;
+  }
+
+  /* A field at the head of a long list. */
+  .ft-field-list {
+    max-width: 22rem;
+    margin: 0.3rem 0 0.7rem;
+  }
+
+  /* Jump to a letter in a list sorted by name. */
+  .ft-az {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+    padding: 0.2rem 0 0.5rem;
+  }
+
+  .ft-az .ft-kn {
+    padding: 0.15rem 0;
+    font-size: 0.8rem;
+  }
+
+  .ft-az .ft-kn:disabled {
+    opacity: 0.5;
+  }
+
   /* The foot of the column: how to move, said once. */
   .ft-foot {
     display: flex;
