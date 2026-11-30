@@ -485,6 +485,55 @@ pub fn slot_family(slot: &str) -> String {
         .join(" ")
 }
 
+/// The slot label without its number, in the provider's spelling:
+/// `NBA GAME 09` -> `NBA GAME`. This is the family name shown to the user.
+pub fn family_label(slot: &str) -> String {
+    slot.split_whitespace()
+        .filter(|word| !word.chars().all(|c| c.is_ascii_digit()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The teams (or players) of a fixture title, in the provider's spelling,
+/// without the competition in front, rankings and round notes:
+/// `FÚTBOL MASCULINO NCAA - NC STATE @ #6 OREGON STATE (THIRD ROUND)` ->
+/// `NC STATE`, `OREGON STATE`. Empty when the title is not a fixture.
+pub fn teams(title: &str) -> Vec<String> {
+    static VERSUS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\s+(?:@|vs\.?|v\.?)\s+").expect("valid regex"));
+    static LEAD_IN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^.*(?:\s[-–—]\s|:\s)").expect("valid regex"));
+    static TRAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:\s[-–—]\s|\s\(|:\s).*$").expect("valid regex"));
+    static RANKING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(?:#|NO\.\s*)\d+\s+").expect("valid regex"));
+    let sides: Vec<&str> = VERSUS.split(title).collect();
+    if sides.len() < 2 {
+        return Vec::new();
+    }
+    let last = sides.len() - 1;
+    sides
+        .iter()
+        .enumerate()
+        .filter_map(|(i, side)| {
+            let side = if i == 0 {
+                LEAD_IN.replace(side, "")
+            } else {
+                std::borrow::Cow::Borrowed(*side)
+            };
+            let side = if i == last || i > 0 {
+                TRAIL.replace(&side, "").into_owned()
+            } else {
+                side.into_owned()
+            };
+            let side = RANKING.replace(&side, "");
+            let team = side.split_whitespace().collect::<Vec<_>>().join(" ");
+            let words = team.split(' ').count();
+            (team.chars().any(char::is_alphabetic) && words <= 5).then_some(team)
+        })
+        .collect()
+}
+
 /// Variant key shared by the feeds of one event: same country prefix, same
 /// slot family, same start, same title. Titles that only differ in how the
 /// teams are written are merged afterwards (see `same_event_title`).
@@ -924,6 +973,42 @@ mod test_event_slot {
         assert_eq!(slot_family("TV4 PLAY PPV 2"), "tv play ppv");
         assert!(!same_event_title("FINAL", "WOMEN'S FINAL"));
         assert_eq!(slot_family(""), "");
+        assert_eq!(family_label("NBA GAME 09"), "NBA GAME");
+        assert_eq!(family_label("ESPN+ 471"), "ESPN+");
+        assert_eq!(family_label("TV4 PLAY PPV 2"), "TV4 PLAY PPV");
+    }
+
+    #[test]
+    fn teams_are_taken_from_fixture_titles() {
+        assert_eq!(
+            teams("GOLDEN STATE WARRIORS @ LA CLIPPERS"),
+            vec!["GOLDEN STATE WARRIORS", "LA CLIPPERS"]
+        );
+        assert_eq!(
+            teams("FÚTBOL MASCULINO NCAA - NC STATE @ #6 OREGON STATE (THIRD ROUND)"),
+            vec!["NC STATE", "OREGON STATE"]
+        );
+        assert_eq!(teams("NBA ON TSN: HAWKS @ KNICKS"), vec!["HAWKS", "KNICKS"]);
+        assert_eq!(
+            teams("Ice Hockey - Pelham Panthers vs Stratford Warriors"),
+            vec!["Pelham Panthers", "Stratford Warriors"]
+        );
+        assert_eq!(
+            teams("RAIDERS @ BROWNS - NFL GAME PASS"),
+            vec!["RAIDERS", "BROWNS"]
+        );
+        assert_eq!(
+            teams("UDINESE VS FIORENTINA"),
+            vec!["UDINESE", "FIORENTINA"]
+        );
+        assert_eq!(
+            teams("UFC BJJ 14: TACKETT VS WOJCIK"),
+            vec!["TACKETT", "WOJCIK"]
+        );
+        // Not fixtures.
+        assert!(teams("CAGE WARRIORS 216 PRELIMS").is_empty());
+        assert!(teams("NFL LIVE").is_empty());
+        assert!(teams("").is_empty());
     }
 
     /// Manual survey of a real catalog (read-only; any copy will do):

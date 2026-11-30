@@ -324,6 +324,34 @@ pub(crate) const EVENT_MIGRATION: &str = r#"
   ALTER TABLE channels ADD COLUMN event_feed INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// Migration: index over the few thousand rows that are timed events, so
+/// listing what is live or about to start does not walk every live channel;
+/// and the leading country / language tag of the name (`US`, `EN`) as a
+/// column, so results can be filtered and counted by it without taking
+/// every name apart in SQL.
+pub(crate) const EVENT_INDEX_MIGRATION: &str = r#"
+  CREATE INDEX IF NOT EXISTS index_channels_event_start
+    ON channels(event_start)
+    WHERE event_start IS NOT NULL;
+  ALTER TABLE channels ADD COLUMN prefix TEXT;
+"#;
+
+/// Fills `prefix` for every existing channel. Runs inside the migration
+/// transaction.
+fn backfill_prefixes(tx: &Transaction) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, Option<String>)> = tx
+        .prepare("SELECT id, name FROM channels")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut update = tx.prepare("UPDATE channels SET prefix = ? WHERE id = ?")?;
+    for (id, name) in rows {
+        if let Some(prefix) = search_text::prefix_tag(&name.unwrap_or_default()) {
+            update.execute(params![prefix.to_uppercase(), id])?;
+        }
+    }
+    Ok(())
+}
+
 thread_local! {
     /// Fixed clock for tests on this thread; 0 means the real clock.
     static TEST_NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
@@ -610,6 +638,12 @@ fn apply_migrations() -> Result<()> {
         // of it the slot is.
         M::up_with_hook(EVENT_MIGRATION, |tx: &Transaction| {
             backfill_events(tx)?;
+            Ok(())
+        }),
+        // "Live now" and filter chips: an index over timed events, and the
+        // country / language prefix as a column.
+        M::up_with_hook(EVENT_INDEX_MIGRATION, |tx: &Transaction| {
+            backfill_prefixes(tx)?;
             Ok(())
         }),
     ]);
@@ -1015,8 +1049,8 @@ pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
     // rebuilds it, and single-row callers mark it dirty.
     tx.prepare_cached(
         r#"
-INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed, prefix)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name, source_id, url, series_id, season_id)
 DO UPDATE SET
     url = excluded.url,
@@ -1032,7 +1066,8 @@ DO UPDATE SET
     variant_key = excluded.variant_key,
     event_start = excluded.event_start,
     event_end_estimate = excluded.event_end_estimate,
-    event_feed = excluded.event_feed;
+    event_feed = excluded.event_feed,
+    prefix = excluded.prefix;
 "#,
     )?
     .execute(params![
@@ -1055,6 +1090,7 @@ DO UPDATE SET
         derived.event_start,
         derived.event_end_estimate,
         derived.event_feed,
+        derived.prefix,
     ])?;
     Ok(())
 }
@@ -1208,6 +1244,9 @@ pub(crate) enum ChannelMatch {
         /// The query is not the name of a permanent live channel, so live
         /// and upcoming events lead the results (see `rank_order`).
         events_first: bool,
+        /// What the user follows and watches: breaks ties between equally
+        /// relevant rows and orders events of the same state.
+        prefs: Arc<crate::live_prefs::RankPrefs>,
     },
 }
 
@@ -1259,6 +1298,10 @@ impl ChannelMatch {
             substring_match: parsed.substring_match(),
             query: parsed,
             events_first,
+            prefs: crate::live_prefs::RankPrefs::current(conn).unwrap_or_else(|e| {
+                log(format!("live preferences skipped: {e:?}"));
+                Arc::default()
+            }),
         }
     }
 
@@ -1342,6 +1385,8 @@ impl ChannelMatch {
     ///    live now comes right after the exact-name channels (tier 0.6
     ///    below).
     ///    Ended events and empty slots go to the back for every query.
+    ///    Events in the same state are ordered by what the user follows
+    ///    (`live_prefs::RankPrefs`) before time.
     /// 3. Match tier on the core name (for an event slot: the event title):
     ///    exact (0), an event that is live now (0.6), followed by more words
     ///    (1), prefix of a longer word (2),
@@ -1350,28 +1395,47 @@ impl ChannelMatch {
     ///    recently watched channels get a boost that is deliberately smaller
     ///    than one tier, so an exact match always outranks a boosted weaker
     ///    match.
-    /// 4. Among live events the main feed before alternate feeds; then live
+    /// 4. Rows of equal relevance: what the user follows first (preferences
+    ///    never remove a row and never outrank a better match).
+    /// 5. Among live events the main feed before alternate feeds; then live
     ///    channels before movies before series, shorter names first.
     fn rank_order(&self) -> Option<(String, Vec<rusqlite::types::Value>)> {
         use rusqlite::types::Value;
-        let (query, in_word_index, events_first) = match self {
+        let (query, in_word_index, events_first, preference) = match self {
             // One or two letters say nothing about an event.
-            ChannelMatch::CorePrefix { query, .. } => (query, None, None),
+            ChannelMatch::CorePrefix { query, .. } => (query, None, None, None),
             ChannelMatch::Words {
                 query,
                 fts_match,
                 substring_match,
                 events_first,
+                prefs,
             } => (
                 query,
                 substring_match.as_ref().map(|_| fts_match),
                 Some(*events_first),
+                prefs.score_sql(),
             ),
             ChannelMatch::All | ChannelMatch::Like(_) => return None,
         };
-        let text = |value: &str| Value::Text(value.to_string());
         // Whether event rows may be moved to the front.
         let about_event = if events_first == Some(true) { "1" } else { "0" };
+        // The preference score is 0..4, higher = closer to what the user
+        // follows. Without preferences both terms are left out, so the
+        // statement is exactly what it was.
+        let personal = preference.is_some();
+        let (preference, preference_values) = preference.unwrap_or_default();
+        let (event_preference, tie_preference) = match personal {
+            true => (
+                format!(
+                    "CASE WHEN event_start IS NOT NULL AND (? >= event_end_estimate OR ({about_event}))
+             THEN -({preference}) ELSE 0 END,"
+                ),
+                format!("-({preference}),"),
+            ),
+            false => (String::new(), String::new()),
+        };
+        let text = |value: &str| Value::Text(value.to_string());
         let last_tier = match in_word_index {
             None => "ELSE 4",
             Some(_) => {
@@ -1388,6 +1452,7 @@ impl ChannelMatch {
             WHEN ? >= event_start THEN 0
             ELSE 1
         END,
+        {event_preference}
         CASE WHEN event_start IS NULL THEN 0
              WHEN ? >= event_end_estimate THEN -event_start
              WHEN ? < event_start AND ({about_event}) THEN event_start
@@ -1402,6 +1467,7 @@ impl ChannelMatch {
         END
         - (CASE WHEN favorite = 1 THEN 0.5 ELSE 0 END)
         - (CASE WHEN last_watched IS NOT NULL THEN 0.3 ELSE 0 END),
+        {tie_preference}
         CASE WHEN event_start IS NOT NULL AND ? >= event_start AND ? < event_end_estimate
              THEN event_feed ELSE 0 END,
         (row_kind = 1),
@@ -1410,13 +1476,19 @@ impl ChannelMatch {
         );
         // In the order the placeholders appear above.
         let now = Value::Integer(now_unix());
-        let mut values = vec![now.clone(); 4];
+        let mut values = vec![now.clone(); 2];
+        if personal {
+            values.push(now.clone());
+            values.extend(preference_values.iter().cloned());
+        }
+        values.extend([now.clone(), now.clone()]);
         values.push(text(&query.folded));
         values.extend([now.clone(), now.clone()]);
         values.extend(vec![text(&query.folded); 3]);
         if let Some(fts_match) = in_word_index {
             values.push(text(fts_match));
         }
+        values.extend(preference_values);
         values.extend([now.clone(), now]);
         Some((sql, values))
     }
@@ -2358,7 +2430,7 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
         SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?,
             search_name = ?, name_core = ?, row_kind = ?,
             variant_key = ?, variant_rep = 1, variant_count = 1,
-            event_start = ?, event_end_estimate = ?, event_feed = ?
+            event_start = ?, event_end_estimate = ?, event_feed = ?, prefix = ?
         WHERE id = ?
     "#,
         params![
@@ -2374,6 +2446,7 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
             derived.event_start,
             derived.event_end_estimate,
             derived.event_feed,
+            derived.prefix,
             channel.data.id
         ],
     )?;
@@ -2920,6 +2993,7 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(VARIANT_INDEXES).unwrap();
     conn.execute_batch(CATEGORY_INDEX_MIGRATION).unwrap();
     conn.execute_batch(EVENT_MIGRATION).unwrap();
+    conn.execute_batch(EVENT_INDEX_MIGRATION).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -3867,7 +3941,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })

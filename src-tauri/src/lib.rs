@@ -24,6 +24,7 @@ pub mod bulk_action_type;
 pub mod epg;
 pub mod event_slot;
 pub mod history;
+pub mod live_prefs;
 pub mod log;
 pub mod m3u;
 pub mod media_type;
@@ -72,6 +73,11 @@ pub fn run() {
             get_variants,
             search_index_status,
             list_categories,
+            list_events,
+            get_live_preferences,
+            set_live_preferences,
+            suggest_live_preferences,
+            list_followable,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -273,6 +279,37 @@ fn get_variants(channel_id: i64) -> Result<browse::Variants, String> {
 #[tauri::command(async)]
 fn list_categories(request: browse::CategoriesRequest) -> Result<Vec<browse::Category>, String> {
     browse::list_categories(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn list_events(request: browse::EventsRequest) -> Result<browse::EventsPage, String> {
+    browse::list_events(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_live_preferences() -> Result<live_prefs::LivePreferences, String> {
+    live_prefs::get_live_preferences().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn set_live_preferences(
+    preferences: live_prefs::LivePreferences,
+) -> Result<live_prefs::LivePreferences, String> {
+    live_prefs::set_live_preferences(preferences).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn suggest_live_preferences(
+    request: live_prefs::SuggestRequest,
+) -> Result<live_prefs::Suggestions, String> {
+    live_prefs::suggest_live_preferences(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn list_followable(
+    request: live_prefs::FollowableRequest,
+) -> Result<live_prefs::Followable, String> {
+    live_prefs::list_followable(request).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -672,6 +709,11 @@ mod test_ipc {
                 list_categories,
                 search_index_status,
                 get_home_rows,
+                list_events,
+                get_live_preferences,
+                set_live_preferences,
+                suggest_live_preferences,
+                list_followable,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -752,6 +794,95 @@ mod test_ipc {
         )
         .unwrap();
         assert!(categories.is_array());
+
+        let events = invoke(
+            &webview,
+            "list_events",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "states": ["live", "upcoming"],
+                "upcoming_hours": 12,
+                "family": null,
+                "offset": 0,
+                "limit": 20,
+                "collapse_variants": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(events["total"], 0);
+        assert!(events["families"].is_array());
+        // Filters and the facets flag travel inside the same request object.
+        let filtered = invoke(
+            &webview,
+            "browse",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "media_types": [1],
+                "prefixes": ["FR"],
+                "quality": ["4K"],
+                "event_states": [],
+                "include_facets": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["facets"]["has_4k"], true);
+
+        // Live preferences: a bare struct argument is named after the Rust
+        // parameter, `preferences`.
+        let stored = invoke(
+            &webview,
+            "set_live_preferences",
+            json!({ "preferences": {
+                "preferred_prefixes": ["us"],
+                "followed_families": ["NBA GAME"],
+                "followed_teams": ["Knicks"]
+            }}),
+        )
+        .unwrap();
+        assert_eq!(stored["preferred_prefixes"][0], "US");
+        let read = invoke(&webview, "get_live_preferences", json!({})).unwrap();
+        assert_eq!(read, stored);
+        let personal = invoke(
+            &webview,
+            "list_events",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "personalise": true,
+                "big_events": false,
+                "only_preferred": true
+            }}),
+        )
+        .unwrap();
+        assert!(personal["items"].is_array());
+        let suggestions = invoke(
+            &webview,
+            "suggest_live_preferences",
+            json!({ "request": { "source_ids": [source_id], "country": "en-US" } }),
+        )
+        .unwrap();
+        assert_eq!(suggestions["country_prefixes"][0], "US");
+        assert_eq!(suggestions["preferences"]["followed_teams"][0], "Knicks");
+        assert!(suggestions["learned"]["teams"].is_array());
+        let followable = invoke(
+            &webview,
+            "list_followable",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "prefixes": ["US"],
+                "team_query": "war",
+                "limit": 10
+            }}),
+        )
+        .unwrap();
+        assert!(followable["prefixes"].is_array() && followable["teams"].is_array());
+        // Leave the shared test database without preferences.
+        invoke(
+            &webview,
+            "set_live_preferences",
+            json!({ "preferences": {} }),
+        )
+        .unwrap();
 
         let status = invoke(&webview, "search_index_status", json!({})).unwrap();
         assert!(status["state"].is_string());
