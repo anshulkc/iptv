@@ -12,6 +12,7 @@ import { familyLabel, tidyCase } from "../ui/describe";
 import { DetailsService } from "../details/details.service";
 import { MemoryService } from "../../memory.service";
 import { MoreActionsService } from "../more/more-actions.service";
+import { CustomListsService } from "../custom/custom-lists.service";
 import { ItemContext } from "./action-menu.service";
 import { Item, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
@@ -42,6 +43,7 @@ export class ItemActionsService {
   private details = inject(DetailsService);
   private memory = inject(MemoryService);
   private more = inject(MoreActionsService);
+  private customLists = inject(CustomListsService);
 
   /** @param key focus key of the item's line, where panels expand */
   actionsFor(item: Item, key: string | null, context: ItemContext = {}): ItemAction[] {
@@ -72,6 +74,7 @@ export class ItemActionsService {
         actions.push({ id: "guide", label: "Guide", run: () => this.details.show(item, key, "guide") });
       }
       actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
+      if (key) actions.push({ id: "restream", label: "Re-stream", run: () => this.details.show(item, key, "restream") });
     }
     if (kind === "movie" && item.id != null && item.url) {
       const id = String(item.id);
@@ -114,6 +117,11 @@ export class ItemActionsService {
       actions.push({ id: "unwatch", label: "Remove from history", warn: true, run: () => this.library.removeFromHistory(item) });
     }
     actions.push(...this.more.actionsFor(item, key, context));
+    if (kind !== "series" && this.memory.CustomSourceIds.has(item.source_id!)) {
+      if (key) actions.push({ id: "edit-channel", label: "Edit", run: () => this.details.show(item, key, "edit-channel") });
+      actions.push({ id: "share-channel", label: "Share", run: () => this.customLists.shareChannel(item) });
+      if (key) actions.push({ id: "delete-channel", label: "Delete", warn: true, run: () => this.details.show(item, key, "delete-channel") });
+    }
     const hidden = this.library.isHidden(item);
     actions.push({ id: "hide", label: hidden ? "Unhide" : "Hide", run: () => this.library.setHidden(item, !hidden) });
     return actions;

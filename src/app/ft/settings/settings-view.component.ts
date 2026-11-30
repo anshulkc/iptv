@@ -13,6 +13,8 @@ import { TimeAgoPipe } from "../../pipes/time-ago.pipe";
 import { TimeUntilPipe } from "../../pipes/time-until.pipe";
 import { ToastService } from "../../toast/toast.service";
 import { sanitizeFileName } from "../../utils";
+import { CustomSourceToolsComponent } from "../custom/custom-source-tools.component";
+import { CustomToolsService } from "../custom/custom-tools.service";
 import { SettingsDataService } from "../data/settings-data.service";
 import { FocusService } from "../focus/focus.service";
 import { handlePageKey } from "../focus/page-keys";
@@ -86,6 +88,7 @@ const DEFAULTS: Settings = {
     HlmSwitchImports,
     TimeAgoPipe,
     TimeUntilPipe,
+    CustomSourceToolsComponent,
   ],
   templateUrl: "./settings-view.component.html",
   host: {
@@ -102,6 +105,7 @@ export class SettingsViewComponent {
   private toast = inject(ToastService);
   private focus = inject(FocusService);
   private memory = inject(MemoryService);
+  private customTools = inject(CustomToolsService);
 
   protected readonly theme = inject(ThemeService);
   protected readonly themes: { id: ThemeChoice; label: string }[] = [
@@ -399,6 +403,7 @@ export class SettingsViewComponent {
 
   /** Escape: cancel what is open, then from the panel to its tab, then leave. */
   protected back() {
+    if (this.customTools.dismiss()) return;
     if (this.confirming() !== null) {
       this.confirming.set(null);
       return;
