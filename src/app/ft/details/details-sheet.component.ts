@@ -15,7 +15,7 @@ import { Channel } from "../../models/channel";
 import { CatalogService } from "../data/catalog.service";
 import { FavoritesService } from "../data/favorites.service";
 import { FocusService } from "../focus/focus.service";
-import { kindOf } from "../models";
+import { Item, displayName, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
 import { ArtComponent } from "../ui/art.component";
 import { DetailsService } from "./details.service";
@@ -41,12 +41,27 @@ export class DetailsSheetComponent {
   private focus = inject(FocusService);
   private memory = inject(MemoryService);
   private guard = new LatestGuard();
+  private variantGuard = new LatestGuard();
 
   private readonly sheet = viewChild<ElementRef<HTMLElement>>("sheet");
 
-  protected readonly item = this.details.detail;
+  /** The entry the sheet was opened on. */
+  protected readonly opened = this.details.detail as () => Item | null;
+  /** Other versions of the same title (quality, language); empty when there is only one. */
+  protected readonly variants = signal<Item[]>([]);
+  private readonly chosenId = signal<number | null>(null);
+  /** The version that Play, My list and the episode list act on. */
+  protected readonly item = computed<Item | null>(() => {
+    const opened = this.opened();
+    if (!opened) return null;
+    return this.variants().find((variant) => variant.id === this.chosenId()) ?? opened;
+  });
+  protected readonly title = computed(() => {
+    const opened = this.opened();
+    return opened ? displayName(opened) : "";
+  });
   protected readonly isSeries = computed(() => {
-    const item = this.item();
+    const item = this.opened();
     return !!item && kindOf(item) === "series";
   });
   protected readonly favorite = computed(() => {
@@ -74,11 +89,14 @@ export class DetailsSheetComponent {
   constructor() {
     // Opening and closing: load what the sheet needs and move focus with it.
     effect(() => {
-      const item = this.item();
+      const item = this.opened();
       const element = this.sheet()?.nativeElement ?? null;
       untracked(() => {
         this.focus.scope.set(item ? element : null);
         if (item && element) {
+          this.variants.set([]);
+          this.chosenId.set(item.id ?? null);
+          this.loadVariants(item);
           if (kindOf(item) === "series") this.loadSeasons(item);
           requestAnimationFrame(() => this.focus.focus(this.focus.byKey("play", element) ?? this.focus.focusables(element)[0]));
         }
@@ -86,7 +104,7 @@ export class DetailsSheetComponent {
     });
     let wasOpen = false;
     effect(() => {
-      const open = !!this.item();
+      const open = !!this.opened();
       if (wasOpen && !open) {
         const key = this.details.openerKey;
         requestAnimationFrame(() =>
@@ -95,6 +113,31 @@ export class DetailsSheetComponent {
       }
       wasOpen = open;
     });
+  }
+
+  /** Asks for the other versions, unless the list already said there is only one. */
+  private async loadVariants(item: Item) {
+    if (item.variant_count === 1) return;
+    const token = this.variantGuard.next();
+    try {
+      const variants = await this.catalog.variants(item);
+      if (this.variantGuard.isCurrent(token) && this.opened() === item && variants.length > 1) {
+        this.variants.set(variants);
+      }
+    } catch (e) {
+      // The sheet works without the picker; the opened version stays playable.
+      console.error(e);
+    }
+  }
+
+  protected chooseVariant(variant: Item) {
+    if (variant.id === this.chosenId()) return;
+    this.chosenId.set(variant.id ?? null);
+    if (kindOf(variant) === "series") this.loadSeasons(variant);
+  }
+
+  protected variantLabel(variant: Item): string {
+    return variant.variant_label?.trim() || "Standard";
   }
 
   protected retry() {
@@ -148,9 +191,8 @@ export class DetailsSheetComponent {
   }
 
   protected playEpisode(episode: Channel) {
-    const series = this.item();
     // The bar shows the series with the episode beside it.
-    this.player.play(episode, undefined, series?.name ?? undefined);
+    this.player.play(episode, undefined, this.title() || undefined);
   }
 
   protected toggleFavorite() {

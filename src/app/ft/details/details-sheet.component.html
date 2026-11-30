@@ -5,7 +5,7 @@
     data-zone="sheet"
     role="dialog"
     aria-modal="true"
-    [attr.aria-label]="'Details: ' + (it.name ?? '')"
+    [attr.aria-label]="'Details: ' + title()"
     class="fixed inset-y-0 right-0 z-10 w-[min(27rem,100%)] overflow-auto border-l border-ft-line bg-ft-panel px-[1.4rem] pt-[1.3rem] pb-20"
   >
     <button
@@ -21,8 +21,11 @@
     <div class="mt-[2.4rem] mb-[1.3rem] flex gap-4">
       <ft-art [image]="it.image" [name]="it.name" shape="poster" class="w-[6.5rem] self-start !rounded-ft-card text-[1.8rem]" />
       <div class="min-w-0">
-        <h2 class="mb-[.35rem] text-[1.4rem] leading-[1.2] font-[650] tracking-[-.01em] [overflow-wrap:anywhere]">{{ it.name }}</h2>
+        <h2 class="mb-[.35rem] text-[1.4rem] leading-[1.2] font-[650] tracking-[-.01em] [overflow-wrap:anywhere]">{{ title() }}</h2>
         <p class="text-[.9rem] text-ft-mut">
+          @if (opened()?.year; as year) {
+            {{ year }} ·
+          }
           {{ isSeries() ? "Series" : "Movie" }}
           @if (isSeries() && seasons().status === "ready") {
             · {{ $any(seasons()).value.length }} {{ $any(seasons()).value.length === 1 ? "season" : "seasons" }}
@@ -50,6 +53,25 @@
         {{ favorite() ? "★ In My list" : "☆ Add to My list" }}
       </button>
     </div>
+
+    @if (variants().length > 1) {
+      <div class="ft-label mb-2" id="version-label">Version</div>
+      <div class="mb-6 grid gap-[.15rem]" role="radiogroup" aria-labelledby="version-label">
+        @for (variant of variants(); track variant.id) {
+          <button
+            type="button"
+            role="radio"
+            data-f
+            [attr.data-k]="'v' + variant.id"
+            class="ft-opt"
+            [attr.aria-checked]="variant.id === it.id"
+            (click)="chooseVariant(variant)"
+          >
+            <i aria-hidden="true"></i>{{ variantLabel(variant) }}
+          </button>
+        }
+      </div>
+    }
 
     @if (isSeries()) {
       @switch (seasons().status) {

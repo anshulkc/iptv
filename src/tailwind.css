@@ -567,6 +567,38 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-text);
   }
 
+  /* One choice in a list of options (a version of a title). */
+  .ft-opt {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    width: 100%;
+    padding: 0.55rem 0.6rem;
+    color: var(--ft-mut);
+    text-align: left;
+  }
+
+  .ft-opt:hover {
+    background: var(--ft-raise);
+  }
+
+  .ft-opt[aria-checked="true"] {
+    color: var(--ft-text);
+  }
+
+  .ft-opt i {
+    flex: none;
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 0.12rem solid var(--ft-dim);
+    border-radius: 50%;
+  }
+
+  .ft-opt[aria-checked="true"] i {
+    border-color: var(--ft-acc);
+    background: radial-gradient(var(--ft-acc) 45%, transparent 50%);
+  }
+
   .ft-chip small {
     margin-left: 0.3rem;
     color: var(--ft-dim);
