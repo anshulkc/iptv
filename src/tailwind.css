@@ -463,8 +463,12 @@ html.ft body[data-kbd] input[data-f]:focus {
     padding: 1.4rem 1.3rem var(--ft-page-bottom);
   }
 
-  .ft-sentinel {
-    height: 1px;
+  /* Hidden copy of a layout that a windowed list measures. */
+  .ft-probe {
+    visibility: hidden;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
   }
 
   .ft-note-below {

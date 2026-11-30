@@ -1,18 +1,22 @@
-import { Injectable } from "@angular/core";
+import { Injectable, signal } from "@angular/core";
 import { BrowseSelection } from "../data/catalog.service";
 import { MediaKind } from "../models";
 
 /** Remembers which category each section was on, for coming back to it. */
 @Injectable({ providedIn: "root" })
 export class BrowseStateService {
-  private readonly selection = new Map<MediaKind, BrowseSelection>();
+  private readonly selection = signal<ReadonlyMap<MediaKind, BrowseSelection>>(new Map());
 
+  /** Reactive: a computed that calls this follows later changes. */
   get(kind: MediaKind): BrowseSelection {
-    return this.selection.get(kind) ?? "*";
+    return this.selection().get(kind) ?? "*";
   }
 
   set(kind: MediaKind, selection: BrowseSelection) {
-    this.selection.set(kind, selection);
+    if (this.get(kind) === selection) return;
+    const next = new Map(this.selection());
+    next.set(kind, selection);
+    this.selection.set(next);
   }
 }
 

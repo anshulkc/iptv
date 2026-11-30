@@ -1,0 +1,63 @@
+<!-- Hidden copy of the layout, used only to read its columns and gaps. -->
+<div #probe class="ft-probe" [class]="gridClass()" aria-hidden="true">
+  @for (_ of probeSlots; track $index) {
+    <div></div>
+  }
+</div>
+
+@switch (status()) {
+  @case ("loading") {
+    <div [class]="gridClass()" aria-hidden="true">
+      @for (_ of probeSlots.slice(0, columns() * skeletonRows.length); track $index) {
+        @if (layout() === "rows") {
+          <div class="ft-skeleton-row"><div class="ft-skeleton ft-skeleton-art"></div><div class="ft-skeleton ft-skeleton-line"></div></div>
+        } @else if (layout() === "tiles") {
+          <div class="ft-skeleton ft-skeleton-tile"></div>
+        } @else {
+          <div class="ft-skeleton ft-skeleton-poster"></div>
+        }
+      }
+    </div>
+  }
+  @case ("error") {
+    <ft-notice message="This list could not be loaded." (retry)="retry()" />
+  }
+  @case ("ready") {
+    @if (total() === 0) {
+      <ng-content select="[empty]" />
+    } @else {
+      <cdk-virtual-scroll-viewport [itemSize]="rowHeight()" [minBufferPx]="rowHeight() * 3" [maxBufferPx]="rowHeight() * 6">
+        <div
+          *cdkVirtualFor="let row of rowIndexes(); trackBy: trackRow"
+          [class]="gridClass()"
+          [style.margin-bottom.px]="rowGap()"
+          [style.height.px]="rowHeight() - rowGap()"
+          style="align-items: start"
+          [attr.data-row]="row"
+        >
+          @for (cell of cells(row); track cell.index) {
+            @if (cell.item; as item) {
+              @switch (layout()) {
+                @case ("rows") {
+                  <ft-channel-row [channel]="item" [k]="k()" />
+                }
+                @case ("tiles") {
+                  <button ftTile [channel]="item" [k]="k()" [poster]="kind(item) !== 'live'"></button>
+                }
+                @default {
+                  <button ftPoster [channel]="item" [k]="k()"></button>
+                }
+              }
+            } @else if (layout() === "rows") {
+              <div data-placeholder class="ft-skeleton-row"><div class="ft-skeleton ft-skeleton-art"></div><div class="ft-skeleton ft-skeleton-line"></div></div>
+            } @else if (layout() === "tiles") {
+              <div data-placeholder class="ft-skeleton ft-skeleton-tile"></div>
+            } @else {
+              <div data-placeholder class="ft-skeleton ft-skeleton-poster"></div>
+            }
+          }
+        </div>
+      </cdk-virtual-scroll-viewport>
+    }
+  }
+}

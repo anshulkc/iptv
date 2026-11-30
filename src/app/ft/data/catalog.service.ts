@@ -35,6 +35,37 @@ export interface Category {
 /** What a section page lists: everything, the favourites, or one category. */
 export type BrowseSelection = "*" | "fav" | number;
 
+/** A slice of a list, with the size of the whole list when it was asked for. */
+export interface ItemRange {
+  items: Item[];
+  total?: number;
+}
+
+const BROWSE_VIEW_ALL = 0;
+const BROWSE_VIEW_FAVORITES = 1;
+/** Most items the backend returns for one `browse` call. */
+export const BROWSE_MAX_LIMIT = 200;
+
+/** `browse` request and response, as the backend defines them. */
+interface BrowseRequest {
+  source_ids: number[];
+  media_types: number[];
+  view?: number;
+  group_id?: number | null;
+  query?: string | null;
+  sort?: number;
+  offset?: number;
+  limit?: number | null;
+  include_total?: boolean;
+  collapse_variants?: boolean;
+}
+
+interface BrowsePage {
+  total?: number;
+  offset: number;
+  items: Item[];
+}
+
 /** `search_grouped` request and response, as the backend defines them. */
 interface GroupedSearchRequest {
   query: string;
@@ -222,16 +253,39 @@ export class CatalogService {
     return categories;
   }
 
-  /** One page of a section list. Films and series are listed by name, channels in provider order. */
-  browsePage(kind: MediaKind, selection: BrowseSelection, page: number): Promise<Channel[]> {
-    const base: Partial<Filters> = {
+  /**
+   * A range of a section list, with versions of a title collapsed into one
+   * entry. Films and series are listed by name, channels in provider order.
+   * Ask for the total with the first range only; it costs a count.
+   */
+  async browseRange(
+    kind: MediaKind,
+    selection: BrowseSelection,
+    offset: number,
+    limit: number,
+    includeTotal: boolean,
+  ): Promise<ItemRange> {
+    const request: BrowseRequest = {
+      source_ids: await this.enabledSourceIds(),
       media_types: [KIND_TO_MEDIA_TYPE[kind]],
-      page,
+      view: selection === "fav" ? BROWSE_VIEW_FAVORITES : BROWSE_VIEW_ALL,
+      group_id: typeof selection === "number" ? selection : null,
       sort: kind === "live" ? SortType.provider : SortType.alphabeticalAscending,
+      offset,
+      limit,
+      include_total: includeTotal,
+      collapse_variants: true,
     };
-    if (selection === "*") return this.search(base);
-    if (selection === "fav") return this.search({ ...base, view_type: ViewMode.Favorites });
-    return this.search({ ...base, view_type: ViewMode.Categories, group_id: selection });
+    const page = await invoke<BrowsePage>("browse", { request });
+    return { items: page.items ?? [], total: page.total };
+  }
+
+  /** Every version of a title (qualities, languages), the given one included. */
+  async variants(item: Item): Promise<Item[]> {
+    const result = await invoke<{ channel_id: number; variants: Item[] }>("get_variants", {
+      channelId: item.id,
+    });
+    return result.variants ?? [];
   }
 
   /** The seasons of a series. Asks the provider for its episode list first, once per session. */

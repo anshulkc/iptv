@@ -34,7 +34,7 @@ export interface CollectionItem {
   selector: "ft-section",
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (heading()) {
+    @if (heading() || (count() !== null && count() !== "")) {
       <div class="ft-hd">
         @if (level() === 1) {
           <h1>{{ heading() }}</h1>

@@ -10,8 +10,8 @@
       (focus)="onCategoryFocus('*')"
     >
       <span>{{ allLabel }}</span>
-      @if (total() !== null) {
-        <small>{{ total() }}</small>
+      @if (allCount() !== null) {
+        <small>{{ allCount() }}</small>
       }
     </button>
     <button
@@ -52,35 +52,17 @@
     }
   </nav>
 
-  <section #content data-zone="content" class="ft-page ft-page-pane">
+  <section cdkVirtualScrollingElement data-zone="content" class="ft-page ft-page-pane">
     <ft-section [heading]="title()" [count]="countLine()" [level]="1">
-      @switch (status()) {
-        @case ("loading") {
-          <ft-collection-skeleton [layout]="layout" />
-        }
-        @case ("error") {
-          <ft-notice message="This list could not be loaded." (retry)="retry()" />
-        }
-        @case ("ready") {
-          @if (items().length === 0) {
-            <p class="ft-note">
-              @if (selection() === "fav") {
-                Nothing here yet. Use the star on a channel, or “Add to My list” on a title.
-              } @else {
-                Nothing in this category.
-              }
-            </p>
+      <ft-virtual-collection [load]="loader()" [layout]="layout" [k]="kind === 'live' ? 'c' : 'p'" (totalChange)="total.set($event)">
+        <p empty class="ft-note">
+          @if (selection() === "fav") {
+            Nothing here yet. Use the star on a channel, or “Add to My list” on a title.
           } @else {
-            <ft-collection [items]="items()" [layout]="layout" [k]="kind === 'live' ? 'c' : 'p'" />
+            Nothing in this category.
           }
-          @if (hasMore()) {
-            <div #sentinel class="ft-sentinel" aria-hidden="true"></div>
-            @if (loadingMore()) {
-              <p class="ft-note ft-note-below">Loading more…</p>
-            }
-          }
-        }
-      }
+        </p>
+      </ft-virtual-collection>
     </ft-section>
   </section>
 </div>
