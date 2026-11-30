@@ -1,4 +1,5 @@
 import { DestroyRef, inject } from "@angular/core";
+import { ThemeService } from "./theme.service";
 
 let users = 0;
 
@@ -10,8 +11,10 @@ let users = 0;
  */
 export function useFtLook(): void {
   const root = document.documentElement;
-  if (users++ === 0) root.classList.add("ft", "dark");
+  // Light or dark is ThemeService's business; creating it applies the choice.
+  inject(ThemeService);
+  if (users++ === 0) root.classList.add("ft");
   inject(DestroyRef).onDestroy(() => {
-    if (--users === 0) root.classList.remove("ft", "dark");
+    if (--users === 0) root.classList.remove("ft");
   });
 }

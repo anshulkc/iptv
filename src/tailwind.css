@@ -20,25 +20,47 @@
 
 @import "@spartan-ng/brain/hlm-tailwind-preset.css";
 
-:root {
-  /* Fred TV tokens, taken from the layout mock */
-  --ft-bg: #0e1012;
-  --ft-panel: #131619;
-  --ft-raise: #1a1e22;
-  --ft-raise-2: #22272c;
-  --ft-line: #272c32;
-  --ft-text: #ecebe7;
-  --ft-mut: #9aa0a8;
-  --ft-dim: #6b727b;
-  --ft-acc: #e9b872;
-  --ft-acc-ink: #1c1508;
-  --ft-live: #e5604d;
+/* Fonts, bundled with the app so it works offline. */
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "@fontsource/ibm-plex-mono/400.css";
 
-  --ft-root-size: clamp(14px, 0.55vw + 9.6px, 20px);
-  --ft-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --ft-font-mono: ui-monospace, Menlo, monospace;
-  --ft-focus-width: 0.14rem;
-  --ft-focus-offset: 0.14rem;
+:root {
+  /* Fred TV "Quiet" tokens: lichen paper, pine ink, one green accent. */
+  --ft-page: #f1f3ee;
+  --ft-ink: #17211d;
+  --ft-mut: #64736b;
+  --ft-rule: #d3dad1;
+  --ft-wash: #e2e8df;
+  --ft-accent: #0e6a54;
+  /* Used sparingly: something failed, or a destructive action. */
+  --ft-warn: #a2402c;
+
+  /* Type: serif for the search line and titles, sans for labels and meta,
+     mono only for raw provider details. Bundled locally; the fallbacks are
+     what shows if a file is missing. */
+  --ft-serif: "Newsreader Variable", "Newsreader", "Iowan Old Style", Georgia, serif;
+  --ft-sans: "Instrument Sans Variable", "Instrument Sans", "Helvetica Neue", system-ui, sans-serif;
+  --ft-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Names from the first (dark, tile-based) look, kept until the last
+     component using them is rebuilt. */
+  --ft-bg: var(--ft-page);
+  --ft-panel: var(--ft-page);
+  --ft-raise: var(--ft-wash);
+  --ft-raise-2: var(--ft-wash);
+  --ft-line: var(--ft-rule);
+  --ft-text: var(--ft-ink);
+  --ft-dim: var(--ft-mut);
+  --ft-acc: var(--ft-accent);
+  --ft-acc-ink: var(--ft-page);
+  --ft-live: var(--ft-warn);
+  --ft-root-size: 16px;
+  --ft-font: var(--ft-sans);
+  --ft-font-mono: var(--ft-mono);
+  --ft-focus-width: 0.1rem;
+  --ft-focus-offset: 0.15rem;
 
   /* Spacing of the page frame and between blocks */
   --ft-page-x: 1.15rem;
@@ -81,9 +103,40 @@
   --sidebar-ring: var(--ft-acc);
 }
 
+/* The dark variant. ThemeService sets data-theme from the user's choice or
+   the OS setting; the media query covers the moment before it has run. */
+:root[data-theme="dark"] {
+  --ft-page: #121916;
+  --ft-ink: #e2e8e2;
+  --ft-mut: #8a998f;
+  --ft-rule: #29342f;
+  --ft-wash: #1d2824;
+  --ft-accent: #7fd1b3;
+  --ft-warn: #e69a86;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --ft-page: #121916;
+    --ft-ink: #e2e8e2;
+    --ft-mut: #8a998f;
+    --ft-rule: #29342f;
+    --ft-wash: #1d2824;
+    --ft-accent: #7fd1b3;
+    --ft-warn: #e69a86;
+  }
+}
+
 /* Utilities for the tokens: bg-ft-panel, text-ft-mut, border-ft-line,
    text-ft-label, rounded-ft-card and so on. */
 @theme inline {
+  --color-ft-page: var(--ft-page);
+  --color-ft-ink: var(--ft-ink);
+  --color-ft-rule: var(--ft-rule);
+  --color-ft-wash: var(--ft-wash);
+  --color-ft-accent: var(--ft-accent);
+  --color-ft-warn: var(--ft-warn);
+  --font-serif: var(--ft-serif);
   --color-ft-bg: var(--ft-bg);
   --color-ft-panel: var(--ft-panel);
   --color-ft-raise: var(--ft-raise);
@@ -136,13 +189,17 @@
    global rules for html and body in styles.css. */
 html.ft {
   font-size: var(--ft-root-size);
+  color-scheme: light;
+}
+
+html.ft[data-theme="dark"] {
   color-scheme: dark;
 }
 
 html.ft body {
-  background-color: var(--ft-bg);
-  color: var(--ft-text);
-  font: 1rem/1.4 var(--ft-font);
+  background-color: var(--ft-page);
+  color: var(--ft-ink);
+  font: 400 0.92rem/1.4 var(--ft-sans);
   -webkit-font-smoothing: antialiased;
 }
 
