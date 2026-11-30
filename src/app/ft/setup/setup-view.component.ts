@@ -1,8 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from "@angular/core";
 import { Router } from "@angular/router";
-import { HlmButtonImports } from "@spartan-ng/helm/button";
-import { HlmInputImports } from "@spartan-ng/helm/input";
-import { HlmLabelImports } from "@spartan-ng/helm/label";
 import { HlmSwitchImports } from "@spartan-ng/helm/switch";
 import { ErrorService } from "../../error.service";
 import { LatestGuard } from "../../home/search-pipeline";
@@ -15,6 +12,8 @@ import { CatalogService } from "../data/catalog.service";
 import { FocusService } from "../focus/focus.service";
 import { handlePageKey } from "../focus/page-keys";
 import { useFtLook } from "../ft-look";
+import { GroupComponent } from "../ui/basics";
+import { NavLineComponent } from "../ui/items";
 import { normalizeXtreamUrl } from "./xtream-url";
 
 type Kind = "xtream" | "link" | "file" | "custom" | "import";
@@ -56,10 +55,11 @@ const OTHER_KINDS: KindInfo[] = [
 @Component({
   selector: "ft-setup-view",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [HlmButtonImports, HlmInputImports, HlmLabelImports, HlmSwitchImports],
+  imports: [GroupComponent, NavLineComponent, HlmSwitchImports],
   templateUrl: "./setup-view.component.html",
   host: {
-    class: "block h-dvh overflow-auto",
+    class: "ft-app",
+    "data-zone": "content",
     "(document:keydown)": "onKeyDown($event)",
     "(document:mousedown)": "onMouseDown()",
   },

@@ -1,4 +1,4 @@
-import { Box, Candidate, pickTargets } from "./spatial";
+import { Box, Candidate, pickByRow, pickTargets } from "./spatial";
 
 const box = (left: number, top: number, width = 100, height = 40): Box => ({
   left,
@@ -47,3 +47,36 @@ describe("pickTargets", () => {
     expect(onlyOther.outOfZone).toBe("other");
   });
 });
+
+describe("pickByRow", () => {
+  // Tabs at the left, then settings whose controls sit at the right, then a wide field.
+  const page = [
+    { item: "tab", box: box(0, 0, 80, 30) },
+    { item: "switch1", box: box(600, 50, 40, 24) },
+    { item: "switch2", box: box(600, 100, 40, 24) },
+    { item: "save", box: box(0, 150, 60, 30) },
+    { item: "cancel", box: box(80, 152, 60, 26) },
+    { item: "wide", box: box(0, 200, 640, 80) },
+  ];
+  const from = (name: string) => page.find((c) => c.item === name)!.box;
+  const others = (name: string) => page.filter((c) => c.item !== name);
+
+  it("goes to the next row even when its control is at the other side", () => {
+    expect(pickByRow(from("tab"), others("tab"), "down")).toBe("switch1");
+    expect(pickByRow(from("switch1"), others("switch1"), "down")).toBe("switch2");
+  });
+
+  it("picks the element of the row that is closest sideways", () => {
+    expect(pickByRow(from("switch2"), others("switch2"), "down")).toBe("cancel");
+    expect(pickByRow(from("wide"), others("wide"), "up")).toBe("save");
+  });
+
+  it("goes back up row by row", () => {
+    expect(pickByRow(from("switch1"), others("switch1"), "up")).toBe("tab");
+  });
+
+  it("returns nothing at the edge", () => {
+    expect(pickByRow(from("wide"), others("wide"), "down")).toBeUndefined();
+  });
+});
+

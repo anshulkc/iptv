@@ -62,3 +62,24 @@ export function pickTargets<T>(
   }
   return { inZone, outOfZone };
 }
+
+/**
+ * Picks where focus goes for Up or Down on a page laid out as rows (a form,
+ * a list of settings): the nearest row in that direction, and in it the
+ * element closest sideways. Unlike pickTargets it never skips a row because
+ * its control sits at the other side of the page.
+ */
+export function pickByRow<T>(current: Box, candidates: { item: T; box: Box }[], direction: "up" | "down"): T | undefined {
+  const distanceOf = (box: Box) => (direction === "down" ? box.top - current.bottom : current.top - box.bottom);
+  const ahead = candidates.filter(({ box }) => distanceOf(box) >= -2);
+  if (!ahead.length) return undefined;
+  const nearest = ahead.reduce((a, b) => (distanceOf(b.box) < distanceOf(a.box) ? b : a));
+  // The row of the nearest one: everything whose middle is level with it.
+  const row = ahead.filter(({ box }) => {
+    const middle = (box.top + box.bottom) / 2;
+    return middle >= nearest.box.top - 2 && middle <= nearest.box.bottom + 2;
+  });
+  // Of several that are level with the current element, the first in reading order.
+  const sideways = (box: Box) => gap(current.left, current.right, box.left, box.right);
+  return row.reduce((a, b) => (sideways(b.box) < sideways(a.box) ? b : a)).item;
+}

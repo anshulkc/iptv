@@ -1,10 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from "@angular/core";
 import { Router } from "@angular/router";
-import { HlmButtonImports } from "@spartan-ng/helm/button";
-import { HlmInputImports } from "@spartan-ng/helm/input";
-import { HlmLabelImports } from "@spartan-ng/helm/label";
 import { HlmSwitchImports } from "@spartan-ng/helm/switch";
-import { HlmTextareaImports } from "@spartan-ng/helm/textarea";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openExternal } from "@tauri-apps/plugin-shell";
 import { ErrorService } from "../../error.service";
@@ -21,21 +17,24 @@ import { SettingsDataService } from "../data/settings-data.service";
 import { FocusService } from "../focus/focus.service";
 import { handlePageKey } from "../focus/page-keys";
 import { useFtLook } from "../ft-look";
+import { ThemeChoice, ThemeService } from "../theme.service";
+import { GroupComponent, LinesSkeletonComponent } from "../ui/basics";
+import { NavLineComponent } from "../ui/items";
 
 /** One setting: its name and explanation on the left, the control on the right. */
 @Component({
   selector: "ft-setting",
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="min-w-0 flex-1">
-      <div class="font-[570]" [id]="labelId()">{{ label() }}</div>
+    <div class="ft-set-text">
+      <div class="ft-tt" [id]="labelId()">{{ label() }}</div>
       @if (help()) {
-        <p class="text-ft-sub text-ft-mut">{{ help() }}</p>
+        <p class="ft-help">{{ help() }}</p>
       }
     </div>
-    <div class="flex flex-none items-center gap-2"><ng-content /></div>
+    <div class="ft-set-ctl"><ng-content /></div>
   `,
-  host: { class: "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-ft-line py-4" },
+  host: { class: "ft-set" },
 })
 export class SettingComponent {
   readonly label = input.required<string>();
@@ -79,17 +78,17 @@ const DEFAULTS: Settings = {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     SettingComponent,
-    HlmButtonImports,
-    HlmInputImports,
-    HlmLabelImports,
+    GroupComponent,
+    LinesSkeletonComponent,
+    NavLineComponent,
     HlmSwitchImports,
-    HlmTextareaImports,
     TimeAgoPipe,
     TimeUntilPipe,
   ],
   templateUrl: "./settings-view.component.html",
   host: {
-    class: "grid h-dvh grid-rows-[auto_minmax(0,1fr)] overflow-hidden",
+    class: "ft-app",
+    "data-zone": "content",
     "(document:keydown)": "onKeyDown($event)",
     "(document:mousedown)": "onMouseDown()",
   },
@@ -101,6 +100,13 @@ export class SettingsViewComponent {
   private toast = inject(ToastService);
   private focus = inject(FocusService);
   private memory = inject(MemoryService);
+
+  protected readonly theme = inject(ThemeService);
+  protected readonly themes: { id: ThemeChoice; label: string }[] = [
+    { id: "system", label: "System" },
+    { id: "light", label: "Light" },
+    { id: "dark", label: "Dark" },
+  ];
 
   protected readonly tabs = TABS;
   protected readonly SourceType = SourceType;
@@ -347,6 +353,11 @@ export class SettingsViewComponent {
     this.router.navigateByUrl("/legacy/settings");
   }
 
+  /** The earlier screens, for what the new ones do not do yet. */
+  protected openClassic() {
+    this.router.navigateByUrl("/legacy");
+  }
+
   protected openProject() {
     openExternal("https://github.com/Fredolx/open-tv/discussions/69").catch((e) => console.error(e));
   }
@@ -368,8 +379,8 @@ export class SettingsViewComponent {
       return;
     }
     const active = document.activeElement as HTMLElement | null;
-    if (active?.closest('[data-zone="content"]')) {
-      this.focus.focus(document.querySelector<HTMLElement>('[data-zone="side"] [aria-current="true"]'));
+    if (active?.closest("[data-body]")) {
+      this.focus.focus(document.querySelector<HTMLElement>('[data-tabs] [aria-current="true"]'));
       return;
     }
     this.close();

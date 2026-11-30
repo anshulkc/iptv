@@ -1,5 +1,5 @@
 import { FocusService } from "./focus.service";
-import { Direction } from "./spatial";
+import { Direction, pickByRow } from "./spatial";
 
 const ARROWS: Record<string, Direction> = {
   ArrowUp: "up",
@@ -31,5 +31,19 @@ export function handlePageKey(event: KeyboardEvent, focus: FocusService, back: (
   if (target?.matches?.("input[type=range]") && sideways) return;
   if (target?.matches?.("textarea")) return;
   event.preventDefault();
+  // These pages are rows under one another: Up and Down go row by row.
+  const from = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-f]");
+  if (!sideways && from) {
+    const next = pickByRow(
+      focus.rectOf(from),
+      focus
+        .focusables(document)
+        .filter((element) => element !== from)
+        .map((item) => ({ item, box: focus.rectOf(item) })),
+      direction,
+    );
+    if (next) focus.focus(next);
+    return;
+  }
   focus.move(direction);
 }

@@ -1452,6 +1452,220 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-warn);
   }
 
+  /* A page's title, where the search line would be (Settings, Setup). */
+  .ft-title {
+    margin-bottom: 1.6rem;
+    border-bottom: 1px solid var(--ft-ink);
+    padding: 0.2rem 0 0.35rem;
+    font: italic 400 clamp(1.7rem, 3.4vw, 2.7rem) / 1.25 var(--ft-serif);
+    letter-spacing: -0.01em;
+  }
+
+  .ft-tabs {
+    margin-bottom: 1.2rem;
+  }
+
+  /* One setting: its name and a word of explanation, the control at the right. */
+  .ft-set {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 1.6rem;
+    min-height: 2.9rem;
+    padding: 0.45rem 0;
+  }
+
+  .ft-set-text {
+    flex: 1;
+    min-width: min(16rem, 100%);
+  }
+
+  .ft-set-text .ft-tt {
+    white-space: normal;
+  }
+
+  .ft-set-ctl {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.8rem;
+  }
+
+  .ft-set-block {
+    display: block;
+  }
+
+  .ft-help {
+    max-width: 30rem;
+    color: var(--ft-mut);
+    font-size: 0.8rem;
+    line-height: 1.45;
+  }
+
+  .ft-num {
+    width: 2rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ft-off {
+    color: var(--ft-mut);
+  }
+
+  .ft-check {
+    color: var(--ft-ink);
+    font-size: 0.92rem;
+  }
+
+  .ft-ask {
+    font: italic 400 1rem var(--ft-serif);
+  }
+
+  /* A source in Settings: its line, then what can be done with it. */
+  .ft-src {
+    padding-bottom: 0.9rem;
+  }
+
+  .ft-acts-top {
+    min-height: 2.9rem;
+    margin-bottom: 0.3rem;
+  }
+
+  .ft-acts-small {
+    font-size: 0.86rem;
+  }
+
+  .ft-acts-small .ft-act {
+    font-weight: 400;
+  }
+
+  .ft-act-big {
+    font-size: 1.05rem;
+  }
+
+  /* A form: labelled fields, one under the other. */
+  .ft-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-width: 30rem;
+    padding-bottom: 0.4rem;
+  }
+
+  /* A text field: a rule to write on. */
+  .ft-field {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid var(--ft-rule);
+    border-radius: 0;
+    background: none;
+    padding: 0.3rem 0;
+    color: var(--ft-ink);
+    font: 400 1rem/1.4 var(--ft-sans);
+    caret-color: var(--ft-accent);
+    outline: 0;
+  }
+
+  .ft-field::placeholder {
+    color: var(--ft-mut);
+    opacity: 0.7;
+  }
+
+  .ft-field:focus {
+    border-bottom-color: var(--ft-accent);
+    box-shadow: 0 1px 0 var(--ft-accent);
+  }
+
+  .ft-field[aria-invalid="true"] {
+    border-bottom-color: var(--ft-warn);
+  }
+
+  .ft-field-short {
+    width: 5.5rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  textarea.ft-field {
+    margin-top: 0.5rem;
+    border: 1px solid var(--ft-rule);
+    padding: 0.5rem 0.6rem;
+    resize: vertical;
+  }
+
+  .ft-field-mono {
+    font: 0.84rem/1.5 var(--ft-mono);
+  }
+
+  .ft-field-with {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+  }
+
+  .ft-err {
+    margin-top: 0.3rem;
+    color: var(--ft-warn);
+    font-size: 0.8rem;
+  }
+
+  .ft-range {
+    width: 11rem;
+    accent-color: var(--ft-accent);
+  }
+
+  .ft-raw-inline {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+
+  /* A line with a sentence under its title (the choices of Setup). */
+  .ft-ln-two {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.1rem;
+    padding-block: 0.6rem;
+  }
+
+  /* Something long is running: a thin accent rule that breathes. */
+  .ft-busy {
+    max-width: 30rem;
+    height: 1px;
+    background: var(--ft-accent);
+    box-shadow: 0 1px 0 var(--ft-accent);
+    animation: ft-pulse 1.6s ease-in-out infinite;
+  }
+
+  /* The switch: a small dot in a short track. */
+  html.ft [data-slot="switch"] button {
+    padding: 0;
+  }
+
+  html.ft [data-slot="switch-thumb"] {
+    /* (Over the kit's utility classes, which size it in rem against a px track.) */
+    width: 12px !important;
+    height: 12px !important;
+    margin-left: 2px;
+    translate: 0 0 !important;
+  }
+
+  html.ft [data-slot="switch-thumb"][data-state="checked"] {
+    translate: 14px 0 !important;
+  }
+
+  /* Text that introduces a page or a form. */
+  .ft-lead {
+    max-width: 32rem;
+    margin-bottom: 1.4rem;
+    line-height: 1.4;
+  }
+
+  .ft-about {
+    margin-top: 1.6rem;
+  }
+
   /* The foot of the column: how to move, said once. */
   .ft-foot {
     display: flex;

@@ -35,7 +35,8 @@ export class FocusService {
    * Where an element is on screen. A wrapper that has no box of its own (a
    * component host with display: contents) is measured by its control.
    */
-  private rectOf(element: HTMLElement): DOMRect {
+  /** Where an element is on screen; for a wrapper with no box of its own, where its control is. */
+  rectOf(element: HTMLElement): DOMRect {
     const rect = element.getBoundingClientRect();
     if (rect.width > 1 && rect.height > 1) return rect;
     return element.querySelector<HTMLElement>(NATIVELY_FOCUSABLE)?.getBoundingClientRect() ?? rect;
