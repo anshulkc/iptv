@@ -31,7 +31,7 @@
           {{editableSource.url}}
           @if (editing && source?.source_type == sourceTypeEnum.M3U) {
             <button (click)="browse()"
-              [disabled]="memory.Loading" class="btn btn-primary btn-sm d-inline-flex align-items-center ms-2">
+              [disabled]="memory.Loading()" class="btn btn-primary btn-sm d-inline-flex align-items-center ms-2">
               <span>Browse</span>
               <svg fill="currentColor" class="ms-1 pen" viewBox="0 0 24 24">
                 <path
@@ -184,7 +184,7 @@
   }
   <div class="mt-3 d-flex flex-wrap gap-3 w-75">
     @if (source?.source_type != sourceTypeEnum.Custom && !editing) {
-      <button (click)="edit()" class="btn btn-primary d-inline-flex align-items-center" [disabled]="memory.Loading"
+      <button (click)="edit()" class="btn btn-primary d-inline-flex align-items-center" [disabled]="memory.Loading()"
         >
         <span>Edit</span>
         <svg fill="currentColor" class="pen ms-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -194,7 +194,7 @@
       </button>
     }
     @if (source?.source_type != sourceTypeEnum.Custom && editing) {
-      <button (click)="save()" class="btn btn-success d-inline-flex align-items-center" [disabled]="memory.Loading"
+      <button (click)="save()" class="btn btn-success d-inline-flex align-items-center" [disabled]="memory.Loading()"
         >
         <span>Save</span>
         <svg class="ms-1 pen" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -204,7 +204,7 @@
       </button>
     }
     @if (source?.source_type != sourceTypeEnum.Custom && editing) {
-      <button (click)="cancel()" class="btn btn-danger d-inline-flex align-items-center" [disabled]="memory.Loading"
+      <button (click)="cancel()" class="btn btn-danger d-inline-flex align-items-center" [disabled]="memory.Loading()"
         >
         <span>Cancel</span>
         <svg fill="currentColor" class="ms-1 pen" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -214,7 +214,7 @@
       </button>
     }
     @if (source?.source_type != sourceTypeEnum.Custom && !editing) {
-      <button [disabled]="memory.Loading"
+      <button [disabled]="memory.Loading()"
         (click)="refresh()" class="btn btn-primary d-inline-flex align-items-center">
         <span>Refresh</span>
         <svg class="refresh ms-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -224,7 +224,7 @@
       </button>
     }
     @if (source?.source_type != sourceTypeEnum.Custom && !editing) {
-      <button [disabled]="memory.Loading"
+      <button [disabled]="memory.Loading()"
         (click)="backupFavs()" class="btn btn-primary d-inline-flex align-items-center">
         <span>Backup favs</span>
         <svg class="pen ms-1" fill="currentColor" viewBox="0 0 24 24">
@@ -234,7 +234,7 @@
       </button>
     }
     @if (source?.source_type != sourceTypeEnum.Custom && !editing) {
-      <button [disabled]="memory.Loading"
+      <button [disabled]="memory.Loading()"
         (click)="restoreFavs()" class="btn btn-primary d-inline-flex align-items-center">
         <span>Restore favs</span>
         <svg class="pen ms-1" fill="currentColor" viewBox="0 0 24 24">
@@ -244,7 +244,7 @@
       </button>
     }
     @if (source?.source_type == sourceTypeEnum.Custom) {
-      <button [disabled]="memory.Loading"
+      <button [disabled]="memory.Loading()"
         (click)="addCustomChannel()" class="btn btn-success d-inline-flex align-items-center">
         <span>Add channel</span>
         <svg class="pen ms-1" fill="currentColor" viewBox="0 0 24 24">
@@ -254,7 +254,7 @@
       </button>
     }
     @if (source?.source_type == sourceTypeEnum.Custom) {
-      <button [disabled]="memory.Loading"
+      <button [disabled]="memory.Loading()"
         (click)="addCustomGroup()" class="btn btn-success d-inline-flex align-items-center">
         <span>Add group</span>
         <svg class="pen ms-1" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -264,7 +264,7 @@
       </button>
     }
     @if (source?.source_type == sourceTypeEnum.Custom) {
-      <button [disabled]="memory.Loading" (click)="share()"
+      <button [disabled]="memory.Loading()" (click)="share()"
         class="btn btn-primary d-inline-flex align-items-center">
         <span>Share</span>
         <svg class="pen ms-1" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -274,7 +274,7 @@
       </button>
     }
     @if (source?.source_type == sourceTypeEnum.Custom) {
-      <button [disabled]="memory.Loading" (click)="import()"
+      <button [disabled]="memory.Loading()" (click)="import()"
         class="btn btn-primary d-inline-flex align-items-center">
         <span>Import channel/group</span>
         <svg fill="currentColor" class="pen ms-1" viewBox="0 0 24 24">
@@ -284,7 +284,7 @@
       </button>
     }
     @if (!editing) {
-      <button [disabled]="memory.Loading" (click)="delete()"
+      <button [disabled]="memory.Loading()" (click)="delete()"
         class="btn btn-danger d-inline-flex align-items-center">Delete
         <svg class="trash ms-1" viewBox="0 0 24 24" fill="currentColor">
           <path

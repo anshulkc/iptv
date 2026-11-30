@@ -2,7 +2,7 @@ import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal, NgbTypeaheadSelectItemEvent, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { debounceTime, distinctUntilChanged, filter, from, map, Observable, switchMap } from 'rxjs';
 import { IdName } from '../models/idName';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, refreshOnIpc } from "../ipc";
 import { Channel } from '../models/channel';
 import { Group } from '../models/group';
 import { ErrorService } from '../error.service';
@@ -17,6 +17,8 @@ import { FormsModule } from '@angular/forms';
     imports: [FormsModule, NgbTypeahead]
 })
 export class DeleteGroupModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
   private error = inject(ErrorService);
   private memory = inject(MemoryService);

@@ -1,7 +1,7 @@
 import { Component, NgZone, OnDestroy, ChangeDetectionStrategy, inject, input } from "@angular/core";
 import { EPG } from "../../models/epg";
 import { MemoryService } from "../../memory.service";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../ipc";
 import { EPGNotify } from "../../models/epgNotify";
 import { ErrorService } from "../../error.service";
 import { Channel } from "../../models/channel";
@@ -9,7 +9,7 @@ import { MediaType } from "../../models/mediaType";
 import { DownloadService } from "../../download.service";
 import { Subscription, take } from "rxjs";
 import { Download } from "../../models/download";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save } from "../../ipc";
 import { getDateFormatted, getExtension, sanitizeFileName } from "../../utils";
 import { NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { NgClass } from "@angular/common";
@@ -47,8 +47,8 @@ export class EpgModalItemComponent implements OnDestroy {
   }
 
   async toggleNotification() {
-    if (this.memory.LoadingNotification || !this.memory.trayEnabled) return;
-    this.memory.LoadingNotification = true;
+    if (this.memory.LoadingNotification() || !this.memory.trayEnabled) return;
+    this.memory.LoadingNotification.set(true);
     if (!this.notificationOn()) {
       try {
         await invoke("add_epg", { epg: this.epg_to_epgNotify(this.epg()!) });
@@ -65,7 +65,7 @@ export class EpgModalItemComponent implements OnDestroy {
       }
     }
     await this.memory.get_epg_ids();
-    this.memory.LoadingNotification = false;
+    this.memory.LoadingNotification.set(false);
   }
 
   epg_to_epgNotify(epg: EPG): EPGNotify {

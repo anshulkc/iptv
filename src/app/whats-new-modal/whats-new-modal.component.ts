@@ -1,3 +1,4 @@
+import { refreshOnIpc } from "../ipc";
 import { Component, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { MemoryService } from "../memory.service";
@@ -11,6 +12,8 @@ import { open } from "@tauri-apps/plugin-shell";
     standalone: false
 })
 export class WhatsNewModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   private activeModal = inject(NgbActiveModal);
   memory = inject(MemoryService);
 

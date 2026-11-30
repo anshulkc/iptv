@@ -1,7 +1,7 @@
 import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { ErrorService } from '../error.service';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, refreshOnIpc } from "../ipc";
 
 @Component({
     selector: 'app-confirm-delete-modal',
@@ -10,6 +10,8 @@ import { invoke } from '@tauri-apps/api/core';
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ConfirmDeleteModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
   private error = inject(ErrorService);
 

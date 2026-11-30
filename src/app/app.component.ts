@@ -1,3 +1,4 @@
+import { refreshOnIpc } from "./ipc";
 import { Component, HostListener, ChangeDetectionStrategy, inject } from "@angular/core";
 import { DownloadService } from "./download.service";
 import { RouterOutlet } from "@angular/router";
@@ -12,6 +13,8 @@ import { ToastContainerComponent } from "./toast/toast-container.component";
     imports: [RouterOutlet, DownloadManagerComponent, ToastContainerComponent]
 })
 export class AppComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   private download = inject(DownloadService);
 
   title = "open-tv";

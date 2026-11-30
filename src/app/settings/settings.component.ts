@@ -1,9 +1,9 @@
 import { Component, ElementRef, HostListener, ViewChild, ChangeDetectionStrategy, inject } from "@angular/core";
 import { debounceTime, distinctUntilChanged, fromEvent, map, Subscription } from "rxjs";
 import { Settings } from "../models/settings";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../ipc";
 import { Router } from "@angular/router";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../ipc";
 import { Source } from "../models/source";
 import { MemoryService } from "../memory.service";
 import { ViewMode } from "../models/viewMode";
@@ -105,7 +105,7 @@ export class SettingsComponent {
     invoke("get_sources").then((x) => {
       this.sources = x as Source[];
       if (this.sources.length == 0) {
-        this.memory.AddingAdditionalSource = false;
+        this.memory.AddingAdditionalSource.set(false);
         this.nav.navigateByUrl("setup");
       }
     });
@@ -139,7 +139,7 @@ export class SettingsComponent {
   }
 
   addSource() {
-    this.memory.AddingAdditionalSource = true;
+    this.memory.AddingAdditionalSource.set(true);
     this.nav.navigateByUrl("setup");
   }
 

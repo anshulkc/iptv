@@ -2,10 +2,10 @@ import { Component, HostListener, ChangeDetectionStrategy, inject } from "@angul
 import { Router } from "@angular/router";
 import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { ToastService } from "../toast/toast.service";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../ipc";
 import { SourceType } from "../models/sourceType";
 import { Source } from "../models/source";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../ipc";
 import { ConfirmModalComponent } from "./confirm-modal/confirm-modal.component";
 import { MemoryService } from "../memory.service";
 import { ErrorService } from "../error.service";
@@ -43,7 +43,7 @@ export class SetupComponent {
   onKeyDown(event: KeyboardEvent) {
     if (
       (event.key == "Escape" || event.key == "Backspace") &&
-      this.memory.AddingAdditionalSource &&
+      this.memory.AddingAdditionalSource() &&
       !this.isInputFocused()
     ) {
       this.goBack();

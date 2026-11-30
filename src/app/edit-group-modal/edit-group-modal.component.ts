@@ -2,7 +2,7 @@ import { Component, OnInit, ChangeDetectionStrategy, inject } from '@angular/cor
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { Group } from '../models/group';
 import { ErrorService } from '../error.service';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, refreshOnIpc } from "../ipc";
 import { MemoryService } from '../memory.service';
 import { FormsModule } from '@angular/forms';
 import { GroupNameExistsValidator } from './validators/group-name-exists.directive';
@@ -15,6 +15,8 @@ import { GroupNameExistsValidator } from './validators/group-name-exists.directi
     imports: [FormsModule, GroupNameExistsValidator]
 })
 export class EditGroupModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
   private error = inject(ErrorService);
   private memory = inject(MemoryService);

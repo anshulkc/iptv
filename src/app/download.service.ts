@@ -1,9 +1,9 @@
 import { Injectable, NgZone, inject } from "@angular/core";
 import { Download } from "./models/download";
 import { Subject } from "rxjs";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { ErrorService } from "./error.service";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./ipc";
 import { Channel } from "./models/channel";
 
 @Injectable({

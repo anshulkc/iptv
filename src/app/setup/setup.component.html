@@ -1,4 +1,4 @@
-@if (memory.AddingAdditionalSource) {
+@if (memory.AddingAdditionalSource()) {
   <button type="button" (click)="goBack()" class="icon-button arrow"
     aria-label="Back to settings" title="Back to settings">
     <svg fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -9,10 +9,10 @@
 }
 <div class="container mt-5">
   @if (!loading) {
-    @if (!memory.AddingAdditionalSource) {
+    @if (!memory.AddingAdditionalSource()) {
       <h2 class="text-center">Let's add your first source</h2>
     }
-    @if (memory.AddingAdditionalSource) {
+    @if (memory.AddingAdditionalSource()) {
       <h2 class="text-center">Let's add another source</h2>
     }
     <div class="btn-group mx-auto mb-4 mt-4" style="width: fit-content; display: block;">
@@ -142,7 +142,7 @@
     <app-loading [center]="false"></app-loading>
   }
 </div>
-@if (!memory.AddingAdditionalSource) {
+@if (!memory.AddingAdditionalSource()) {
   <button type="button" (click)="nuke()" class="btn text-bg-danger nuke-btn"
     aria-label="Delete everything" title="Delete everything">
     <svg class="nuke" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">

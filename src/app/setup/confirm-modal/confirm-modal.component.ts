@@ -1,3 +1,4 @@
+import { refreshOnIpc } from "../../ipc";
 import { Component, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 
@@ -8,5 +9,7 @@ import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
     changeDetection: ChangeDetectionStrategy.Eager
 })
 export class ConfirmModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
 }

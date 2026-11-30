@@ -1,13 +1,13 @@
 import { Component, Input, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Source } from "../../models/source";
 import { SourceType } from "../../models/sourceType";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../ipc";
 import { MemoryService } from "../../memory.service";
 import { EditChannelModalComponent } from "../../edit-channel-modal/edit-channel-modal.component";
 import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { EditGroupModalComponent } from "../../edit-group-modal/edit-group-modal.component";
 import { ImportModalComponent } from "../../import-modal/import-modal.component";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "../../ipc";
 import { CHANNEL_EXTENSION, FAVS_BACKUP, PLAYLIST_EXTENSION } from "../../models/extensions";
 import { sanitizeFileName } from "../../utils";
 import { NgClass } from "@angular/common";

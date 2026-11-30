@@ -1,7 +1,7 @@
 import { Component, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
-import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
+import { open, refreshOnIpc } from "../ipc";
+import { invoke } from "../ipc";
 import { MemoryService } from "../memory.service";
 import { FormsModule } from "@angular/forms";
 
@@ -13,6 +13,8 @@ import { FormsModule } from "@angular/forms";
     imports: [FormsModule]
 })
 export class ImportModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
   memory = inject(MemoryService);
 

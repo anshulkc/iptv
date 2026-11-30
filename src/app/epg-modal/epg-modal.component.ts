@@ -1,7 +1,7 @@
 import { Component, OnInit, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { EPG } from "../models/epg";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, refreshOnIpc } from "../ipc";
 import { MemoryService } from "../memory.service";
 import { NgClass } from "@angular/common";
 import { EpgModalItemComponent } from "./epg-modal-item/epg-modal-item.component";
@@ -14,6 +14,8 @@ import { EpgModalItemComponent } from "./epg-modal-item/epg-modal-item.component
     imports: [NgClass, EpgModalItemComponent]
 })
 export class EpgModalComponent implements OnInit {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
   private memory = inject(MemoryService);
 

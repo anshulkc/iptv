@@ -1,11 +1,11 @@
 import { Component, NgZone, OnDestroy, OnInit, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Channel } from "../models/channel";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, refreshOnIpc } from "../ipc";
 import { ErrorService } from "../error.service";
 import { NetworkInfo } from "../models/networkInfo";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
-import { UnlistenFn, listen } from "@tauri-apps/api/event";
-import { save } from "@tauri-apps/plugin-dialog";
+import { UnlistenFn, listen } from "../ipc";
+import { save } from "../ipc";
 import { sanitizeFileName } from "../utils";
 import { CHANNEL_EXTENSION } from "../models/extensions";
 import { FormsModule } from "@angular/forms";
@@ -18,6 +18,8 @@ import { FormsModule } from "@angular/forms";
     imports: [FormsModule]
 })
 export class RestreamModalComponent implements OnInit, OnDestroy {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   private error = inject(ErrorService);
   activeModal = inject(NgbActiveModal);
   private ngZone = inject(NgZone);

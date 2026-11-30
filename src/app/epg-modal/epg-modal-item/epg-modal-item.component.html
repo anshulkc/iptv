@@ -68,7 +68,7 @@
         <svg
           fill="currentColor"
           class="bell"
-          [ngClass]="{ loading: this.memory.LoadingNotification || !this.memory.trayEnabled }"
+          [ngClass]="{ loading: this.memory.LoadingNotification() || !this.memory.trayEnabled }"
           (click)="toggleNotification()"
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 24 24"
@@ -82,7 +82,7 @@
         <svg
           fill="currentColor"
           class="bell"
-          [ngClass]="{ loading: this.memory.LoadingNotification }"
+          [ngClass]="{ loading: this.memory.LoadingNotification() }"
           (click)="toggleNotification()"
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 24 24"

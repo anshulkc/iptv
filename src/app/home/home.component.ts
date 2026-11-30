@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, QueryList, ViewChild, ViewChildren, ChangeDetectionStrategy, inject } from "@angular/core";
+import { AfterViewInit, Component, ElementRef, HostListener, OnDestroy, QueryList, ViewChild, ViewChildren, ChangeDetectionStrategy, inject, signal } from "@angular/core";
 import { Router } from "@angular/router";
 import { Shortcut, findShortcut, isTextEntry } from "../shortcuts/shortcuts";
 import { Subscription, debounce, filter, fromEvent, map, skip, tap, timer } from "rxjs";
@@ -8,7 +8,7 @@ import { ViewMode } from "../models/viewMode";
 import { MediaType } from "../models/mediaType";
 import { ToastService } from "../toast/toast.service";
 import { FocusArea, FocusAreaPrefix } from "../models/focusArea";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, getVersion, requestViewRefresh } from "../ipc";
 import { Source } from "../models/source";
 import { Filters } from "../models/filters";
 import { SourceType } from "../models/sourceType";
@@ -17,7 +17,6 @@ import { ErrorService } from "../error.service";
 import { Settings } from "../models/settings";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { SortType } from "../models/sortType";
-import { getVersion } from "@tauri-apps/api/app";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
 import { WhatsNewModalComponent } from "../whats-new-modal/whats-new-modal.component";
 import { LAST_SEEN_VERSION } from "../models/localStorage";
@@ -72,7 +71,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   toast = inject(ToastService);
   private error = inject(ErrorService);
   private modal = inject(NgbModal);
-  private zone = inject(NgZone);
 
   channels: Channel[] = [];
   readonly viewModeEnum = ViewMode;
@@ -107,7 +105,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private loadGuard = new LatestGuard();
   private lastQueryMs?: number;
   nodeStack: Stack = new Stack();
-  showScrollTop = false;
+  readonly showScrollTop = signal(false);
   /** Index of the focused toolbar icon, or null when focus is elsewhere. */
   private toolbarIndex: number | null = null;
   private readonly TOOLBAR_SIZE = 5;
@@ -299,6 +297,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     };
     this.loading = true;
     this.loadError = undefined;
+    // Not every caller is an Angular event (debounced typing, observers).
+    requestViewRefresh();
     const started = performance.now();
     try {
       let channels: Channel[] = await invoke("search", { filters: request });
@@ -370,10 +370,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         // Rows of the last page not rendered yet: the re-check that follows
         // every page will ask again once they are.
         if (this.tiles.length !== this.channels.length) return;
-        this.zone.run(() => {
-          if (this.reachedMax || this.loading || this.channels.length == 0) return;
-          this.loadMore();
-        });
+        if (this.reachedMax || this.loading || this.channels.length == 0) return;
+        this.loadMore();
       },
       { rootMargin: `0px 0px ${this.LOAD_MORE_MARGIN_PX}px 0px` },
     );
@@ -381,7 +379,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.topObserver = new IntersectionObserver(
       (entries) => {
         const atTop = entries[entries.length - 1].isIntersecting;
-        if (this.showScrollTop !== !atTop) this.zone.run(() => (this.showScrollTop = !atTop));
+        this.showScrollTop.set(!atTop);
       },
       { rootMargin: "300px 0px 0px 0px" },
     );

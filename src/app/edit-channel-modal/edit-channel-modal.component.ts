@@ -2,7 +2,8 @@ import { Component, OnInit, ChangeDetectionStrategy, inject } from '@angular/cor
 import { NgbActiveModal, NgbTypeaheadSelectItemEvent, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { CustomChannel } from '../models/customChannel';
 import { MediaType } from '../models/mediaType';
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { invoke, refreshOnIpc } from "../ipc";
+import { Channel } from '@tauri-apps/api/core';
 import { MemoryService } from '../memory.service';
 import { ChannelHeaders } from '../models/channelHeaders';
 import { combineLatest, debounceTime, distinctUntilChanged, filter, from, map, Observable, OperatorFunction, Subject, Subscription, switchMap, tap } from 'rxjs';
@@ -19,6 +20,8 @@ import { FormsModule } from '@angular/forms';
     imports: [FormsModule, NgbTypeahead]
 })
 export class EditChannelModalComponent implements OnInit {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
   activeModal = inject(NgbActiveModal);
   private memory = inject(MemoryService);
   private error = inject(ErrorService);

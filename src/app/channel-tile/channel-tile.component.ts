@@ -2,7 +2,7 @@ import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, E
 import { Channel } from "../models/channel";
 import { MemoryService } from "../memory.service";
 import { MediaType } from "../models/mediaType";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../ipc";
 import { ToastService } from "../toast/toast.service";
 import { ErrorService } from "../error.service";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
@@ -15,13 +15,13 @@ import { RestreamModalComponent } from "../restream-modal/restream-modal.compone
 import { DownloadService } from "../download.service";
 import { Download } from "../models/download";
 import { Subscription, take } from "rxjs";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save } from "../ipc";
 import { CHANNEL_EXTENSION, GROUP_EXTENSION, RECORD_EXTENSION } from "../models/extensions";
 import { getDateFormatted, getExtension, sanitizeFileName } from "../utils";
 import { NodeType, fromMediaType } from "../models/nodeType";
 
 import { ViewMode } from "../models/viewMode";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { writeText } from "../ipc";
 import { nameInitials, tileImageUrl } from "./tile-image";
 import type { TileMenuRequest } from "../home/tile-menu/tile-menu.component";
 

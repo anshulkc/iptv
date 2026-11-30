@@ -182,7 +182,7 @@
   <div #loadMoreSentinel class="load-more-sentinel" aria-hidden="true"></div>
 </div>
 
-@if (showScrollTop) {
+@if (showScrollTop()) {
   <button type="button" (click)="scrollToTop()" class="scroll-to-top" aria-label="Scroll to top"
     title="Scroll to top">
     <svg viewBox="0 0 24 24" aria-hidden="true">
