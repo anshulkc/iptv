@@ -72,6 +72,21 @@ fn app() -> (tauri::App<MockRuntime>, Webview) {
             suggest_live_preferences,
             list_followable,
             hide_group,
+            channel_exists,
+            get_custom_channel_extra_data,
+            add_custom_channel,
+            edit_custom_channel,
+            delete_custom_channel,
+            share_custom_channel,
+            group_auto_complete,
+            group_exists,
+            add_custom_group,
+            edit_custom_group,
+            group_not_empty,
+            delete_custom_group,
+            share_custom_group,
+            stop_restream,
+            share_restream,
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -1712,6 +1727,472 @@ fn calls_reported_by_the_feature_branches_are_accepted() {
     assert_eq!(notify.epg_id, "98765");
 
     ok(&webview, "delete_source", json!({ "id": source_id }));
+}
+
+fn custom_categories(webview: &Webview, source_id: i64) -> Vec<Value> {
+    // custom-lists.service.ts:92-100
+    items(&ok(
+        webview,
+        "search",
+        json!({ "filters": {
+            "source_ids": [source_id],
+            "media_types": [0, 1, 2],
+            "view_type": 2,
+            "page": 1,
+            "use_keywords": false,
+            "sort": 2
+        }}),
+    ))
+    .clone()
+}
+
+fn custom_channels(webview: &Webview, source_id: i64) -> Vec<Value> {
+    items(
+        &ok(
+            webview,
+            "browse",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "media_types": [0],
+                "view": 0,
+                "group_id": null,
+                "sort": 2,
+                "offset": 0,
+                "limit": 120,
+                "include_total": true,
+                "collapse_variants": true
+            }}),
+        )["items"],
+    )
+    .clone()
+}
+
+/// Custom channels and categories as `src/app/ft/custom` (branch
+/// perf/quiet-custom) adds, edits, shares, imports and deletes them.
+#[test]
+fn custom_lists_are_edited_in_the_frontend_shapes() {
+    let _guard = db_test();
+    let (_app, webview) = app();
+    let dir = temp_dir("custom");
+    let name = "contract-custom";
+    let source_id = add_source(&webview, name);
+
+    // Categories: validation.ts:74-76 (`id` and an empty `image` are
+    // undefined, so absent), custom-lists.service.ts:108-116.
+    assert_eq!(
+        ok(
+            &webview,
+            "group_exists",
+            json!({ "name": "Sports", "sourceId": source_id })
+        ),
+        json!(false)
+    );
+    ok(
+        &webview,
+        "add_custom_group",
+        json!({ "group": { "name": "Sports", "source_id": source_id } }),
+    );
+    ok(
+        &webview,
+        "add_custom_group",
+        json!({ "group": {
+            "name": "News",
+            "image": "http://example.invalid/news.png",
+            "source_id": source_id
+        }}),
+    );
+    assert_eq!(
+        ok(
+            &webview,
+            "group_exists",
+            json!({ "name": "Sports", "sourceId": source_id })
+        ),
+        json!(true)
+    );
+    // custom-lists.service.ts:44: the picker of the channel form reads id and name.
+    let picker = ok(
+        &webview,
+        "group_auto_complete",
+        json!({ "query": "", "sourceId": source_id }),
+    );
+    assert_eq!(items(&picker).len(), 2);
+    for group in items(&picker) {
+        assert!(group["id"].is_i64() && group["name"].is_string());
+    }
+    // The categories panel reads id, name and image of these rows, and sends
+    // a row back whole to share it (categories-panel.component.ts).
+    let categories = custom_categories(&webview, source_id);
+    assert_eq!(categories.len(), 2);
+    for category in &categories {
+        assert_channel(category);
+        assert_eq!(category["media_type"], 3);
+        assert_eq!(category["source_id"], source_id);
+    }
+    let sports = categories
+        .iter()
+        .find(|c| c["name"] == "Sports")
+        .unwrap()
+        .clone();
+    let news = categories
+        .iter()
+        .find(|c| c["name"] == "News")
+        .unwrap()
+        .clone();
+    assert!(sports["image"].is_null());
+    assert_eq!(news["image"], "http://example.invalid/news.png");
+    ok(
+        &webview,
+        "edit_custom_group",
+        json!({ "group": { "id": news["id"], "name": "World news", "source_id": source_id } }),
+    );
+    let renamed = custom_categories(&webview, source_id);
+    let world = renamed
+        .iter()
+        .find(|c| c["id"] == news["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(world["name"], "World news");
+    // The image was left out of the payload: it is removed.
+    assert!(world["image"].is_null());
+
+    // Channels: validation.ts:50-70. Without headers the key is absent; with
+    // them, only the filled ones are present.
+    assert_eq!(
+        ok(
+            &webview,
+            "channel_exists",
+            json!({ "name": "One", "url": "http://example.invalid/one.m3u8", "sourceId": source_id }),
+        ),
+        json!(false)
+    );
+    ok(
+        &webview,
+        "add_custom_channel",
+        json!({ "channel": { "data": {
+            "name": "One",
+            "url": "http://example.invalid/one.m3u8",
+            "media_type": 0,
+            "source_id": source_id,
+            "favorite": false
+        }}}),
+    );
+    ok(
+        &webview,
+        "add_custom_channel",
+        json!({ "channel": {
+            "data": {
+                "name": "Two",
+                "url": "http://example.invalid/two.m3u8",
+                "image": "http://example.invalid/two.png",
+                "media_type": 0,
+                "source_id": source_id,
+                "group_id": sports["id"],
+                "favorite": false
+            },
+            "headers": { "user_agent": "contract-agent", "ignore_ssl": true }
+        }}),
+    );
+    assert_eq!(
+        ok(
+            &webview,
+            "channel_exists",
+            json!({ "name": "One", "url": "http://example.invalid/one.m3u8", "sourceId": source_id }),
+        ),
+        json!(true)
+    );
+    let channels = custom_channels(&webview, source_id);
+    assert_eq!(channels.len(), 2);
+    let one = channels
+        .iter()
+        .find(|c| c["name"] == "One")
+        .unwrap()
+        .clone();
+    let two = channels
+        .iter()
+        .find(|c| c["name"] == "Two")
+        .unwrap()
+        .clone();
+    assert_eq!(two["group_id"], sports["id"]);
+    assert_eq!(two["image"], "http://example.invalid/two.png");
+
+    // custom-lists.service.ts:54 with the listed item's id and group_id; what
+    // channel-form.component.ts:187-199 reads of the reply.
+    let extra = ok(
+        &webview,
+        "get_custom_channel_extra_data",
+        json!({ "id": two["id"], "groupId": two["group_id"] }),
+    );
+    assert_eq!(extra["headers"]["user_agent"], "contract-agent");
+    assert_eq!(extra["headers"]["ignore_ssl"], true);
+    assert!(extra["headers"]["referrer"].is_null());
+    assert!(extra["headers"]["http_origin"].is_null());
+    assert_eq!(extra["group"]["id"], sports["id"]);
+    assert_eq!(extra["group"]["name"], "Sports");
+    // A channel without category or headers: `groupId` is absent (undefined)
+    // or null, and both parts of the reply are null.
+    for payload in [
+        json!({ "id": one["id"] }),
+        json!({ "id": one["id"], "groupId": null }),
+    ] {
+        let extra = ok(&webview, "get_custom_channel_extra_data", payload);
+        assert!(extra["headers"].is_null() && extra["group"].is_null());
+    }
+
+    // An edit that empties the headers leaves the key out: they are removed.
+    ok(
+        &webview,
+        "edit_custom_channel",
+        json!({ "channel": { "data": {
+            "id": two["id"],
+            "name": "Two HD",
+            "url": "http://example.invalid/two.m3u8",
+            "media_type": 0,
+            "source_id": source_id,
+            "group_id": world["id"],
+            "favorite": false
+        }}}),
+    );
+    let extra = ok(
+        &webview,
+        "get_custom_channel_extra_data",
+        json!({ "id": two["id"], "groupId": world["id"] }),
+    );
+    assert!(extra["headers"].is_null());
+    assert_eq!(extra["group"]["name"], "World news");
+    // And one that sets them.
+    ok(
+        &webview,
+        "edit_custom_channel",
+        json!({ "channel": {
+            "data": {
+                "id": one["id"],
+                "name": "One",
+                "url": "http://example.invalid/one.m3u8",
+                "media_type": 0,
+                "source_id": source_id,
+                "group_id": world["id"],
+                "favorite": false
+            },
+            "headers": { "referrer": "http://example.invalid/" }
+        }}),
+    );
+    let extra = ok(
+        &webview,
+        "get_custom_channel_extra_data",
+        json!({ "id": one["id"], "groupId": world["id"] }),
+    );
+    assert_eq!(extra["headers"]["referrer"], "http://example.invalid/");
+    let channels = custom_channels(&webview, source_id);
+    let one = channels
+        .iter()
+        .find(|c| c["id"] == one["id"])
+        .unwrap()
+        .clone();
+    let two = channels
+        .iter()
+        .find(|c| c["id"] == two["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(two["name"], "Two HD");
+    assert!(two["image"].is_null());
+
+    // Sharing: the listed item and the category row go back whole
+    // (custom-lists.service.ts:78 and :141).
+    let channel_file = dir.join("one.otv");
+    ok(
+        &webview,
+        "share_custom_channel",
+        json!({ "channel": one, "path": channel_file.to_string_lossy() }),
+    );
+    let group_file = dir.join("world.otvg");
+    ok(
+        &webview,
+        "share_custom_group",
+        json!({ "group": world, "path": group_file.to_string_lossy() }),
+    );
+    // Importing into another list: custom-lists.service.ts:164, with a name
+    // and (the field left empty: undefined) without.
+    let other = add_source(&webview, "contract-custom-other");
+    ok(
+        &webview,
+        "import",
+        json!({ "sourceId": other, "path": channel_file.to_string_lossy(), "nameOverride": "One again" }),
+    );
+    ok(
+        &webview,
+        "import",
+        json!({ "sourceId": other, "path": group_file.to_string_lossy() }),
+    );
+    let imported = custom_channels(&webview, other);
+    let names: Vec<&str> = imported
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"One again"), "{names:?}");
+    assert!(names.contains(&"Two HD"), "{names:?}");
+    let imported_groups = custom_categories(&webview, other);
+    assert_eq!(imported_groups.len(), 1);
+    assert_eq!(imported_groups[0]["name"], "World news");
+    // The shared channel kept its headers.
+    let again = imported.iter().find(|c| c["name"] == "One again").unwrap();
+    let extra = ok(
+        &webview,
+        "get_custom_channel_extra_data",
+        json!({ "id": again["id"] }),
+    );
+    assert_eq!(extra["headers"]["referrer"], "http://example.invalid/");
+    // A channel shared from another computer names a category of THAT
+    // computer's database; it arrives without a category.
+    let mut foreign: Value =
+        serde_json::from_str(&std::fs::read_to_string(&channel_file).unwrap()).unwrap();
+    assert_eq!(foreign["data"]["group_id"], world["id"]);
+    foreign["data"]["group_id"] = json!(987_654_321);
+    let foreign_file = dir.join("foreign.otv");
+    std::fs::write(&foreign_file, foreign.to_string()).unwrap();
+    ok(
+        &webview,
+        "import",
+        json!({ "sourceId": other, "path": foreign_file.to_string_lossy(), "nameOverride": "From elsewhere" }),
+    );
+    let elsewhere = custom_channels(&webview, other)
+        .into_iter()
+        .find(|c| c["name"] == "From elsewhere")
+        .unwrap();
+    assert!(elsewhere["group_id"].is_null());
+    // The same file twice is refused by the command, not by its arguments.
+    let error = body_error(
+        &webview,
+        "import",
+        json!({ "sourceId": other, "path": group_file.to_string_lossy() }),
+    );
+    assert!(error.contains("Duplicate exists"), "{error}");
+
+    // Deleting categories: custom-lists.service.ts:125-129. Not empty and
+    // moved to another; not empty and moved to none (`newId` undefined);
+    // empty.
+    assert_eq!(
+        ok(&webview, "group_not_empty", json!({ "id": world["id"] })),
+        json!(true)
+    );
+    assert_eq!(
+        ok(&webview, "group_not_empty", json!({ "id": sports["id"] })),
+        json!(false)
+    );
+    ok(
+        &webview,
+        "delete_custom_group",
+        json!({ "id": world["id"], "newId": sports["id"], "doChannelsUpdate": true }),
+    );
+    let channels = custom_channels(&webview, source_id);
+    assert!(channels.iter().all(|c| c["group_id"] == sports["id"]));
+    ok(
+        &webview,
+        "delete_custom_group",
+        json!({ "id": sports["id"], "doChannelsUpdate": true }),
+    );
+    let channels = custom_channels(&webview, source_id);
+    assert_eq!(channels.len(), 2);
+    assert!(channels.iter().all(|c| c["group_id"].is_null()));
+    // `doChannelsUpdate: false` is only sent for a category `group_not_empty`
+    // called empty; one that still has channels is refused by the database.
+    let error = body_error(
+        &webview,
+        "delete_custom_group",
+        json!({ "id": imported_groups[0]["id"], "doChannelsUpdate": false }),
+    );
+    assert!(error.contains("FOREIGN KEY"), "{error}");
+    ok(
+        &webview,
+        "add_custom_group",
+        json!({ "group": { "name": "Empty", "source_id": source_id } }),
+    );
+    let empty = custom_categories(&webview, source_id)[0].clone();
+    assert_eq!(
+        ok(&webview, "group_not_empty", json!({ "id": empty["id"] })),
+        json!(false)
+    );
+    ok(
+        &webview,
+        "delete_custom_group",
+        json!({ "id": empty["id"], "doChannelsUpdate": false }),
+    );
+    assert_eq!(custom_categories(&webview, source_id).len(), 0);
+
+    // custom-lists.service.ts:66
+    ok(
+        &webview,
+        "delete_custom_channel",
+        json!({ "id": one["id"] }),
+    );
+    assert_eq!(custom_channels(&webview, source_id).len(), 1);
+
+    for id in [source_id, other] {
+        ok(&webview, "delete_source", json!({ "id": id }));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The re-stream calls of both feature branches (`src/app/ft/custom` and
+/// `src/app/ft/more`). `start_restream` (ffmpeg and a web server),
+/// `watch_self` (the player) and `get_network_info` (asks an outside service
+/// for the public address) are not run; their shapes are checked against the
+/// types.
+#[test]
+fn restream_calls_and_replies_have_the_shapes_the_frontend_uses() {
+    let _guard = db_test();
+    let (_app, webview) = app();
+    let dir = temp_dir("restream");
+    let name = "contract-restream";
+    let catalog = seed(add_source(&webview, name), name);
+    let channel = custom_channels(&webview, catalog.source_id)[0].clone();
+
+    // `start_restream { channel, port }`: the listed item and the port that
+    // `get_network_info` gave.
+    serde_json::from_value::<Channel>(channel.clone()).unwrap();
+    // `get_network_info`: the addresses are WHOLE (`http://ip:port/stream.m3u8`),
+    // `wan_ip` is one string, not a list (`models/networkInfo.ts` says a list).
+    let network = serde_json::to_value(NetworkInfo {
+        port: 3000,
+        local_ips: vec!["http://192.168.1.20:3000/stream.m3u8".to_string()],
+        wan_ip: "http://203.0.113.5:3000/stream.m3u8".to_string(),
+    })
+    .unwrap();
+    assert!(network["port"].is_u64());
+    assert!(network["local_ips"][0].is_string());
+    assert!(network["wan_ip"].is_string());
+    serde_json::from_value::<u16>(network["port"].clone()).unwrap();
+
+    // Nothing is running: stopping is accepted and does nothing. Sent with
+    // an empty object (custom) and with no arguments (more).
+    assert_eq!(ok(&webview, "stop_restream", json!({})), Value::Null);
+
+    // `share_restream { address, channel, path }` writes a channel another
+    // Fred TV imports into a custom list.
+    let file = dir.join("espn_rst.otv");
+    let address = network["local_ips"][0].clone();
+    ok(
+        &webview,
+        "share_restream",
+        json!({ "address": address, "channel": channel, "path": file.to_string_lossy() }),
+    );
+    let other = add_source(&webview, "contract-restream-other");
+    ok(
+        &webview,
+        "import",
+        json!({ "sourceId": other, "path": file.to_string_lossy() }),
+    );
+    let imported = custom_channels(&webview, other);
+    assert_eq!(imported.len(), 1);
+    assert_eq!(
+        imported[0]["name"],
+        json!(format!("RST | {}", channel["name"].as_str().unwrap()))
+    );
+    assert_eq!(imported[0]["url"], address);
+
+    for id in [catalog.source_id, other] {
+        ok(&webview, "delete_source", json!({ "id": id }));
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Replaces everything in a reply that could carry a provider address:
