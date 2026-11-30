@@ -264,6 +264,20 @@ export class VirtualCollectionComponent implements OnDestroy {
     }
   }
 
+  /** Brings the item at this position to the top of the visible part. */
+  scrollToIndex(index: number) {
+    const body = this.body()?.nativeElement;
+    if (!body) return;
+    const row = Math.floor(Math.max(0, Math.min(index, this.total() - 1)) / this.columns());
+    const top = this.rowTop(row);
+    if (this.scroller) {
+      const offset = body.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top + this.scroller.scrollTop;
+      this.scroller.scrollTop = offset + top - 8;
+    } else {
+      window.scrollTo({ top: body.getBoundingClientRect().top + window.scrollY + top - 8 });
+    }
+  }
+
   protected retry() {
     this.restart(this.load());
   }

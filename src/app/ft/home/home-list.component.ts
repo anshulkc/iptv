@@ -3,13 +3,14 @@ import { Router } from "@angular/router";
 import { CatalogService } from "../data/catalog.service";
 import { DownloadsService } from "../data/downloads.service";
 import { LibraryService } from "../data/library.service";
+import { LivePrefsService } from "../data/live-prefs.service";
 import { FT_OPTIONS } from "../ft-options";
 import { HomeRow, Item, KIND_WORD, MEDIA_KINDS, MediaKind } from "../models";
 import { PaneService } from "../pane/pane.service";
 import { PlayerService } from "../player/player.service";
 import { SearchService } from "../search/search.service";
 import { CardsComponent, CollectionComponent, CollectionItem, GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
-import { familyLabel, nextEventChange, tidyCategory } from "../ui/describe";
+import { familyLabel, nextEventChange, tidyCase, tidyCategory } from "../ui/describe";
 import { NavLineComponent } from "../ui/items";
 import { progressLine } from "./progress-line";
 
@@ -28,6 +29,17 @@ function partOfWeek(now: Date): string {
   const hour = now.getHours();
   const part = hour < 5 ? "night" : hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
   return `${now.toLocaleDateString(undefined, { weekday: "long" })} ${part}`;
+}
+
+const DECLINED_KEY = "ft.declinedFollows";
+
+function declined(): string[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(DECLINED_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored : [];
+  } catch {
+    return [];
+  }
 }
 
 type State = { status: "loading" } | { status: "error" } | { status: "ready"; rows: HomeRow[] };
@@ -51,6 +63,7 @@ export class HomeListComponent {
   private library = inject(LibraryService);
   private router = inject(Router);
   private pane = inject(PaneService);
+  protected livePrefs = inject(LivePrefsService);
   private search = inject(SearchService);
 
   protected readonly state = signal<State>({ status: "loading" });
@@ -90,7 +103,8 @@ export class HomeListComponent {
         ),
       },
       // Events on air and starting soon; an event is never held back for being listed above.
-      { key: "e", label: "Live now", sub: "events", items: live.map((item) => ({ item })) },
+      // Honest about why these: the user's own, or simply what is big right now.
+      { key: "e", label: this.livePrefs.unset() ? "Big events" : "Live now", sub: this.livePrefs.unset() ? "right now" : "events", items: live.map((item) => ({ item })) },
       { key: "u", label: "Usual at this hour", sub: partOfWeek(now), items: take(plain(row("usual")), FT_OPTIONS.home.usual) },
       { key: "f", label: "Favourites", cards: true, items: take(plain(row("favorites")), FT_OPTIONS.home.favourites) },
     ];
@@ -101,7 +115,8 @@ export class HomeListComponent {
   private readonly live = signal<Item[]>([]);
   protected readonly liveTotal = signal(0);
   /** The families with most events on air, as ways into the event list. */
-  protected readonly families = signal<{ name: string; label: string }[]>([]);
+  protected readonly families = signal<{ name: string; label: string; live: boolean }[]>([]);
+  protected readonly moreFamilies = signal(false);
   protected readonly entryLabels: Record<MediaKind, string> = { live: "Channels and events", movie: "Films", series: "Series" };
   private liveTimer?: ReturnType<typeof setTimeout>;
   /** The largest categories of each kind, as ways in. */
@@ -110,16 +125,23 @@ export class HomeListComponent {
   private async loadLive() {
     clearTimeout(this.liveTimer);
     try {
-      const { items, total, families } = await this.catalog.liveNow(FT_OPTIONS.home.liveNow, FT_OPTIONS.home.liveNowHours);
+      const { items, total, families } = await this.catalog.liveNow(FT_OPTIONS.home.liveNow, FT_OPTIONS.home.liveNowHours, {
+        personalise: this.personal(),
+      });
       this.live.set(items);
       this.liveTotal.set(total);
       this.families.set(
-        [...families]
-          .filter((family) => family.live > 0)
-          .sort((a, b) => b.live - a.live)
+        // In the backend's order, which is the personalised one.
+        families
+          .filter((family) => family.live + family.upcoming > 0)
           .slice(0, FT_OPTIONS.home.families)
-          .map((family) => ({ name: family.name, label: `${familyLabel(family.name)} · ${family.live} live` })),
+          .map((family) => ({
+            name: family.name,
+            live: family.live > 0,
+            label: `${familyLabel(family.name)} · ${family.live > 0 ? `${family.live} live` : `${family.upcoming} soon`}`,
+          })),
       );
+      this.moreFamilies.set(families.length > FT_OPTIONS.home.families);
       // Asked again when one of them starts or ends, and every ten minutes for new ones.
       const now = Date.now() / 1000;
       const changes = items.map((item) => nextEventChange(item.event, now)).filter((t): t is number => t != null);
@@ -130,6 +152,52 @@ export class HomeListComponent {
       console.error(e);
       this.live.set([]);
     }
+  }
+
+  /** "For you" (the user's teams, families and countries first) or everything in start order. */
+  protected readonly personal = signal(true);
+
+  protected setPersonal(on: boolean) {
+    if (this.personal() === on) return;
+    this.personal.set(on);
+    this.loadLive();
+  }
+
+  /** A team the history suggests and the user has neither followed nor declined. */
+  protected readonly suggestion = signal<{ name: string; label: string; plays: number } | null>(null);
+
+  private async loadSuggestion() {
+    try {
+      const { learned } = await this.livePrefs.suggest();
+      // Teams only: a broad service watched often says little about what to follow.
+      const team = learned.teams.find((entry) => entry.plays >= 3 && !this.livePrefs.followsTeam(entry.name) && !declined().includes(entry.name));
+      this.suggestion.set(team ? { name: team.name, label: tidyCase(team.name), plays: team.plays } : null);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  protected async follow() {
+    const suggestion = this.suggestion();
+    if (!suggestion) return;
+    this.suggestion.set(null);
+    await this.livePrefs.followTeam(suggestion.name);
+  }
+
+  /** Remembered, so the same team is not offered again. */
+  protected decline() {
+    const suggestion = this.suggestion();
+    if (!suggestion) return;
+    try {
+      localStorage.setItem(DECLINED_KEY, JSON.stringify([...declined(), suggestion.name]));
+    } catch {
+      // Without storage it is only not offered again in this session.
+    }
+    this.suggestion.set(null);
+  }
+
+  protected setUp() {
+    this.router.navigateByUrl("/welcome");
   }
 
   private loadTopCategories() {
@@ -157,7 +225,17 @@ export class HomeListComponent {
       });
     });
     this.load();
-    this.loadLive();
+    this.livePrefs.load().then(() => {
+      this.loadLive();
+      this.loadSuggestion();
+    });
+    // Following or unfollowing changes what comes first.
+    let seen = this.livePrefs.revision();
+    effect(() => {
+      const revision = this.livePrefs.revision();
+      if (revision !== seen) untracked(() => this.loadLive());
+      seen = revision;
+    });
     this.loadTopCategories();
     inject(DestroyRef).onDestroy(() => clearTimeout(this.liveTimer));
     this.countEverything();

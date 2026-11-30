@@ -16,6 +16,8 @@ import { sanitizeFileName } from "../../utils";
 import { SettingsDataService } from "../data/settings-data.service";
 import { FocusService } from "../focus/focus.service";
 import { handlePageKey } from "../focus/page-keys";
+import { LivePrefsService } from "../data/live-prefs.service";
+import { familyLabel, tidyCase } from "../ui/describe";
 import { useFtLook } from "../ft-look";
 import { ThemeChoice, ThemeService } from "../theme.service";
 import { GroupComponent, LinesSkeletonComponent } from "../ui/basics";
@@ -108,6 +110,18 @@ export class SettingsViewComponent {
     { id: "dark", label: "Dark" },
   ];
 
+  private livePrefs = inject(LivePrefsService);
+  /** What Live puts first, in a line. */
+  protected readonly watchSummary = computed(() => {
+    const p = this.livePrefs.preferences();
+    const parts = [
+      p.preferred_prefixes.join(", "),
+      p.followed_families.map(familyLabel).join(", "),
+      p.followed_teams.map(tidyCase).join(", "),
+    ].filter(Boolean);
+    return parts.length ? `Live shows these first: ${parts.join(" · ")}` : "Countries, sports and teams that Live should show first. Nothing chosen yet.";
+  });
+
   protected readonly tabs = TABS;
   protected readonly SourceType = SourceType;
   protected readonly tab = signal<TabId>("sources");
@@ -129,6 +143,7 @@ export class SettingsViewComponent {
 
   constructor() {
     useFtLook();
+    this.livePrefs.load();
     this.load();
     effect(() => {
       this.tab();
@@ -351,6 +366,10 @@ export class SettingsViewComponent {
 
   protected openOldTools() {
     this.router.navigateByUrl("/legacy/settings");
+  }
+
+  protected openWatch() {
+    this.router.navigateByUrl("/welcome?from=settings");
   }
 
   /** The earlier screens, for what the new ones do not do yet. */

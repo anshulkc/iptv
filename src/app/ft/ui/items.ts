@@ -174,8 +174,8 @@ export class LineComponent {
   /** The second row's text: why it is listed, then its facts. */
   protected readonly row = computed(() => {
     const change = this.change();
-    const parts = [change ? (change === "hidden" ? "Hidden" : "Shown again") : "", this.meta(), ...this.info().facts].filter(Boolean);
-    if (this.info().reason) parts.push(this.info().reason!);
+    // Why it is here comes before what it is.
+    const parts = [change ? (change === "hidden" ? "Hidden" : "Shown again") : "", this.info().reason ?? "", this.meta(), ...this.info().facts].filter(Boolean);
     const text = parts.join(" · ");
     return text && this.info().status?.text ? "· " + text : text;
   });

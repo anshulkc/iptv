@@ -174,6 +174,9 @@
             <ft-setting label="Refresh all sources when the app starts" labelId="l-refresh" help="Keeps channel lists current at the cost of a slower start.">
               <hlm-switch data-f data-k="refreshstart" aria-labelledby="l-refresh" [checked]="!!s.refresh_on_start" (checkedChange)="set('refresh_on_start', $event)" />
             </ft-setting>
+            <ft-setting label="What you watch" labelId="l-watch" [help]="watchSummary()">
+              <button type="button" data-f data-k="watch" class="ft-act" aria-describedby="l-watch" (click)="openWatch()">Change…</button>
+            </ft-setting>
             <ft-setting label="Watch history" labelId="l-history" help="Clears Continue and what the list has learned about your habits. Favourites are kept.">
               <button type="button" data-f data-k="clearhistory" class="ft-act" aria-describedby="l-history" [disabled]="!!busy()" (click)="clearHistory()">Clear history</button>
             </ft-setting>
