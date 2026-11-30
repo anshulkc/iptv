@@ -299,6 +299,11 @@ export class HomeListComponent {
     this.router.navigateByUrl("/hidden");
   }
 
+  /** A page that is reached from "Everything else" only. */
+  protected go(path: string) {
+    this.router.navigateByUrl(path);
+  }
+
   protected openSettings() {
     this.router.navigateByUrl("/settings");
   }
