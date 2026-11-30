@@ -171,18 +171,20 @@ export class SetupComponent {
       this.source.url = `http://${this.source.url}`;
       this.toastr.info("Since the given URL lacked a protocol, http was assumed");
     }
-    let url = new URL(this.source.url);
-    if (url.pathname == "/") {
-      let result = await this.modalService.open(ConfirmModalComponent, {
-        keyboard: false,
-        backdrop: "static",
-      }).result;
-      if (result == "correct") {
-        url.pathname = "/player_api.php";
-        this.source.url = url.toString();
-      }
-    }
     try {
+      // Inside the try: a URL that cannot be parsed must not leave the form
+      // stuck on the loading screen.
+      let url = new URL(this.source.url);
+      if (url.pathname == "/") {
+        let result = await this.modalService.open(ConfirmModalComponent, {
+          keyboard: false,
+          backdrop: "static",
+        }).result;
+        if (result == "correct") {
+          url.pathname = "/player_api.php";
+          this.source.url = url.toString();
+        }
+      }
       await invoke("get_xtream", { source: this.source });
       this.success();
     } catch (e) {

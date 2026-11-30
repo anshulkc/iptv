@@ -29,6 +29,7 @@ export class SettingsComponent {
     enable_hwdec: true,
     always_ask_save: false,
     enable_gpu: false,
+    enable_player_ui: true,
   };
   viewModeEnum = ViewMode;
   sources: Source[] = [];
@@ -92,6 +93,7 @@ export class SettingsComponent {
       if (this.settings.enable_hwdec == undefined) this.settings.enable_hwdec = true;
       if (this.settings.always_ask_save == undefined) this.settings.always_ask_save = false;
       if (this.settings.enable_gpu == undefined) this.settings.enable_gpu = false;
+      if (this.settings.enable_player_ui == undefined) this.settings.enable_player_ui = true;
     });
   }
 

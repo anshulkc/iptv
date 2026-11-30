@@ -27,6 +27,11 @@ export class ErrorService {
       .subscribe(() => this.showError(error));
   }
 
+  /** Opens the full error text, for callers that report the failure inline. */
+  public showDetails(e: any) {
+    this.showError(typeof e === "string" ? e : (e?.message ?? String(e)));
+  }
+
   private showError(error: string) {
     const modalRef = this.modal.open(ErrorModalComponent, { backdrop: "static", size: "xl" });
     modalRef.componentInstance.name = "ErrorModal";
