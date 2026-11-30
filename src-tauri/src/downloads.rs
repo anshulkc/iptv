@@ -545,9 +545,10 @@ pub(crate) fn retry(conn: &Connection, id: i64) -> Result<Download> {
     }
 }
 
-pub(crate) fn delete_row(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
-    Ok(())
+/// Deletes the row. Returns whether there was one, so that a removal is
+/// announced exactly once.
+pub(crate) fn delete_row(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])? == 1)
 }
 
 /// What is left to transfer, oldest first: queued downloads and those that

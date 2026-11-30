@@ -295,6 +295,18 @@ fn fixture(tag: &str) -> Fixture {
     fixture
 }
 
+/// Collects the ids announced by `downloads-removed` from now on.
+fn removals(fixture: &Fixture) -> Arc<StdMutex<Vec<i64>>> {
+    let removed = Arc::new(StdMutex::new(Vec::new()));
+    let seen = removed.clone();
+    fixture.app.listen(REMOVED_EVENT, move |event| {
+        let payload: Value = serde_json::from_str(event.payload()).unwrap();
+        assert_eq!(payload.as_object().unwrap().len(), 1, "{payload}");
+        seen.lock().unwrap().push(payload["id"].as_i64().unwrap());
+    });
+    removed
+}
+
 fn part_exists(download: &Download) -> bool {
     download.part_path().exists()
 }
@@ -492,7 +504,13 @@ fn cancelling_removes_the_partial_file_and_the_download() {
     assert!(part_exists(&running));
     assert!(block(is_active(&fixture.state(), queued.id)));
 
+    let removed = removals(&fixture);
     block(cancel(&fixture.state(), queued.id)).unwrap();
+    assert_eq!(
+        *removed.lock().unwrap(),
+        [queued.id],
+        "announced exactly once"
+    );
     assert!(
         !part_exists(&running),
         "the partial file is gone when cancel returns"
@@ -523,6 +541,8 @@ fn cancelling_removes_the_partial_file_and_the_download() {
     let again = fixture.enqueue(fixture.film("Deleted Film", &quick.url), "deleted.mkv");
     let again = fixture.wait_state(again.id, DONE);
     block(delete(&fixture.state(), again.id, true)).unwrap();
+    let announced = removed.lock().unwrap().clone();
+    assert_eq!(announced, [queued.id, waiting.id, finished.id, again.id]);
     assert!(!std::path::Path::new(&again.path).exists());
     assert!(downloads::list_downloads().unwrap().is_empty());
 }
@@ -795,8 +815,20 @@ fn deleting_a_source_stops_its_transfer_and_keeps_finished_files() {
     let running = fixture.enqueue(fixture.film("Running Film", &slow.url), "running.mkv");
     let running = fixture.wait(running.id, "partly transferred", |d| d.bytes_done > 10_000);
 
+    let waiting = fixture.enqueue(
+        fixture.film("Another Waiting Film", &slow.url),
+        "waiting.mkv",
+    );
+    let removed = removals(&fixture);
     block(remove_source(&fixture.state(), fixture.source_id)).unwrap();
     assert!(!part_exists(&running));
+    let mut announced = removed.lock().unwrap().clone();
+    announced.sort();
+    assert_eq!(
+        announced,
+        [running.id, waiting.id],
+        "the kept one is not announced"
+    );
     let left = downloads::list_downloads().unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(
@@ -870,4 +902,67 @@ fn response_headers_are_read_correctly() {
     assert_eq!(format_bytes(5 * 1024 * 1024), "5 MB");
     assert_eq!(format_bytes(100), "1 MB");
     assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
+}
+
+#[test]
+fn the_file_manager_gets_the_path_as_one_argument() {
+    use std::ffi::OsString;
+    let odd = Path::new("/Films/It's a \"test\"; rm -rf $HOME & co.mkv");
+    let args = |os: &str, select: bool| file_manager_command(os, odd, select);
+    assert_eq!(
+        args("macos", true),
+        ("open".to_string(), vec![OsString::from("-R"), odd.into()])
+    );
+    assert_eq!(args("macos", false), ("open".to_string(), vec![odd.into()]));
+    let mut selected = OsString::from("/select,");
+    selected.push(odd);
+    assert_eq!(
+        args("windows", true),
+        ("explorer".to_string(), vec![selected])
+    );
+    assert_eq!(
+        args("windows", false),
+        ("explorer".to_string(), vec![odd.into()])
+    );
+    // Linux has no portable "select": the containing folder is opened
+    assert_eq!(
+        args("linux", true),
+        ("xdg-open".to_string(), vec![OsString::from("/Films")])
+    );
+    assert_eq!(
+        args("linux", false),
+        ("xdg-open".to_string(), vec![odd.into()])
+    );
+}
+
+#[test]
+fn revealing_shows_the_file_the_partial_file_or_the_folder() {
+    let _guard = db_test();
+    let fixture = fixture("reveal");
+    block(engine(&fixture.state())).shut_down();
+    let url = "http://127.0.0.1:9/movie/u/p/1.mkv";
+    let queued = fixture.enqueue(fixture.film("Reveal Film", url), "reveal.mkv");
+    // nothing on disk yet: the folder
+    assert_eq!(
+        reveal_target(&queued).unwrap(),
+        (fixture.dir.clone(), false)
+    );
+    std::fs::write(queued.part_path(), b"half").unwrap();
+    assert_eq!(reveal_target(&queued).unwrap(), (queued.part_path(), true));
+    std::fs::write(&queued.path, b"all").unwrap();
+    assert_eq!(
+        reveal_target(&queued).unwrap(),
+        (PathBuf::from(&queued.path), true)
+    );
+
+    LAUNCHED.lock().unwrap().clear();
+    block(reveal(queued.id)).unwrap();
+    let launched = LAUNCHED.lock().unwrap().clone();
+    let expected = file_manager_command(std::env::consts::OS, Path::new(&queued.path), true);
+    assert_eq!(launched, [expected]);
+    assert!(block(reveal(987_654_321)).is_err());
+    // its folder is gone altogether
+    let mut lost = queued.clone();
+    lost.path = fixture.path("no/such/folder/film.mkv");
+    assert!(reveal_target(&lost).is_err());
 }
