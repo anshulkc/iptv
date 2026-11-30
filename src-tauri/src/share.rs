@@ -74,6 +74,8 @@ fn import_channel(data: String, source_id: i64, name_override: Option<String>) -
         bail!("Duplicate exists");
     }
     data.data.source_id = Some(source_id);
+    // The category id in the file is from the database that exported it.
+    data.data.group_id = None;
     sql::do_tx(|tx| {
         sql::add_custom_channel(tx, data)?;
         sql::analyze(tx)?;
