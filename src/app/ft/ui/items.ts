@@ -20,6 +20,12 @@ export function titleFacts(item: Item): string {
   return [item.year, versions].filter(Boolean).join(" · ");
 }
 
+/** "US · FHD", "US · 2 versions": the same for a live channel. */
+export function channelFacts(item: Item): string {
+  const versions = (item.variant_count ?? 1) > 1 ? `${item.variant_count} versions` : (item.quality ?? []).join(" ");
+  return [item.prefix, versions].filter(Boolean).join(" · ");
+}
+
 /**
  * Compact tile: art, name, one line of context and an optional progress bar.
  * Usage: <button ftTile [channel]="c" k="h" sub="52 min left" [percent]="55"></button>
@@ -37,8 +43,8 @@ export function titleFacts(item: Item): string {
     />
     <span class="min-w-0 flex-1">
       <span class="ft-t">{{ name() }}</span>
-      @if (sub()) {
-        <span class="ft-s">{{ sub() }}</span>
+      @if (sub() || facts()) {
+        <span class="ft-s">{{ sub() || facts() }}</span>
       }
     </span>
     @if (percent(); as pct) {
@@ -74,6 +80,10 @@ export class TileComponent {
   /** Draw the art as a poster (films and series) instead of a square logo. */
   readonly poster = input(false);
   protected readonly name = computed(() => displayName(this.channel()));
+  /** Shown when the row gives no line of its own (time left, next episode). */
+  protected readonly facts = computed(() =>
+    kindOf(this.channel()) === "live" ? channelFacts(this.channel()) : titleFacts(this.channel()),
+  );
 }
 
 /**
