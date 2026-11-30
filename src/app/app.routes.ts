@@ -2,6 +2,7 @@ import { Routes } from "@angular/router";
 import { WelcomeComponent } from "./ft/welcome/welcome.component";
 import { BrowseCategoriesComponent, BrowseItemsComponent, EventsListComponent, HiddenListComponent } from "./ft/browse/browse";
 import { HomeListComponent } from "./ft/home/home-list.component";
+import { HiddenCategoriesComponent } from "./ft/more/hidden-categories.component";
 import { HistoryListComponent } from "./ft/more/history-list.component";
 import { SettingsViewComponent } from "./ft/settings/settings-view.component";
 import { SetupViewComponent } from "./ft/setup/setup-view.component";
@@ -34,6 +35,7 @@ export const routes: Routes = [
       { path: "hidden", component: HiddenListComponent },
       { path: "events", component: EventsListComponent },
       { path: "history", component: HistoryListComponent },
+      { path: "hidden-categories", component: HiddenCategoriesComponent },
     ],
   },
   { path: "**", redirectTo: "" },

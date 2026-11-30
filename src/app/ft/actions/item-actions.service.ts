@@ -11,6 +11,7 @@ import { LivePrefsService, teamsOf } from "../data/live-prefs.service";
 import { familyLabel, tidyCase } from "../ui/describe";
 import { DetailsService } from "../details/details.service";
 import { MemoryService } from "../../memory.service";
+import { MoreActionsService } from "../more/more-actions.service";
 import { ItemContext } from "./action-menu.service";
 import { Item, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
@@ -40,6 +41,7 @@ export class ItemActionsService {
   private livePrefs = inject(LivePrefsService);
   private details = inject(DetailsService);
   private memory = inject(MemoryService);
+  private more = inject(MoreActionsService);
 
   /** @param key focus key of the item's line, where panels expand */
   actionsFor(item: Item, key: string | null, context: ItemContext = {}): ItemAction[] {
@@ -111,6 +113,7 @@ export class ItemActionsService {
     if (context.history) {
       actions.push({ id: "unwatch", label: "Remove from history", warn: true, run: () => this.library.removeFromHistory(item) });
     }
+    actions.push(...this.more.actionsFor(item, key, context));
     const hidden = this.library.isHidden(item);
     actions.push({ id: "hide", label: hidden ? "Unhide" : "Hide", run: () => this.library.setHidden(item, !hidden) });
     return actions;
