@@ -4,6 +4,7 @@ import { BrowseCategoriesComponent, BrowseItemsComponent, EventsListComponent, H
 import { HomeListComponent } from "./ft/home/home-list.component";
 import { HiddenCategoriesComponent } from "./ft/more/hidden-categories.component";
 import { HistoryListComponent } from "./ft/more/history-list.component";
+import { RestreamPageComponent } from "./ft/more/restream-page.component";
 import { SettingsViewComponent } from "./ft/settings/settings-view.component";
 import { SetupViewComponent } from "./ft/setup/setup-view.component";
 import { ShellComponent } from "./ft/shell/shell.component";
@@ -36,6 +37,7 @@ export const routes: Routes = [
       { path: "events", component: EventsListComponent },
       { path: "history", component: HistoryListComponent },
       { path: "hidden-categories", component: HiddenCategoriesComponent },
+      { path: "restream/:id", component: RestreamPageComponent },
     ],
   },
   { path: "**", redirectTo: "" },

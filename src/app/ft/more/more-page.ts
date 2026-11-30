@@ -52,7 +52,14 @@ export function useMorePage(): MorePage {
       );
     },
     focus(key?: string) {
-      requestAnimationFrame(() => focus.focus((key ? focus.byKey(key, host) : undefined) ?? focus.focusables(host)[0]));
+      // The control may be rendered a frame or two after the state that shows it was set.
+      let tries = 0;
+      const attempt = () => {
+        const wanted = key ? focus.byKey(key, host) : undefined;
+        if (wanted || !key || ++tries > 12) focus.focus(wanted ?? focus.focusables(host)[0]);
+        else requestAnimationFrame(attempt);
+      };
+      requestAnimationFrame(attempt);
     },
     onKey(event: KeyboardEvent, back?: () => void) {
       // An expanded line closes first; that step is the shell's.
@@ -60,9 +67,12 @@ export function useMorePage(): MorePage {
       handleMoreKey(event, focus, back ?? (() => page.back()));
     },
   };
-  afterNextRender(() => {
-    if (!host.contains(document.activeElement)) page.focus();
-  });
+  // The page takes focus when it opens, unless it has put focus somewhere itself by then.
+  afterNextRender(() =>
+    requestAnimationFrame(() => {
+      if (!host.contains(document.activeElement)) focus.focus(focus.focusables(host)[0]);
+    }),
+  );
   return page;
 }
 
