@@ -666,6 +666,10 @@ pub struct BrowseRequest {
     /// Also return `facets` for filter chips (extra queries; off by default).
     #[serde(default)]
     pub include_facets: bool,
+    /// Also return `letter_offsets` for an A to Z jump control (one extra
+    /// query; off by default). Only name-sorted listings have them.
+    #[serde(default)]
+    pub include_letter_offsets: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -683,6 +687,34 @@ pub struct BrowsePage {
     /// `prefixes`, `quality` and `event_states` filters) can be narrowed by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facets: Option<Facets>,
+    /// With `include_letter_offsets`, for a listing sorted by name: where
+    /// each initial first appears, in list order. Absent when the listing is
+    /// not sorted by name (provider order, history, or text matches).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_offsets: Option<Vec<LetterOffset>>,
+}
+
+/// Where an initial first appears in a name-sorted listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LetterOffset {
+    /// The initial of the sort key, which is the stored name as it is (with
+    /// its `EN - ` style prefix; no article is skipped, because the sort
+    /// skips none): upper-cased with accents folded (`É` -> `E`), and `#`
+    /// for digits, symbols and spaces.
+    pub letter: String,
+    /// Offset of the first item with that initial, for `browse` with the
+    /// same filters, collapse setting and sort direction.
+    pub offset: u64,
+}
+
+/// The jump-control letter for the first character of a name.
+fn initial_letter(first: Option<&str>) -> String {
+    search_text::fold(first.unwrap_or_default())
+        .chars()
+        .next()
+        .filter(|c| c.is_alphabetic())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "#".to_string())
 }
 
 /// The pieces of one listing statement.
@@ -700,6 +732,8 @@ struct Listing {
     collapse: Option<Collapse>,
     /// The query as typed, when typo correction changed it.
     corrected_from: Option<String>,
+    /// `Some(descending)` when the listing is ordered by name.
+    by_name: Option<bool>,
 }
 
 /// Which form of a title stands for it when a listing is collapsed at query
@@ -794,6 +828,54 @@ impl Listing {
         Ok(items)
     }
 
+    /// For a name-sorted listing: the offset of the first item of each
+    /// initial, in list order. One grouped pass over the same rows the
+    /// listing pages through (index-only for a whole media type).
+    ///
+    /// Names are sorted as stored, byte by byte, so the first characters
+    /// come out in sort order; several of them can fold to one letter (`E`,
+    /// `e`, `É`), and the letter then points at whichever comes first.
+    fn letter_offsets(&self, conn: &Connection) -> Result<Option<Vec<LetterOffset>>> {
+        let Some(descending) = self.by_name else {
+            return Ok(None);
+        };
+        let statement = match self.collapse {
+            None => format!(
+                "SELECT substr(name, 1, 1) AS initial, COUNT(*) FROM channels {} WHERE {} GROUP BY initial ORDER BY initial",
+                self.index_hint,
+                self.where_sql()
+            ),
+            // Folded at query time: count the rows that stand for a title.
+            Some(Collapse::FirstById) => format!(
+                "SELECT substr(name, 1, 1) AS initial, COUNT(*) FROM channels
+                 WHERE id IN (SELECT MIN(id) FROM channels {} WHERE {} GROUP BY {VARIANT_PARTITION})
+                 GROUP BY initial ORDER BY initial",
+                self.index_hint,
+                self.where_sql()
+            ),
+            Some(Collapse::FirstInOrder) => return Ok(None),
+        };
+        let mut initials = conn
+            .prepare_cached(&statement)?
+            .query_map(params_from_iter(self.values.iter()), |row| {
+                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, u64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if descending {
+            initials.reverse();
+        }
+        let mut offsets: Vec<LetterOffset> = Vec::new();
+        let mut offset = 0;
+        for (initial, count) in initials {
+            let letter = initial_letter(initial.as_deref());
+            if !offsets.iter().any(|known| known.letter == letter) {
+                offsets.push(LetterOffset { letter, offset });
+            }
+            offset += count;
+        }
+        Ok(Some(offsets))
+    }
+
     fn total(&self, conn: &Connection) -> Result<u64> {
         let statement = if self.collapse.is_some() {
             format!(
@@ -848,6 +930,7 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
         covering: false,
         collapse: None,
         corrected_from: None,
+        by_name: by_name.then_some(descending),
     };
     let collapse = request.collapse_variants && request.view == view_type::ALL;
     // The index hints are needed because the statistics left by an import
@@ -891,6 +974,7 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
                 .conditions
                 .push("last_watched IS NOT NULL AND url IS NOT NULL AND hidden = 0".to_string());
             listing.order = "last_watched DESC, id DESC".to_string();
+            listing.by_name = None;
         }
         other => bail!("Invalid view {other}"),
     }
@@ -924,6 +1008,9 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
             .conditions
             .push(format!("({})", matcher.where_sql()));
         listing.values.extend(matcher.where_values());
+        // Text matches are not offered a letter jump: ranked ones are not in
+        // name order, and the literal fallback is a degraded mode.
+        listing.by_name = None;
         if let Some(rank) = matcher.rank_order_sql() {
             // Relevance first; the requested sort only breaks ties.
             listing.order = if by_name {
@@ -966,6 +1053,7 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
             corrected_from: None,
             items: Vec::new(),
             facets: None,
+            letter_offsets: None,
         });
     }
     let mut conn = sql::get_conn()?;
@@ -990,12 +1078,17 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
         }
         false => None,
     };
+    let letter_offsets = match request.include_letter_offsets {
+        true => listing.letter_offsets(&conn)?,
+        false => None,
+    };
     Ok(BrowsePage {
         total,
         offset: request.offset,
         corrected_from: listing.corrected_from,
         items,
         facets,
+        letter_offsets,
     })
 }
 
@@ -2083,6 +2176,7 @@ mod test_browse {
             collapse_variants: false,
             filters: ItemFilters::default(),
             include_facets: false,
+            include_letter_offsets: false,
         }
     }
 
@@ -5128,6 +5222,362 @@ mod test_browse {
                     .take(8)
                     .map(|t| format!("{} {}/{}", t.name, t.upcoming, t.channels))
                     .collect::<Vec<_>>(),
+            );
+        }
+    }
+
+    fn letters(page: &BrowsePage) -> Vec<(&str, u64)> {
+        page.letter_offsets
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|l| (l.letter.as_str(), l.offset))
+            .collect()
+    }
+
+    /// Every reported offset must be the first row of its letter: the row
+    /// there has that initial and the row before it does not.
+    fn assert_offsets_point_at_first_rows(request: &BrowseRequest) -> usize {
+        let page = browse(BrowseRequest {
+            include_letter_offsets: true,
+            limit: Some(1),
+            ..request.clone()
+        })
+        .unwrap();
+        let offsets = page.letter_offsets.unwrap();
+        let initial_at = |offset: u64| {
+            browse(BrowseRequest {
+                offset,
+                limit: Some(1),
+                include_total: false,
+                ..request.clone()
+            })
+            .unwrap()
+            .items
+            .first()
+            .map(|item| {
+                initial_letter(
+                    item.channel
+                        .name
+                        .chars()
+                        .next()
+                        .map(String::from)
+                        .as_deref(),
+                )
+            })
+        };
+        for entry in &offsets {
+            assert_eq!(
+                initial_at(entry.offset),
+                Some(entry.letter.clone()),
+                "{entry:?}"
+            );
+            if entry.offset > 0 {
+                let before = initial_at(entry.offset - 1).unwrap();
+                assert_ne!(
+                    before, entry.letter,
+                    "{entry:?} is not the first row of its letter"
+                );
+            }
+        }
+        assert!(
+            offsets
+                .windows(2)
+                .all(|pair| pair[0].offset < pair[1].offset)
+        );
+        offsets.len()
+    }
+
+    #[test]
+    fn letter_offsets_follow_the_sort_key() {
+        let _guard = db_test();
+        let source_id = crate::sql::test_sql::test_source("letters");
+        let names = [
+            "Zulu",
+            "éclair",
+            "Alpha",
+            "alpha two",
+            "9 Lives",
+            "#hash",
+            "Ärger",
+            " leading space",
+            "Ωmega",
+            "Beta",
+            "EN - Prefixed",
+        ];
+        sql::do_tx(|tx| {
+            for (i, name) in names.iter().enumerate() {
+                let url = format!("http://example.invalid/letters/{i}.mkv");
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(name, &url, source_id, 1),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        let by_name = |sort: u8| BrowseRequest {
+            sort,
+            include_letter_offsets: true,
+            ..browse_request(source_id, &[1])
+        };
+        let page = browse(by_name(sort_type::ALPHABETICAL_ASC)).unwrap();
+        // Stored names are sorted byte by byte: space, symbols and digits,
+        // then A-Z, then a-z, then accented and non-Latin letters.
+        assert_eq!(
+            names_of(&page),
+            vec![
+                " leading space",
+                "#hash",
+                "9 Lives",
+                "Alpha",
+                "Beta",
+                "EN - Prefixed",
+                "Zulu",
+                "alpha two",
+                "Ärger",
+                "éclair",
+                "Ωmega"
+            ]
+        );
+        // Each letter points at its first appearance; "a" and "Ä" fold to A,
+        // which already appeared, and "é" folds to E.
+        assert_eq!(
+            letters(&page),
+            vec![("#", 0), ("A", 3), ("B", 4), ("E", 5), ("Z", 6), ("Ω", 10)]
+        );
+        // Z to A: the same list reversed, so offsets count from the other end.
+        let reversed = browse(by_name(sort_type::ALPHABETICAL_DESC)).unwrap();
+        assert_eq!(names_of(&reversed)[0], "Ωmega");
+        assert_eq!(
+            letters(&reversed),
+            vec![("Ω", 0), ("E", 1), ("A", 2), ("Z", 4), ("B", 6), ("#", 8)]
+        );
+        for sort in [sort_type::ALPHABETICAL_ASC, sort_type::ALPHABETICAL_DESC] {
+            assert_offsets_point_at_first_rows(&by_name(sort));
+        }
+
+        // Only with the flag, and only for name-sorted listings.
+        assert!(
+            browse(BrowseRequest {
+                include_letter_offsets: false,
+                ..by_name(sort_type::ALPHABETICAL_ASC)
+            })
+            .unwrap()
+            .letter_offsets
+            .is_none()
+        );
+        assert!(
+            browse(by_name(sort_type::PROVIDER))
+                .unwrap()
+                .letter_offsets
+                .is_none()
+        );
+        assert!(
+            browse(BrowseRequest {
+                query: Some("alpha".to_string()),
+                ..by_name(sort_type::ALPHABETICAL_ASC)
+            })
+            .unwrap()
+            .letter_offsets
+            .is_none()
+        );
+        assert!(
+            browse(BrowseRequest {
+                view: view_type::HISTORY,
+                ..by_name(sort_type::ALPHABETICAL_ASC)
+            })
+            .unwrap()
+            .letter_offsets
+            .is_none()
+        );
+        // An empty listing has no letters.
+        assert_eq!(
+            browse(BrowseRequest {
+                include_letter_offsets: true,
+                sort: sort_type::ALPHABETICAL_ASC,
+                ..browse_request(source_id, &[2])
+            })
+            .unwrap()
+            .letter_offsets,
+            Some(Vec::new())
+        );
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(json["letter_offsets"][1]["letter"], "A");
+        assert_eq!(json["letter_offsets"][1]["offset"], 3);
+        let parsed: BrowseRequest = serde_json::from_str(
+            r#"{"source_ids":[1],"media_types":[1],"sort":0,"include_letter_offsets":true}"#,
+        )
+        .unwrap();
+        assert!(parsed.include_letter_offsets);
+        assert_eq!(initial_letter(None), "#");
+        assert_eq!(initial_letter(Some("ß")), "S");
+        assert_eq!(initial_letter(Some("д")), "Д");
+    }
+
+    fn names_of(page: &BrowsePage) -> Vec<&str> {
+        page.items.iter().map(|i| i.channel.name.as_str()).collect()
+    }
+
+    #[test]
+    fn letter_offsets_respect_collapse_category_and_filters() {
+        let _guard = db_test();
+        let source_id = seed_variants("letters-collapse");
+        let request = |collapse: bool| BrowseRequest {
+            sort: sort_type::ALPHABETICAL_ASC,
+            include_letter_offsets: true,
+            collapse_variants: collapse,
+            ..browse_request(source_id, &[0, 1])
+        };
+        // All rows: ##### ESPN #####, EN x3, FR x1, LAT x1, US x3.
+        assert_eq!(
+            letters(&browse(request(false)).unwrap()),
+            vec![("#", 0), ("E", 1), ("F", 4), ("L", 5), ("U", 6)]
+        );
+        // One row per title: the French Joker and two US ESPN forms fold away.
+        let collapsed = browse(request(true)).unwrap();
+        assert_eq!(collapsed.total, Some(6));
+        assert_eq!(
+            letters(&collapsed),
+            vec![("#", 0), ("E", 1), ("L", 4), ("U", 5)]
+        );
+        // Filtered and collapsed: folded among the rows that remain.
+        let french = BrowseRequest {
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string(), "US".to_string()],
+                ..ItemFilters::default()
+            },
+            ..request(true)
+        };
+        assert_eq!(
+            letters(&browse(french.clone()).unwrap()),
+            vec![("F", 0), ("U", 1)]
+        );
+        // Inside a category, collapsed or not.
+        let conn = sql::get_conn().unwrap();
+        conn.execute(
+            "INSERT INTO groups (name, source_id, media_type) VALUES ('MIXED', ?, 1)",
+            params![source_id],
+        )
+        .unwrap();
+        let group = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND (name LIKE '%Joker%' OR name LIKE 'US - %')",
+            params![group, source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let in_category = |collapse: bool| BrowseRequest {
+            group_id: Some(group),
+            ..request(collapse)
+        };
+        assert_eq!(
+            letters(&browse(in_category(false)).unwrap()),
+            vec![("E", 0), ("F", 2), ("U", 3)]
+        );
+        assert_eq!(
+            letters(&browse(in_category(true)).unwrap()),
+            vec![("E", 0), ("U", 2)]
+        );
+        for candidate in [
+            request(false),
+            request(true),
+            french,
+            in_category(false),
+            in_category(true),
+        ] {
+            for sort in [sort_type::ALPHABETICAL_ASC, sort_type::ALPHABETICAL_DESC] {
+                assert_offsets_point_at_first_rows(&BrowseRequest {
+                    sort,
+                    ..candidate.clone()
+                });
+            }
+        }
+    }
+
+    /// Manual timing against a COPY of a real database:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_letters_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_letters_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        let group_of = |media_type: u8| -> Option<i64> {
+            sql::get_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT group_id FROM channels WHERE group_id IS NOT NULL AND media_type = ? GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
+                    params![media_type],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let base = |media_type: u8, collapse: bool| BrowseRequest {
+            source_ids: source_ids.clone(),
+            sort: sort_type::ALPHABETICAL_ASC,
+            collapse_variants: collapse,
+            ..browse_request(0, &[media_type])
+        };
+        let cases: Vec<(&str, BrowseRequest)> = vec![
+            ("films, collapsed", base(1, true)),
+            ("films, all rows", base(1, false)),
+            (
+                "films, collapsed, Z-A",
+                BrowseRequest {
+                    sort: sort_type::ALPHABETICAL_DESC,
+                    ..base(1, true)
+                },
+            ),
+            ("series, collapsed", base(2, true)),
+            ("live, collapsed", base(0, true)),
+            (
+                "largest film category, collapsed",
+                BrowseRequest {
+                    group_id: group_of(1),
+                    ..base(1, true)
+                },
+            ),
+            (
+                "largest film category, all rows",
+                BrowseRequest {
+                    group_id: group_of(1),
+                    ..base(1, false)
+                },
+            ),
+            (
+                "films, collapsed, prefix EN",
+                BrowseRequest {
+                    filters: ItemFilters {
+                        prefixes: vec!["EN".to_string()],
+                        ..ItemFilters::default()
+                    },
+                    ..base(1, true)
+                },
+            ),
+        ];
+        for (label, request) in cases {
+            let plain_ms = median_ms(|| drop(browse(request.clone()).unwrap()));
+            let with_letters = BrowseRequest {
+                include_letter_offsets: true,
+                ..request.clone()
+            };
+            let mut page = None;
+            let ms = median_ms(|| page = Some(browse(with_letters.clone()).unwrap()));
+            let page = page.unwrap();
+            let checked = assert_offsets_point_at_first_rows(&request);
+            let shown: Vec<String> = page
+                .letter_offsets
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|l| format!("{}@{}", l.letter, l.offset))
+                .collect();
+            println!(
+                "letters {label}: page + total {plain_ms:.2} ms, with letter offsets {ms:.2} ms (+{:.2}), total {:?}, {checked} letters verified: {}",
+                ms - plain_ms,
+                page.total,
+                shown.join(" ")
             );
         }
     }
