@@ -1417,3 +1417,187 @@ fn download_reports_progress_under_the_id_the_frontend_listens_for() {
     ok(&webview, "delete_source", json!({ "id": source_id }));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Replaces everything in a reply that could carry a provider address:
+/// stream URLs hold the account's credentials, and images may be served by
+/// the provider. A series keeps its url, which is only its numeric id.
+fn without_addresses(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, entry) in object.iter_mut() {
+                match (key.as_str(), &entry) {
+                    ("url", Value::String(url)) if url.parse::<u64>().is_err() => {
+                        *entry = json!("http://example.invalid/stream");
+                    }
+                    ("image", Value::String(_)) => {
+                        *entry = json!("https://example.invalid/image.png");
+                    }
+                    _ => without_addresses(entry),
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(without_addresses),
+        _ => {}
+    }
+}
+
+fn truncate(value: &mut Value, keep: usize) {
+    if let Some(list) = value.as_array_mut() {
+        list.truncate(keep);
+    }
+}
+
+/// Captures real replies for the frontend's mapping spec
+/// (`src/app/ft/data/catalog.contract.spec.ts`) from a COPY of a real
+/// database, and checks on real data what the seeded tests check on a few
+/// rows. Nothing from the `sources` table and no address is written.
+///
+/// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite CONTRACT_FIXTURE=/path/out.json cargo test capture_real_copy_replies -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn capture_real_copy_replies() {
+    let (Ok(_), Ok(out)) = (
+        std::env::var("OPEN_TV_TEST_DB"),
+        std::env::var("CONTRACT_FIXTURE"),
+    ) else {
+        println!("OPEN_TV_TEST_DB and CONTRACT_FIXTURE not set, nothing to capture");
+        return;
+    };
+    let _guard = db_test();
+    let (_app, webview) = app();
+    let source_ids: Vec<i64> = items(&ok(&webview, "get_sources", json!({})))
+        .iter()
+        .filter(|source| source["enabled"] == true)
+        .map(|source| source["id"].as_i64().unwrap())
+        .collect();
+    let timed = |command: &str, payload: Value| {
+        let started = std::time::Instant::now();
+        let reply = ok(&webview, command, payload);
+        println!(
+            "{command:>16} {:>8.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        reply
+    };
+    let browse_request = |media_type: u8, limit: u32, facets: bool| {
+        json!({ "request": {
+            "source_ids": source_ids,
+            "media_types": [media_type],
+            "view": 0,
+            "group_id": null,
+            "sort": if media_type == 0 { 2 } else { 0 },
+            "offset": 0,
+            "limit": limit,
+            "include_total": true,
+            "collapse_variants": true,
+            "include_facets": facets
+        }})
+    };
+    let mut fixture = serde_json::Map::new();
+
+    let mut grouped = timed(
+        "search_grouped",
+        json!({ "request": {
+            "query": "espn",
+            "source_ids": source_ids,
+            "scope": null,
+            "limit": 3,
+            "collapse_variants": true
+        }}),
+    );
+    truncate(&mut grouped["categories"], 3);
+    fixture.insert("search_grouped".into(), grouped);
+
+    let mut mismatched = 0;
+    let mut checked = 0;
+    for (key, media_type) in [
+        ("browse_live", 0),
+        ("browse_movie", 1),
+        ("browse_series", 2),
+    ] {
+        let page = timed("browse", browse_request(media_type, 120, false));
+        for item in items(&page["items"]) {
+            assert_item(item);
+            serde_json::from_value::<Channel>(item.clone()).unwrap();
+            let versions = ok(&webview, "get_variants", json!({ "channelId": item["id"] }));
+            checked += 1;
+            if items(&versions["variants"]).len() as u64 != item["variant_count"].as_u64().unwrap()
+            {
+                mismatched += 1;
+            }
+        }
+        if media_type == 1 {
+            let several = items(&page["items"])
+                .iter()
+                .find(|item| item["variant_count"].as_u64().unwrap() > 1);
+            if let Some(item) = several {
+                let variants = timed("get_variants", json!({ "channelId": item["id"] }));
+                fixture.insert("get_variants".into(), variants);
+            }
+        }
+        let mut page = page;
+        truncate(&mut page["items"], 3);
+        fixture.insert(key.into(), page);
+        let mut categories = timed(
+            "list_categories",
+            json!({ "request": {
+                "source_ids": source_ids,
+                "media_type": media_type,
+                "collapse_variants": true
+            }}),
+        );
+        truncate(&mut categories, 4);
+        fixture.insert(format!("list_categories_{media_type}"), categories);
+    }
+    let mut facets = timed("browse", browse_request(1, 1, true));
+    truncate(&mut facets["facets"]["prefixes"], 4);
+    truncate(&mut facets["facets"]["categories"], 4);
+    fixture.insert("browse_facets".into(), facets);
+
+    let mut events = timed(
+        "list_events",
+        json!({ "request": {
+            "source_ids": source_ids,
+            "states": ["live", "upcoming"],
+            "upcoming_hours": 12,
+            "family": null,
+            "prefixes": [],
+            "personalise": true,
+            "only_preferred": false,
+            "offset": 0,
+            "limit": 120,
+            "collapse_variants": true
+        }}),
+    );
+    println!("events listed: {}", events["total"]);
+    for item in items(&events["items"]) {
+        assert_item(item);
+        let versions = ok(&webview, "get_variants", json!({ "channelId": item["id"] }));
+        checked += 1;
+        if items(&versions["variants"]).len() as u64 != item["variant_count"].as_u64().unwrap() {
+            mismatched += 1;
+        }
+    }
+    truncate(&mut events["items"], 4);
+    truncate(&mut events["families"], 4);
+    fixture.insert("list_events".into(), events);
+
+    let mut rows = timed("get_home_rows", json!({}));
+    for row in rows.as_array_mut().unwrap() {
+        items(&row["channels"]).iter().for_each(assert_item);
+        truncate(&mut row["channels"], 3);
+        if row.get("progress").is_some() {
+            truncate(&mut row["progress"], 3);
+        }
+    }
+    truncate(&mut rows, 4);
+    fixture.insert("get_home_rows".into(), rows);
+    println!("variant_count differs from get_variants for {mismatched} of {checked} listed items");
+
+    let mut fixture = Value::Object(fixture);
+    without_addresses(&mut fixture);
+    let text = serde_json::to_string_pretty(&fixture).unwrap();
+    assert!(!text.contains("username") && !text.contains("password"));
+    std::fs::write(&out, text).unwrap();
+    println!("wrote {out}");
+}
