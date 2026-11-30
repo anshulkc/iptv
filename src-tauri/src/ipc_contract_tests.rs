@@ -2852,3 +2852,482 @@ fn offline_downloads_use_the_agreed_arguments_and_shapes() {
     ok(&webview, "delete_source", json!({ "id": source_id }));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Points the downloads folder at a scratch directory and empties the
+/// downloads table; puts the settings back when dropped.
+struct DownloadsScratch {
+    settings: Vec<(String, Option<String>)>,
+    dir: std::path::PathBuf,
+}
+
+impl DownloadsScratch {
+    fn new(tag: &str) -> Self {
+        let settings = stored_settings();
+        let dir = temp_dir(tag);
+        let conn = sql::get_conn().unwrap();
+        conn.execute("DELETE FROM downloads", []).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('recordingPath', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = ?1",
+            [dir.to_string_lossy().to_string()],
+        )
+        .unwrap();
+        DownloadsScratch { settings, dir }
+    }
+}
+
+impl Drop for DownloadsScratch {
+    fn drop(&mut self) {
+        if let Ok(conn) = sql::get_conn() {
+            let _ = conn.execute("DELETE FROM downloads", []);
+        }
+        restore_settings(&self.settings);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn downloads_list(webview: &Webview) -> Vec<Value> {
+    // downloads.store.ts:51
+    items(&ok(webview, "list_downloads", json!({}))).clone()
+}
+
+/// What `Download` (src/app/ft/downloads/downloads.ts:4-26) reads: the
+/// required fields with their types, and the optional ones absent, never null.
+fn assert_download(download: &Value) {
+    assert!(download["id"].is_i64(), "{download}");
+    assert!(download["source_id"].is_i64(), "{download}");
+    assert!(
+        [1, 3].contains(&download["kind"].as_u64().unwrap()),
+        "{download}"
+    );
+    assert!(download["title"].is_string(), "{download}");
+    assert!(download["path"].is_string(), "{download}");
+    assert!(download["bytes_done"].is_u64(), "{download}");
+    assert!(download["created_at"].is_i64(), "{download}");
+    let states = [
+        "queued",
+        "downloading",
+        "paused",
+        "done",
+        "failed",
+        "missing",
+    ];
+    assert!(
+        states.contains(&download["state"].as_str().unwrap()),
+        "{download}"
+    );
+    let object = download.as_object().unwrap();
+    for (key, value) in object {
+        assert!(!value.is_null(), "{key} is null in {download}");
+    }
+    for number in [
+        "channel_id",
+        "series_id",
+        "season_number",
+        "episode_num",
+        "finished_at",
+    ] {
+        assert!(object.get(number).is_none_or(Value::is_i64), "{download}");
+    }
+    assert!(
+        object.get("bytes_total").is_none_or(Value::is_u64),
+        "{download}"
+    );
+    for text in ["series_title", "image", "error"] {
+        assert!(object.get(text).is_none_or(Value::is_string), "{download}");
+    }
+    if let Some(reason) = object.get("paused_reason") {
+        assert!(
+            ["watching", "user"].contains(&reason.as_str().unwrap()),
+            "{download}"
+        );
+        assert_eq!(download["state"], "paused");
+    }
+    // Nothing the interface must not see.
+    assert!(object.get("url").is_none() && object.get("item_key").is_none());
+}
+
+/// The frontend holds downloads by `channel_id` (downloads.store.ts:29-33)
+/// and only learns of changes through `downloads-changed`. A refresh gives
+/// every catalog row a new id, so the downloads must be announced again.
+#[test]
+fn downloads_are_announced_again_when_a_refresh_moves_them() {
+    let _guard = db_test();
+    let scratch = DownloadsScratch::new("dl-refresh");
+    let (app, webview) = app();
+    // Installs the event hook. The address below is on this machine and
+    // refuses connections, so the queue only ever fails locally.
+    downloads::engine::start(app.handle().clone());
+    let seen = Arc::new(StdMutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    app.listen_any("downloads-changed", move |event| {
+        sink.lock()
+            .unwrap()
+            .push(serde_json::from_str(event.payload()).unwrap());
+    });
+
+    let playlist = scratch.dir.join("films.m3u");
+    std::fs::write(
+        &playlist,
+        "#EXTM3U\n\
+         #EXTINF:-1 group-title=\"Films\",Contract Film One\n\
+         http://127.0.0.1:9/one.mp4\n\
+         #EXTINF:-1 group-title=\"Films\",Contract Film Two\n\
+         http://127.0.0.1:9/two.mp4\n",
+    )
+    .unwrap();
+    let name = "contract-dl-refresh";
+    ok(
+        &webview,
+        "get_m3u8",
+        json!({ "source": {
+            "name": name,
+            "enabled": true,
+            "source_type": 0,
+            "url": playlist.to_string_lossy(),
+            "use_tvg_id": false
+        }}),
+    );
+    let source = find_source(&webview, name);
+    let film_two = || {
+        let films = ok(
+            &webview,
+            "browse",
+            json!({ "request": {
+                "source_ids": [source["id"]],
+                "media_types": [1],
+                "view": 0,
+                "group_id": null,
+                "sort": 3,
+                "offset": 0,
+                "limit": 120,
+                "include_total": true,
+                "collapse_variants": true,
+                "include_letter_offsets": true
+            }}),
+        );
+        items(&films["items"])
+            .iter()
+            .find(|film| film["name"] == "Contract Film Two")
+            .unwrap()
+            .clone()
+    };
+    let before = film_two();
+    // downloads.store.ts:150 (`path` is null unless the user is asked).
+    let queued = ok(
+        &webview,
+        "enqueue_download",
+        json!({ "channelId": before["id"], "path": null }),
+    );
+    assert_download(&queued);
+    assert_eq!(queued["channel_id"], before["id"]);
+    assert_eq!(queued["kind"], 1);
+
+    // The provider's list changed: one more film, in front.
+    std::fs::write(
+        &playlist,
+        "#EXTM3U\n\
+         #EXTINF:-1 group-title=\"Films\",Contract Film Zero\n\
+         http://127.0.0.1:9/zero.mp4\n\
+         #EXTINF:-1 group-title=\"Films\",Contract Film One\n\
+         http://127.0.0.1:9/one.mp4\n\
+         #EXTINF:-1 group-title=\"Films\",Contract Film Two\n\
+         http://127.0.0.1:9/two.mp4\n",
+    )
+    .unwrap();
+    // settings-data.service.ts:37
+    ok(&webview, "refresh_source", json!({ "source": source }));
+    let after = film_two();
+    // The rows were written again: the film has another id, and its old id
+    // now belongs to a different film.
+    assert_ne!(after["id"], before["id"]);
+    let other: String = sql::get_conn()
+        .unwrap()
+        .query_row(
+            "SELECT name FROM channels WHERE id = ?1",
+            [before["id"].as_i64().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(other, "Contract Film One");
+    let listed = downloads_list(&webview);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["channel_id"], after["id"]);
+    // The interface is told, without asking.
+    let told = (0..100).any(|_| {
+        let told = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event["id"] == queued["id"] && event["channel_id"] == after["id"]);
+        if !told {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        told
+    });
+    assert!(
+        told,
+        "no downloads-changed event carried the new channel_id"
+    );
+    seen.lock().unwrap().iter().for_each(assert_download);
+
+    // downloads.store.ts:168
+    ok(&webview, "cancel_download", json!({ "id": queued["id"] }));
+    assert!(downloads_list(&webview).is_empty());
+    tauri::async_runtime::block_on(app.state::<Mutex<AppState>>().lock())
+        .downloads
+        .shut_down();
+    ok(&webview, "delete_source", json!({ "id": source["id"] }));
+}
+
+/// Stopping a download that is being played: `cancel_play` with the
+/// arguments player.service.ts:83 and :101-104 build from the download as
+/// the frontend received it, against the key `play_download` registers the
+/// player under. The player itself is not started.
+#[test]
+fn a_played_download_is_stopped_with_the_frontend_arguments() {
+    let _guard = db_test();
+    let _scratch = DownloadsScratch::new("dl-stop");
+    let (app, webview) = app();
+    let name = "contract-dl-stop";
+    let catalog = seed(add_source(&webview, name), name);
+    let films = ok(
+        &webview,
+        "browse",
+        json!({ "request": { "source_ids": [catalog.source_id], "media_types": [1], "limit": 2 } }),
+    );
+    let linked = ok(
+        &webview,
+        "enqueue_download",
+        json!({ "channelId": films["items"][0]["id"], "path": null }),
+    );
+    let unlinked = ok(
+        &webview,
+        "enqueue_download",
+        json!({ "channelId": films["items"][1]["id"], "path": null }),
+    );
+    let conn = sql::get_conn().unwrap();
+    conn.execute(
+        "UPDATE downloads SET state = 'done', finished_at = created_at",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE downloads SET channel_id = NULL WHERE id = ?1",
+        [unlinked["id"].as_i64().unwrap()],
+    )
+    .unwrap();
+
+    let stop_each = |expect_orphans: bool| {
+        for download in downloads_list(&webview) {
+            assert_download(&download);
+            let id = download["id"].as_i64().unwrap();
+            if expect_orphans {
+                // A removed source: no catalog row, and a source id no source has.
+                assert!(download.get("channel_id").is_none());
+                assert_eq!(download["source_id"], -id);
+            }
+            // What the backend registers the player under.
+            let key = crate::mpv::download_play_key(&downloads::get(&conn, id).unwrap());
+            let token = tokio_util::sync::CancellationToken::new();
+            tauri::async_runtime::block_on(app.state::<Mutex<AppState>>().lock())
+                .local_plays
+                .insert(key, token.clone());
+            // What the frontend sends.
+            let channel_id = download
+                .get("channel_id")
+                .cloned()
+                .unwrap_or_else(|| json!(-id));
+            assert_eq!(
+                ok(
+                    &webview,
+                    "cancel_play",
+                    json!({ "sourceId": download["source_id"], "channelId": channel_id }),
+                ),
+                Value::Null
+            );
+            assert!(token.is_cancelled(), "{download}");
+        }
+    };
+    let listed = downloads_list(&webview);
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .any(|d| d["id"] == linked["id"] && d.get("channel_id").is_some())
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|d| d["id"] == unlinked["id"] && d.get("channel_id").is_none())
+    );
+    stop_each(false);
+
+    // The source is deleted: finished downloads are kept.
+    ok(
+        &webview,
+        "delete_source",
+        json!({ "id": catalog.source_id }),
+    );
+    assert_eq!(downloads_list(&webview).len(), 2);
+    stop_each(true);
+    // Nothing is playing now: the command says so instead of failing on its arguments.
+    let error = body_error(
+        &webview,
+        "cancel_play",
+        json!({ "sourceId": -1, "channelId": -1 }),
+    );
+    assert!(error.contains("no channel found"), "{error}");
+}
+
+/// How the frontend finds the download of an episode whose catalog row was
+/// replaced (downloads.store.ts:101-114): the series id read from the
+/// series' url (item-details.component.ts:104-106), and `season_number` and
+/// `episode_num` of the rows `search` lists.
+#[test]
+fn episode_downloads_carry_what_the_frontend_matches_them_by() {
+    let _guard = db_test();
+    let _scratch = DownloadsScratch::new("dl-episodes");
+    let (_app, webview) = app();
+    let name = "contract-dl-episodes";
+    let source_id = add_source(&webview, name);
+    let series_url = "424242";
+    let unnumbered = sql::do_tx(|tx| {
+        sql::insert_channel(
+            tx,
+            test_channel("EN - Dark Matter (2024)", series_url, source_id, 2),
+        )?;
+        let season = |number: i64, title: &str| Season {
+            id: None,
+            name: title.to_string(),
+            season_number: number,
+            image: None,
+            series_id: 424242,
+            source_id,
+        };
+        let second = sql::insert_season(tx, season(2, "Season 2"))?;
+        let unnumbered = sql::insert_season(tx, season(sql::UNNUMBERED_SEASON, "Specials"))?;
+        let episodes: [(&str, i64, Option<i64>); 4] = [
+            ("S02 E01 - Arrival", second, Some(1)),
+            ("S02 E02 - Departure", second, Some(2)),
+            ("S02 - Recap", second, None),
+            ("Special - Making of", unnumbered, Some(1)),
+        ];
+        for (i, (title, season_id, number)) in episodes.iter().enumerate() {
+            let url = format!("http://127.0.0.1:9/{name}/{i}.mkv");
+            let mut episode = test_channel(title, &url, source_id, 1);
+            episode.series_id = Some(424242);
+            episode.season_id = Some(*season_id);
+            episode.episode_num = *number;
+            sql::insert_channel(tx, episode)?;
+        }
+        sql::analyze(tx)?;
+        Ok(unnumbered)
+    })
+    .unwrap();
+
+    let series_id: i64 = series_url.parse().unwrap();
+    let search = |season: Value| {
+        // catalog.service.ts: the filters of `seasons` and `episodes`.
+        let mut filters = json!({
+            "source_ids": [source_id],
+            "view_type": 0,
+            "media_types": [0, 1, 2],
+            "page": 1,
+            "use_keywords": false,
+            "sort": 2,
+            "series_id": series_id
+        });
+        if !season.is_null() {
+            filters["season"] = season;
+        }
+        items(&ok(&webview, "search", json!({ "filters": filters }))).clone()
+    };
+    let seasons = search(Value::Null);
+    assert_eq!(seasons.len(), 2);
+    let mut rows = Vec::new();
+    for season in &seasons {
+        if season["id"] == unnumbered {
+            // No number: the key is absent, on the season and on its episodes.
+            assert!(season.get("season_number").is_none());
+        } else {
+            assert_eq!(season["season_number"], 2);
+        }
+        for episode in search(season["id"].clone()) {
+            assert_eq!(episode.get("season_number"), season.get("season_number"));
+            // Episode rows do not say which series they belong to in a way
+            // the frontend reads; it passes the series id itself.
+            rows.push(episode);
+        }
+    }
+    assert_eq!(rows.len(), 4);
+
+    for row in &rows {
+        // downloads.store.ts:150
+        let download = ok(
+            &webview,
+            "enqueue_download",
+            json!({ "channelId": row["id"], "path": null }),
+        );
+        assert_download(&download);
+        assert_eq!(download["kind"], 3);
+        assert_eq!(download["series_id"], series_id);
+        assert_eq!(download["series_title"], "EN - Dark Matter (2024)");
+        assert_eq!(download["title"], row["name"]);
+        assert_eq!(download.get("season_number"), row.get("season_number"));
+        assert_eq!(download.get("episode_num"), row.get("episode_num"));
+    }
+    // The rows are replaced (a refresh, then the series opened again): the
+    // downloads lose their catalog row. The frontend's rule then finds...
+    sql::get_conn()
+        .unwrap()
+        .execute("UPDATE downloads SET channel_id = NULL", [])
+        .unwrap();
+    let downloads = downloads_list(&webview);
+    let found = |row: &Value| -> Vec<&Value> {
+        if row.get("episode_num").is_none() {
+            return Vec::new();
+        }
+        downloads
+            .iter()
+            .filter(|d| {
+                d["kind"] == 3
+                    && d["series_id"] == series_id
+                    && d.get("episode_num") == row.get("episode_num")
+                    && match (row.get("season_number"), d.get("season_number")) {
+                        (Some(mine), Some(theirs)) => mine == theirs,
+                        (None, None) => d["title"] == row["name"],
+                        _ => false,
+                    }
+            })
+            .collect()
+    };
+    for row in &rows {
+        let matches = found(row);
+        if row.get("episode_num").is_some() {
+            // ...exactly its own download, also in a season without a number.
+            assert_eq!(matches.len(), 1, "{row}");
+            assert_eq!(matches[0]["title"], row["name"]);
+        } else {
+            // An episode the provider gave no number is not found this way;
+            // asking to download it again returns the download it has.
+            assert!(matches.is_empty());
+            let again = ok(
+                &webview,
+                "enqueue_download",
+                json!({ "channelId": row["id"], "path": null }),
+            );
+            assert_eq!(again["title"], row["name"]);
+            assert_eq!(again["channel_id"], row["id"]);
+        }
+    }
+    assert_eq!(downloads_list(&webview).len(), 4);
+
+    // downloads.store.ts:84
+    let summary = ok(&webview, "downloads_summary", json!({}));
+    assert!(summary["used_bytes"].is_u64());
+    assert!(summary["folder"].is_string());
+    assert!(summary.get("free_bytes").is_none_or(Value::is_u64));
+
+    ok(&webview, "delete_source", json!({ "id": source_id }));
+}
