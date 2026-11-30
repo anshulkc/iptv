@@ -70,6 +70,7 @@ export class ItemActionsService {
         actions.push({ id: "guide", label: "Guide", run: () => this.details.show(item, key, "guide") });
       }
       actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
+      if (key) actions.push({ id: "restream", label: "Re-stream", run: () => this.details.show(item, key, "restream") });
     }
     if (kind === "movie" && item.id != null && item.url) {
       const id = String(item.id);

@@ -1,4 +1,5 @@
 import { Injectable, signal } from "@angular/core";
+import { CustomPanel } from "../custom/custom-panel";
 import { Item } from "../models";
 
 /** What an expanded line shows under itself. */
@@ -6,7 +7,9 @@ export type Panel =
   /** Play, My list, versions, seasons and episodes. */
   | "details"
   /** A channel's programme guide. */
-  | "guide";
+  | "guide"
+  /** Re-streaming, editing and the rest of what custom lists need. */
+  | CustomPanel;
 
 export interface OpenPanel {
   item: Item;
