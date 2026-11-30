@@ -1,0 +1,92 @@
+<ft-group label="Downloads" [sub]="room()">
+  <button ftNav k="bk" (click)="up()">← Back to your things</button>
+  @if (store.summary(); as summary) {
+    <p class="ft-help ft-help-line">Saved in <span class="ft-raw ft-raw-inline">{{ summary.folder }}</span></p>
+  }
+  @if (empty()) {
+    <p class="ft-fix">Nothing is downloaded. Choose Download on a film, or beside an episode, to watch it without a connection.</p>
+  }
+</ft-group>
+
+@if (store.queue().length) {
+  <ft-group label="Queue" [sub]="store.queue().length === 1 ? 'one at a time' : store.queue().length + ' · one at a time'">
+    @for (download of store.queue(); track download.id) {
+      <div class="ft-dq" [attr.data-state]="download.state">
+        <div class="ft-dq-text">
+          <div class="ft-tt">{{ name(download) }}</div>
+          <div class="ft-r2" role="status">{{ status(download) }}</div>
+          @if (download.state === "failed" && download.error) {
+            <p class="ft-err">{{ download.error }}</p>
+          }
+          @if (download.state === "downloading" || download.state === "paused") {
+            <span class="ft-pb"><i [style.width.%]="percent(download) ?? 0"></i></span>
+          }
+        </div>
+        <div class="ft-dq-acts">
+          <!-- One button whose word follows the state, so focus stays on it from Pause to Resume. -->
+          @if (download.state !== "queued") {
+            <button type="button" data-f [attr.data-k]="'dp' + download.id" class="ft-act" (click)="toggle(download)">
+              {{ download.state === "downloading" ? "Pause" : download.state === "paused" ? "Resume" : "Retry" }}
+            </button>
+          }
+          <button type="button" data-f [attr.data-k]="'dc' + download.id" class="ft-act" (click)="store.cancel(download)">Cancel</button>
+        </div>
+      </div>
+    }
+  </ft-group>
+}
+
+<ng-template #row let-download let-label="label">
+  <div class="ft-dq" [attr.data-state]="download.state">
+    <div class="ft-dq-text">
+      <div class="ft-tt">{{ label }}</div>
+      <div class="ft-r2">{{ download.state === "missing" ? "File not found" : size(download) }}</div>
+    </div>
+    <div class="ft-dq-acts">
+      @if (confirming() === download.id) {
+        <span class="ft-ask" role="alert">Delete it?</span>
+        <button type="button" data-f [attr.data-k]="'df' + download.id" class="ft-pick" [attr.aria-pressed]="alsoFile()" (click)="alsoFile.set(!alsoFile())">
+          Also delete the file {{ alsoFile() ? "✓" : "" }}
+        </button>
+        <button type="button" data-f [attr.data-k]="'dy' + download.id" class="ft-act ft-act-warn" (click)="confirmDelete(download)">Delete</button>
+        <button type="button" data-f [attr.data-k]="'dn' + download.id" class="ft-act" (click)="cancelDelete(download)">Cancel</button>
+      } @else if (download.state === "missing") {
+        <button type="button" data-f [attr.data-k]="'dr' + download.id" class="ft-act" (click)="store.remove(download, false)">Remove</button>
+      } @else {
+        <button
+          type="button"
+          data-f
+          [attr.data-k]="'dl' + download.id"
+          class="ft-act ft-act-pri"
+          [disabled]="download.channel_id == null || starting() === download.id"
+          [title]="download.channel_id == null ? 'This title is no longer in the catalogue' : ''"
+          (click)="play(download)"
+        >
+          Play
+        </button>
+        <button type="button" data-f [attr.data-k]="'dd' + download.id" class="ft-act" (click)="askDelete(download)">Delete</button>
+      }
+    </div>
+  </div>
+</ng-template>
+
+@if (store.library().films.length) {
+  <ft-group label="Films" [sub]="store.library().films.length + ' saved'">
+    @for (film of store.library().films; track film.id) {
+      <ng-container *ngTemplateOutlet="row; context: { $implicit: film, label: film.title }" />
+    }
+  </ft-group>
+}
+
+@for (series of store.library().series; track series.key) {
+  <ft-group [label]="series.title" sub="episodes">
+    @for (season of series.seasons; track season.season) {
+      @if (season.season != null) {
+        <div class="ft-lbl">Season {{ season.season }}</div>
+      }
+      @for (episode of season.episodes; track episode.id) {
+        <ng-container *ngTemplateOutlet="row; context: { $implicit: episode, label: episodeName(episode) }" />
+      }
+    }
+  </ft-group>
+}

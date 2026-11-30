@@ -1,4 +1,5 @@
 import { Routes } from "@angular/router";
+import { DownloadsPageComponent } from "./ft/downloads/downloads-page.component";
 import { WelcomeComponent } from "./ft/welcome/welcome.component";
 import { BrowseCategoriesComponent, BrowseItemsComponent, EventsListComponent, HiddenListComponent } from "./ft/browse/browse";
 import { HomeListComponent } from "./ft/home/home-list.component";
@@ -35,6 +36,7 @@ export const routes: Routes = [
       { path: "browse/:kind/:cat", component: BrowseItemsComponent },
       { path: "browse/:kind/:cat/select", component: SelectListComponent },
       { path: "hidden", component: HiddenListComponent },
+      { path: "downloads", component: DownloadsPageComponent },
       { path: "events", component: EventsListComponent },
       { path: "history", component: HistoryListComponent },
       { path: "hidden-categories", component: HiddenCategoriesComponent },
