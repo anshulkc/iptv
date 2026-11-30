@@ -374,6 +374,11 @@ export class SettingsViewComponent {
     });
   }
 
+  /** A custom list's own page: add, edit, import and delete its channels and categories. */
+  protected openCustom(source: Source) {
+    this.router.navigateByUrl(`/custom/${source.id}`);
+  }
+
   protected openOldTools() {
     this.router.navigateByUrl("/legacy/settings");
   }

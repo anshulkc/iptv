@@ -2,6 +2,7 @@ import { Routes } from "@angular/router";
 import { WelcomeComponent } from "./ft/welcome/welcome.component";
 import { BrowseCategoriesComponent, BrowseItemsComponent, EventsListComponent, HiddenListComponent } from "./ft/browse/browse";
 import { HomeListComponent } from "./ft/home/home-list.component";
+import { CustomSourceComponent } from "./ft/more/custom-source.component";
 import { HiddenCategoriesComponent } from "./ft/more/hidden-categories.component";
 import { HistoryListComponent } from "./ft/more/history-list.component";
 import { RestreamPageComponent } from "./ft/more/restream-page.component";
@@ -38,6 +39,7 @@ export const routes: Routes = [
       { path: "history", component: HistoryListComponent },
       { path: "hidden-categories", component: HiddenCategoriesComponent },
       { path: "restream/:id", component: RestreamPageComponent },
+      { path: "custom/:source", component: CustomSourceComponent },
     ],
   },
   { path: "**", redirectTo: "" },

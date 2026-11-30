@@ -2,17 +2,21 @@ import { ElementRef, Injectable, afterNextRender, inject } from "@angular/core";
 import { Router } from "@angular/router";
 import { DetailsService } from "../details/details.service";
 import { FocusService } from "../focus/focus.service";
+import { pickByRow } from "../focus/spatial";
 
-/** Paths of the pages in this folder: History, Hidden categories, a selection, re-streaming, a custom list. */
-export function isMorePath(url: string): boolean {
-  const path = url.split(/[?#]/)[0];
-  return /^\/(history|hidden-categories|restream|custom)(\/|$)/.test(path) || /^\/browse\/[^/]+\/[^/]+\/select$/.test(path);
+/**
+ * Whether an address is a page that goes back to where the user came from
+ * (re-streaming, a custom list). Such a page is never itself a place to go
+ * back to; the other pages here return to a fixed place.
+ */
+export function returnsToOrigin(url: string): boolean {
+  return /^\/(restream|custom)(\/|$)/.test(url.split(/[?#]/)[0]);
 }
 
-/** Where the user was before entering one of these pages, to go back to. */
+/** Where the user was before entering a page that returns there. */
 @Injectable({ providedIn: "root" })
 export class MoreNavService {
-  /** The last address that is not one of these pages. */
+  /** The last address the user came from that is not such a page itself. */
   origin = "/";
 }
 
@@ -23,8 +27,8 @@ export interface MorePage {
   focus(key?: string): void;
   /**
    * Bind to the host's keydown. Escape, Back and Backspace call `back`
-   * (default: leave the page) before the shell sees them, and Up and Down
-   * leave a text field, which the shell would not do.
+   * (default: leave the page) before the shell sees them; Up and Down go row
+   * by row, also out of a text field, which the shell would not do.
    */
   onKey(event: KeyboardEvent, back?: () => void): void;
 }
@@ -39,8 +43,10 @@ export function useMorePage(): MorePage {
   const nav = inject(MoreNavService);
   const details = inject(DetailsService);
   const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
-  const previous = router.currentNavigation()?.previousNavigation?.finalUrl?.toString();
-  if (previous && !isMorePath(previous)) nav.origin = previous;
+  // Inside a shell that was just created, the page is built after the navigation has ended.
+  const navigation = router.currentNavigation() ?? router.lastSuccessfulNavigation();
+  const previous = navigation?.previousNavigation?.finalUrl?.toString();
+  if (previous && !returnsToOrigin(previous)) nav.origin = previous;
 
   const page: MorePage = {
     back(to?: string) {
@@ -64,7 +70,7 @@ export function useMorePage(): MorePage {
     onKey(event: KeyboardEvent, back?: () => void) {
       // An expanded line closes first; that step is the shell's.
       if (details.open()) return;
-      handleMoreKey(event, focus, back ?? (() => page.back()));
+      handleMoreKey(event, focus, back ?? (() => page.back()), host);
     },
   };
   // The page takes focus when it opens, unless it has put focus somewhere itself by then.
@@ -76,8 +82,12 @@ export function useMorePage(): MorePage {
   return page;
 }
 
-/** The key rules of MorePage.onKey, on their own. */
-export function handleMoreKey(event: KeyboardEvent, focus: FocusService, back: () => void) {
+/**
+ * The key rules of MorePage.onKey, on their own. These pages are rows under
+ * one another, so Up and Down go row by row inside `host` (the first control
+ * of the row when several line up); at the page's edge the shell takes over.
+ */
+export function handleMoreKey(event: KeyboardEvent, focus: FocusService, back: () => void, host?: HTMLElement) {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const target = event.target as HTMLElement | null;
   const inField = !!target?.matches?.("input, textarea, select");
@@ -88,10 +98,27 @@ export function handleMoreKey(event: KeyboardEvent, focus: FocusService, back: (
     back();
     return;
   }
-  if (inField && (key === "ArrowUp" || key === "ArrowDown") && !target?.matches("textarea, select")) {
-    event.preventDefault();
-    event.stopPropagation();
-    document.body.dataset["kbd"] = "1";
-    focus.move(key === "ArrowUp" ? "up" : "down");
-  }
+  if (key !== "ArrowUp" && key !== "ArrowDown") return;
+  // A textarea's lines, a select's options and a slider keep their arrows.
+  if (target?.matches?.("textarea, select, input[type=range]")) return;
+  const direction = key === "ArrowUp" ? "up" : "down";
+  const from = target?.closest<HTMLElement>("[data-f]");
+  const next =
+    host && from
+      ? pickByRow(
+          focus.rectOf(from),
+          focus
+            .focusables(host)
+            .filter((element) => element !== from)
+            .map((item) => ({ item, box: focus.rectOf(item) })),
+          direction,
+        )
+      : undefined;
+  // Out of a text field the shell would not move at all.
+  if (!next && !inField) return;
+  event.preventDefault();
+  event.stopPropagation();
+  document.body.dataset["kbd"] = "1";
+  if (next) focus.focus(next);
+  else focus.move(direction);
 }
