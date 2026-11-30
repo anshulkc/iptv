@@ -2363,6 +2363,9 @@ pub fn set_source_enabled(value: bool, source_id: i64) -> Result<()> {
 pub fn add_custom_channel(tx: &Transaction, channel: CustomChannel) -> Result<()> {
     let source_id = channel.data.source_id;
     insert_channel(tx, channel.data)?;
+    // Read now: the statements below insert rows of their own, after which
+    // `last_insert_rowid` no longer names the channel.
+    let channel_id = tx.last_insert_rowid();
     mark_search_index_dirty(tx)?;
     if let Some(source_id) = source_id {
         recompute_variants(tx, VariantScope::Source(source_id))?;
@@ -2371,7 +2374,7 @@ pub fn add_custom_channel(tx: &Transaction, channel: CustomChannel) -> Result<()
         if channel_headers_empty(&headers) {
             return Ok(());
         }
-        headers.channel_id = Some(tx.last_insert_rowid());
+        headers.channel_id = Some(channel_id);
         insert_channel_headers(tx, headers)?;
     }
     Ok(())
