@@ -441,7 +441,7 @@ async fn connect(
 
 #[cfg(test)]
 mod test_warm {
-    use super::super::{OPT_TITLE, OPT_USER_AGENT, write_audio_script_to};
+    use super::super::{OPT_TITLE, OPT_USER_AGENT, write_player_script_to};
     use super::*;
     use std::path::PathBuf;
 
@@ -671,11 +671,14 @@ mod test_warm {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A player with the bundled audio script loaded, playing `media`.
+    /// A player with the bundled player script loaded, playing `media`.
     async fn audio_player(name: &str, media: &str) -> (WarmPlayer, PathBuf) {
         let dir = test_dir(name);
         let mut signature = signature();
-        signature.push(format!("--script={}", write_audio_script_to(&dir).unwrap()));
+        signature.push(format!(
+            "--script={}",
+            write_player_script_to(&dir).unwrap()
+        ));
         let mut player = spawn_standby(&dir, signature.clone()).await.unwrap();
         let mut plan = plan(media, "Audio");
         plan.process_args = signature;
@@ -688,7 +691,7 @@ mod test_warm {
     async fn click_audio_button(player: &mut WarmPlayer) {
         player
             .ipc
-            .command(json!(["script-binding", "open_tv_audio/select-audio"]))
+            .command(json!(["script-binding", "open_tv_player/select-audio"]))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -700,7 +703,7 @@ mod test_warm {
             .ipc
             .command(json!([
                 "script-binding",
-                format!("open_tv_audio/{binding}")
+                format!("open_tv_player/{binding}")
             ]))
             .await
             .unwrap();
@@ -795,6 +798,134 @@ mod test_warm {
         assert_eq!(seen, [json!(2), json!(1), json!(2), json!(1)]);
         set_aid(&mut player, json!("no")).await;
         scroll_audio_button(&mut player, "next-audio").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn open(player: &mut WarmPlayer, binding: &str) {
+        player
+            .ipc
+            .command(json!([
+                "script-binding",
+                format!("open_tv_player/{binding}")
+            ]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_menu_entries_never_silence_playback() {
+        let (mut player, dir) = audio_player("menu", &media()).await;
+        // walk every menu entry, accepting whatever it offers first
+        for entry in 0..5 {
+            open(&mut player, "menu").await;
+            for _ in 0..entry {
+                press(&mut player, "DOWN").await;
+            }
+            press(&mut player, "ENTER").await;
+            // a picker is open (ENTER takes its default) or a card (any key closes it)
+            press(&mut player, "ENTER").await;
+            assert_eq!(
+                property(&mut player, "aid").await,
+                json!(1),
+                "menu entry {entry}"
+            );
+            assert_eq!(
+                property(&mut player, "mute").await,
+                json!(false),
+                "menu entry {entry}"
+            );
+        }
+        // audio is off: Menu > Audio track brings it back
+        set_aid(&mut player, json!("no")).await;
+        open(&mut player, "menu").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+
+        // a card swallows the key that closes it, then gives the keys back
+        assert_eq!(property(&mut player, "pause").await, json!(false));
+        for card in ["shortcuts", "stream-details"] {
+            open(&mut player, card).await;
+            press(&mut player, "SPACE").await;
+            assert_eq!(
+                property(&mut player, "pause").await,
+                json!(false),
+                "{card} open"
+            );
+            press(&mut player, "SPACE").await;
+            assert_eq!(
+                property(&mut player, "pause").await,
+                json!(true),
+                "{card} closed"
+            );
+            press(&mut player, "SPACE").await;
+        }
+        // a stream without subtitles: the picker has nothing to switch
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "sid").await, json!(false));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA_SUBS pointing at a local file with two subtitle tracks"]
+    async fn real_mpv_subtitle_and_picture_pickers_do_what_they_say() {
+        let media = std::env::var("MPV_TEST_MEDIA_SUBS").expect("MPV_TEST_MEDIA_SUBS not set");
+        let (mut player, dir) = audio_player("subs", &media).await;
+        set_aid(&mut player, json!(1)).await;
+        player
+            .ipc
+            .command(json!(["set_property", "sid", 1]))
+            .await
+            .unwrap();
+        // list: Off, track 1 (current, preselected), track 2
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(
+            property(&mut player, "sid").await,
+            json!(1),
+            "current choice is kept"
+        );
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "sid").await, json!(2));
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "UP").await;
+        press(&mut player, "UP").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(
+            property(&mut player, "sid").await,
+            json!(false),
+            "Off is the first entry"
+        );
+        // with subtitles off, Off is preselected and stays off
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "sid").await, json!(false));
+
+        // picture shape: Fit (current), 16:9, 4:3, Fill
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            open(&mut player, "picture-shape").await;
+            press(&mut player, "DOWN").await;
+            press(&mut player, "ENTER").await;
+            let aspect = property(&mut player, "video-aspect-override").await;
+            let panscan = property(&mut player, "panscan").await;
+            seen.push((
+                format!("{:.2}", aspect.as_f64().unwrap()),
+                panscan.as_f64().unwrap(),
+            ));
+        }
+        let expected = [("1.78", 0.0), ("1.33", 0.0), ("-2.00", 1.0), ("-2.00", 0.0)];
+        let expected: Vec<(String, f64)> =
+            expected.iter().map(|(a, p)| (a.to_string(), *p)).collect();
+        assert_eq!(seen, expected);
+        // none of this touched the audio
         assert_eq!(property(&mut player, "aid").await, json!(1));
         player.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
