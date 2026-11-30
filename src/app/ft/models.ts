@@ -60,8 +60,30 @@ export interface Item extends Channel {
   tags?: string[];
   /** e.g. "EN · 4K · MULTI-SUB", or "". */
   variant_label?: string;
-  /** How many versions of this title exist; 1 when it stands alone. */
+  /** How many versions of this title (or feeds of this event) exist; 1 when it stands alone. */
   variant_count?: number;
+  /** Set when the live stream carries one scheduled event (a game, a fight). */
+  event?: EventInfo;
+  /** A permanent live channel, as opposed to a stream that exists for one event. */
+  always_on?: true;
+}
+
+/** A scheduled event read from a live stream's name. Names arrive in capitals. */
+export interface EventInfo {
+  /** "NBA GAME 09"; "" when the name has no slot label. */
+  slot: string;
+  /** "GOLDEN STATE WARRIORS @ LA CLIPPERS"; "" for an empty slot. */
+  title: string;
+  /** "LA CLIPPERS IN-ARENA", "ESPAÑOL"; absent for the main feed. */
+  note?: string;
+  /** Unix seconds. */
+  starts_at?: number;
+  /** Unix seconds; an estimate, never shown as a fact. */
+  ends_at_estimate?: number;
+  /** The name had a time but no date. */
+  date_inferred?: true;
+  /** As of when the request was served; recomputed from the times while shown. */
+  state: "live" | "upcoming" | "ended" | "unknown" | "empty";
 }
 
 /** The name to show for an item. */

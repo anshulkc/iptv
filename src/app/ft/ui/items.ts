@@ -6,7 +6,10 @@ import { DetailsService } from "../details/details.service";
 import { ItemDetailsComponent } from "../details/item-details.component";
 import { GuidePanelComponent } from "../guide/guide-panel.component";
 import { LibraryService } from "../data/library.service";
+import { CatalogService } from "../data/catalog.service";
 import { Item, displayName, kindOf } from "../models";
+import { NowService } from "../now.service";
+import { describe, titleOf } from "./describe";
 import { HlComponent } from "./hl.component";
 
 /**
@@ -33,8 +36,9 @@ export function itemFacts(item: Item): string {
 }
 
 /**
- * The small mark at the start of a line: a channel's logo in a square, or a
- * sliver of a film's poster. Without an image it shows the first letter.
+ * The artwork at the start of a line: a channel's logo on a neutral plate
+ * (so transparent logos read), or a film's poster. Without an image it
+ * shows the name's initials, set in the title face.
  */
 @Component({
   selector: "ft-thumb",
@@ -43,15 +47,16 @@ export function itemFacts(item: Item): string {
     @if (src(); as url) {
       <img [src]="url" alt="" loading="lazy" decoding="async" (error)="onError()" />
     } @else {
-      <span aria-hidden="true">{{ letter() }}</span>
+      <span aria-hidden="true">{{ letters() }}</span>
     }
   `,
-  host: { class: "ft-th", "[class.ft-th-ident]": "live()" },
+  host: { class: "ft-th", "[class.ft-th-ident]": "live()", "[class.ft-th-none]": "!src()" },
 })
 export class ThumbComponent {
   readonly item = input.required<Item>();
   protected readonly live = computed(() => kindOf(this.item()) === "live");
-  protected readonly letter = computed(() => nameInitials(displayName(this.item())).slice(0, 1));
+  /** Two letters for a channel's plate, one for a poster. */
+  protected readonly letters = computed(() => nameInitials(titleOf(this.item())).slice(0, this.live() ? 2 : 1));
   /** 0: resized URL, 1: the provider's own URL, 2: no image. Starts over for a new image. */
   private readonly stage = linkedSignal({ source: () => this.item().image, computation: () => 0 });
   protected readonly src = computed(() => {
@@ -81,6 +86,7 @@ export class ThumbComponent {
       type="button"
       class="ft-ln"
       [class.ft-gone]="change() === 'hidden'"
+      [class.ft-ln-muted]="info().muted"
       data-f
       data-menu
       [attr.data-k]="key()"
@@ -89,8 +95,26 @@ export class ThumbComponent {
       (click)="activation.activate(item(), key())"
     >
       <ft-thumb [item]="item()" />
-      <span class="ft-tt"><ft-hl [text]="name()" /></span>
-      <span class="ft-mm">{{ change() ? (change() === "hidden" ? "Hidden" : "Shown again") : meta() || facts() }}</span>
+      <span class="ft-lb">
+        <span class="ft-l1">
+          <span class="ft-tt"><ft-hl [text]="info().title" /></span>
+          @if (change() || meta()) {
+            <span class="ft-mm">{{ change() ? (change() === "hidden" ? "Hidden" : "Shown again") : meta() }}</span>
+          }
+        </span>
+        <span class="ft-l2">
+          <span class="ft-kd" [attr.data-kind]="info().marker">{{ info().marker }}</span>
+          @if (info().status?.text; as status) {
+            <span class="ft-st" [attr.data-state]="info().status!.state">{{ status }}</span>
+          }
+          @for (fact of info().facts; track $index) {
+            <span class="ft-fa">{{ fact }}</span>
+          }
+          @for (chip of info().chips; track chip) {
+            <span class="ft-q">{{ chip }}</span>
+          }
+        </span>
+      </span>
     </button>
     @if (panel(); as open) {
       @switch (open.panel) {
@@ -125,8 +149,14 @@ export class LineComponent {
   protected readonly change = computed(() => this.library.changeOf(this.item()));
 
   protected readonly key = computed(() => this.k() + this.item().id);
-  protected readonly name = computed(() => displayName(this.item()));
-  protected readonly facts = computed(() => itemFacts(this.item()));
+  private catalog = inject(CatalogService);
+  private clock = inject(NowService);
+  /** What the line says. Only an event's line follows the clock. */
+  protected readonly info = computed(() => {
+    const item = this.item();
+    const now = item.event ? this.clock.now() : 0;
+    return describe(item, now, this.catalog.categoryNames().get(item.group_id ?? -1));
+  });
   /** Films and series expand on Enter; a channel plays, and expands only from its menu. */
   protected readonly expandable = computed(() => kindOf(this.item()) !== "live" || !!this.panel());
   /** What is expanded under this line, if anything. */
@@ -209,7 +239,7 @@ export class PosterComponent {
   readonly k = input.required<string>();
 
   protected readonly key = computed(() => this.k() + this.item().id);
-  protected readonly name = computed(() => displayName(this.item()));
+  protected readonly name = computed(() => titleOf(this.item()));
   protected readonly facts = computed(() => itemFacts(this.item()));
   protected readonly open = computed(() => this.details.open()?.key === this.key());
   /** 0: resized URL, 1: the provider's own URL, 2: no image. Starts over for a new image. */

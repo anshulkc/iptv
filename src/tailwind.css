@@ -36,6 +36,8 @@
   --ft-accent: #0e6a54;
   /* Used sparingly: something failed, or a destructive action. */
   --ft-warn: #a2402c;
+  /* The one warm colour: something is on air right now. */
+  --ft-live: #c0392b;
 
   /* Type: serif for the search line and titles, sans for labels and meta,
      mono only for raw provider details. Bundled locally; the fallbacks are
@@ -55,7 +57,6 @@
   --ft-dim: var(--ft-mut);
   --ft-acc: var(--ft-accent);
   --ft-acc-ink: var(--ft-page);
-  --ft-live: var(--ft-warn);
   /* The whole interface scales gently with the window, as in the reference. */
   --ft-root-size: clamp(14px, 0.55vw + 9.6px, 20px);
   --ft-font: var(--ft-sans);
@@ -114,6 +115,7 @@
   --ft-wash: #1d2824;
   --ft-accent: #7fd1b3;
   --ft-warn: #e69a86;
+  --ft-live: #ff8a73;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -125,6 +127,7 @@
     --ft-wash: #1d2824;
     --ft-accent: #7fd1b3;
     --ft-warn: #e69a86;
+    --ft-live: #ff8a73;
   }
 }
 
@@ -491,18 +494,40 @@ html.ft body[data-kbd] input[data-f]:focus {
     white-space: nowrap;
   }
 
-  /* One line: a small mark, a serif title, quiet meta at the right. */
+  /* One line: artwork, then two rows. The first is the title; the second
+     tells items apart: kind, status, facts, quality chips. */
   .ft-ln {
     display: flex;
     align-items: center;
     gap: 0.9rem;
     width: 100%;
-    min-height: 2.9rem;
+    min-height: 3.7rem;
     margin-left: -0.6rem;
     border-left: 0.14rem solid transparent;
     border-radius: 0 !important;
-    padding: 0.3rem 0.6rem;
+    padding: 0.45rem 0.6rem;
     text-align: left;
+  }
+
+  /* A line that leads somewhere keeps the single-row height. */
+  .ft-ln-more,
+  .ft-ln-static {
+    min-height: 2.9rem;
+    padding-block: 0.3rem;
+  }
+
+  .ft-lb {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.22rem;
+    min-width: 0;
+  }
+
+  .ft-l1 {
+    display: flex;
+    align-items: baseline;
+    gap: 0.9rem;
   }
 
   .ft-tt {
@@ -510,6 +535,21 @@ html.ft body[data-kbd] input[data-f]:focus {
     font: 400 1.14rem/1.2 var(--ft-serif);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* An item's title may take a second line rather than lose its end. */
+  .ft-l1 .ft-tt {
+    display: -webkit-box;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  /* In a windowed list every row has one height, so the title keeps to one line there. */
+  .ft-window-row .ft-l1 .ft-tt {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
   }
 
   .ft-mm {
@@ -523,6 +563,95 @@ html.ft body[data-kbd] input[data-f]:focus {
     white-space: nowrap;
   }
 
+  /* The second row. */
+  .ft-l2 {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ft-mut);
+    font-size: 0.8rem;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .ft-l2 > * {
+    flex: none;
+  }
+
+  /* Facts give way first when the row is too narrow. */
+  .ft-l2 > .ft-fa {
+    flex: 0 1 auto;
+    min-width: 2rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ft-fa + .ft-fa::before,
+  .ft-st + .ft-fa::before {
+    margin-right: 0.55rem;
+    opacity: 0.6;
+    content: "·";
+  }
+
+  /* The kind of thing, always first in the second row and always a word. */
+  .ft-kd {
+    width: 3.4rem;
+    color: var(--ft-ink);
+    font-size: 0.66rem;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+
+  /* An event's status. On air: a dot and the one warm colour. */
+  .ft-st {
+    color: var(--ft-ink);
+    font-weight: 500;
+  }
+
+  .ft-st[data-state="live"] {
+    color: var(--ft-live);
+  }
+
+  .ft-st[data-state="live"]::before {
+    display: inline-block;
+    width: 0.45rem;
+    height: 0.45rem;
+    margin-right: 0.4rem;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 0.05em;
+    content: "";
+  }
+
+  .ft-st[data-state="ended"],
+  .ft-st[data-state="empty"] {
+    color: var(--ft-mut);
+    font-weight: 400;
+  }
+
+  /* A quality tag. */
+  .ft-q {
+    border: 1px solid var(--ft-rule);
+    border-radius: 0.15rem;
+    padding: 0 0.28rem;
+    font-size: 0.64rem;
+    font-weight: 500;
+    letter-spacing: 0.05em;
+    line-height: 1.5;
+  }
+
+  /* Over and done with, or nothing scheduled: stepped back. */
+  .ft-ln-muted .ft-tt,
+  .ft-ln-muted .ft-kd {
+    color: var(--ft-mut);
+  }
+
+  .ft-ln-muted .ft-th {
+    opacity: 0.45;
+  }
   .ft-ln:hover {
     background: var(--ft-wash);
   }
@@ -572,22 +701,35 @@ html.ft body[data-kbd] input[data-f]:focus {
   }
 
   /* The mark at the start of a line: a channel logo or a sliver of poster. */
+  /* Artwork: a poster at 2:3, or a channel's logo on a square plate. */
   .ft-th {
     display: grid;
     flex: none;
     place-items: center;
-    width: 1.25rem;
+    width: 2.6rem;
     overflow: hidden;
-    border-radius: 0.1rem;
+    border-radius: 0.12rem;
     background: var(--ft-wash);
     color: var(--ft-mut);
-    font: 600 0.6rem/1 var(--ft-sans);
+    font: italic 400 1.5rem/1 var(--ft-serif);
     aspect-ratio: 2 / 3;
   }
 
   .ft-th-ident {
+    border: 1px solid var(--ft-rule);
     border-radius: 0.2rem;
+    /* A plate that stays light in both themes, so dark and transparent logos read. */
+    background: #f6f7f4;
+    color: #64736b;
+    font: 600 0.82rem/1 var(--ft-sans);
+    letter-spacing: 0.04em;
     aspect-ratio: 1;
+  }
+
+  /* No image: the plate takes the page's tone and shows initials. */
+  .ft-th-ident.ft-th-none {
+    background: var(--ft-wash);
+    color: var(--ft-mut);
   }
 
   .ft-th img {
@@ -597,6 +739,7 @@ html.ft body[data-kbd] input[data-f]:focus {
   }
 
   .ft-th-ident img {
+    padding: 0.22rem;
     object-fit: contain;
   }
 
@@ -604,7 +747,7 @@ html.ft body[data-kbd] input[data-f]:focus {
   .ft-ex {
     margin-left: -0.6rem;
     border-left: 0.14rem solid var(--ft-accent);
-    padding: 0.5rem 0 1.2rem 2.75rem;
+    padding: 0.5rem 0 1.2rem 4.1rem;
   }
 
   .ft-plot {
@@ -854,6 +997,11 @@ html.ft body[data-kbd] input[data-f]:focus {
 
   .ft-ln-skeleton:hover {
     background: none;
+  }
+
+  .ft-skeleton-short {
+    width: 6rem !important;
+    height: 0.5rem !important;
   }
 
   .ft-skeleton-text {

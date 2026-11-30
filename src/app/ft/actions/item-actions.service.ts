@@ -1,4 +1,5 @@
 import { Injectable, inject } from "@angular/core";
+import { titleOf } from "../ui/describe";
 import { ErrorService } from "../../error.service";
 import { writeText } from "../../ipc";
 import { ToastService } from "../../toast/toast.service";
@@ -9,7 +10,7 @@ import { LibraryService } from "../data/library.service";
 import { DetailsService } from "../details/details.service";
 import { MemoryService } from "../../memory.service";
 import { ItemContext } from "./action-menu.service";
-import { Item, displayName, kindOf } from "../models";
+import { Item, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
 
 export interface ItemAction {
@@ -72,7 +73,7 @@ export class ItemActionsService {
       if (this.downloads.isDownloading(id)) {
         actions.push({ id: "cancel-download", label: "Cancel download", run: () => this.downloads.cancel(id) });
       } else {
-        actions.push({ id: "download", label: "Download", run: () => this.downloads.start(id, displayName(item), item) });
+        actions.push({ id: "download", label: "Download", run: () => this.downloads.start(id, titleOf(item), item) });
       }
     }
     // A series has no address of its own; its episodes do.

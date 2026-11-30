@@ -113,8 +113,7 @@ export class SearchViewComponent {
   });
 
   protected topMeta(top: Item): string {
-    const hint = kindOf(top) === "live" ? "Enter to watch" : "Enter to open";
-    return [hint, itemFacts(top)].filter(Boolean).join(" · ");
+    return kindOf(top) === "live" ? "Enter to watch" : "Enter to open";
   }
 
   protected openCategory(category: CategoryMatch) {

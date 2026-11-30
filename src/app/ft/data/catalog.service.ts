@@ -1,4 +1,4 @@
-import { Injectable, inject } from "@angular/core";
+import { Injectable, inject, signal } from "@angular/core";
 import { invoke } from "../../ipc";
 import { MemoryService } from "../../memory.service";
 import { Channel } from "../../models/channel";
@@ -108,6 +108,13 @@ export class CatalogService {
   private memory = inject(MemoryService);
   private library?: Promise<Library>;
   private categoryCache = new Map<MediaKind, Promise<Category[]>>();
+  /** Category names by id, for saying where an item belongs. Filled as the category lists load. */
+  readonly categoryNames = signal<ReadonlyMap<number, string>>(new Map());
+
+  /** Loads the category lists of every kind, so lines can name an item's category. */
+  loadCategoryNames() {
+    for (const kind of MEDIA_KINDS) this.categories(kind).catch((e) => console.error(e));
+  }
   private totalCache = new Map<MediaKind, Promise<number>>();
   /** Series whose episode list was fetched from the provider in this session. */
   private episodesFetched = new Map<number, Promise<void>>();
@@ -219,6 +226,14 @@ export class CatalogService {
     if (!cached) {
       cached = this.loadCategories(kind);
       this.categoryCache.set(kind, cached);
+      cached.then(
+        (categories) => {
+          const names = new Map(this.categoryNames());
+          for (const category of categories) names.set(category.id, category.name);
+          this.categoryNames.set(names);
+        },
+        () => undefined,
+      );
       cached.catch(() => this.categoryCache.delete(kind));
     }
     return cached;

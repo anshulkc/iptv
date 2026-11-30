@@ -84,6 +84,8 @@ export class ShellComponent implements OnDestroy {
         this.router.navigateByUrl("setup");
         return;
       }
+      // Lines say which category an item is in.
+      this.catalog.loadCategoryNames();
       if (settings.zoom) getCurrentWebview().setZoom(Math.trunc(settings.zoom * 100) / 10000);
       if (sources.some((s) => s.source_type === 2) && !sessionStorage.getItem("epgCheckedOnStart")) {
         sessionStorage.setItem("epgCheckedOnStart", "true");

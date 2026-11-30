@@ -28,7 +28,7 @@ export class GroupComponent {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @for (_ of slots(); track $index) {
-      <div class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-skeleton-text"></span></div>
+      <div class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-lb"><span class="ft-skeleton-text"></span><span class="ft-skeleton-text ft-skeleton-short"></span></span></div>
     }
   `,
   host: { class: "block", "aria-hidden": "true" },

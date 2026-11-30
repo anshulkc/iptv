@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, untracked, viewChild } from "@angular/core";
+import { titleOf } from "../ui/describe";
 import { FocusService } from "../focus/focus.service";
-import { displayName } from "../models";
 import { ActionMenuService } from "./action-menu.service";
 import { ItemAction, ItemActionsService } from "./item-actions.service";
 
@@ -42,7 +42,7 @@ export class ActionMenuComponent {
   private readonly panel = viewChild<ElementRef<HTMLElement>>("panel");
   protected readonly name = computed(() => {
     const open = this.menu.state();
-    return open ? displayName(open.item) : "";
+    return open ? titleOf(open.item) : "";
   });
   protected readonly actions = computed<ItemAction[]>(() => {
     const open = this.menu.state();

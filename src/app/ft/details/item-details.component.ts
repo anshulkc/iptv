@@ -1,10 +1,11 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, untracked } from "@angular/core";
+import { titleOf } from "../ui/describe";
 import { LatestGuard } from "../../home/search-pipeline";
 import { MemoryService } from "../../memory.service";
 import { CatalogService } from "../data/catalog.service";
 import { FavoritesService } from "../data/favorites.service";
 import { FocusService } from "../focus/focus.service";
-import { Item, displayName, kindOf } from "../models";
+import { Item, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
 import { NoticeComponent } from "../ui/basics";
 import { DetailsService } from "./details.service";
@@ -48,7 +49,7 @@ export class ItemDetailsComponent {
   protected readonly item = computed<Item>(
     () => this.variants().find((variant) => variant.id === this.chosenId()) ?? this.opened(),
   );
-  protected readonly title = computed(() => displayName(this.opened()));
+  protected readonly title = computed(() => titleOf(this.opened()));
   protected readonly isSeries = computed(() => kindOf(this.opened()) === "series");
   protected readonly favorite = computed(() => this.favorites.isFavorite(this.item()));
   protected readonly sourceName = computed(() => {
@@ -160,7 +161,7 @@ export class ItemDetailsComponent {
 
   protected playEpisode(episode: Item) {
     // The now-playing line names the series, with the episode beside it.
-    this.player.play(episode, displayName(episode), this.title());
+    this.player.play(episode, titleOf(episode), this.title());
   }
 
   protected episodeName(episode: Item): string {

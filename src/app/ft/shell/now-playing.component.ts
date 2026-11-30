@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject } from "@angular/core";
-import { displayName } from "../models";
+import { titleOf } from "../ui/describe";
 import { PlayerService } from "../player/player.service";
 
 /** One quiet line above the search line while something plays in the external player. */
@@ -21,5 +21,5 @@ import { PlayerService } from "../player/player.service";
 })
 export class NowPlayingComponent {
   protected player = inject(PlayerService);
-  protected name = displayName;
+  protected name = titleOf;
 }
