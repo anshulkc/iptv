@@ -115,11 +115,11 @@ struct XtreamEPGItem {
 }
 
 /// How long to wait for the TCP/TLS connection to the provider.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the provider may stay silent, before the response starts or
 /// between two chunks of it. Not a limit on the whole download: large
 /// catalogs legitimately take minutes.
-const READ_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     Client::builder()
@@ -274,6 +274,7 @@ fn apply_xtream(
         sql::delete_orphan_groups(tx, source_id)?;
         sql::restore_preserve_snapshot(tx, source_id)?;
         crate::history::relink_watch_events(tx, source_id)?;
+        crate::downloads::relink_downloads(tx, source_id)?;
     }
     sql::analyze(tx)?;
     Ok(fail_count)
@@ -483,6 +484,10 @@ fn insert_episodes(
                     continue;
                 }
             }
+        }
+        // The episode rows are new: point this series' downloads at them.
+        if let (Some(source_id), Ok(series_id)) = (source.id, i64::try_from(series_id)) {
+            crate::downloads::relink_series(tx, source_id, series_id)?;
         }
         Ok(())
     })

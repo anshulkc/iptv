@@ -715,6 +715,8 @@ fn apply_migrations() -> Result<()> {
             backfill_sort_titles(tx)?;
             Ok(())
         }),
+        // Offline downloads of films and episodes.
+        M::up(crate::downloads::MIGRATION),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())
@@ -3075,6 +3077,7 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(EVENT_INDEX_MIGRATION).unwrap();
     conn.execute_batch(TITLE_SORT_MIGRATION).unwrap();
     conn.execute_batch(TITLE_SORT_INDEXES).unwrap();
+    conn.execute_batch(crate::downloads::MIGRATION).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -4022,7 +4025,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })

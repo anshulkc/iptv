@@ -162,9 +162,13 @@ pub async fn play(
                 .ok()
         })
         .or(None);
-    let plan = get_play_plan(&channel, record, record_path, &source)?;
+    let downloads = crate::downloads::engine::engine(&state).await;
+    let plan = get_play_plan(&channel, record, record_path, &source, Some(&downloads))?;
     let key = channel.id.context("no channel id")?.to_string();
     let token = CancellationToken::new();
+    if plan.offline {
+        return play_offline(plan, key, token, state).await;
+    }
     let source_id = source.as_ref().and_then(|s| s.id);
 
     // Take the stream slot before anything is spawned, then let whatever was
@@ -209,6 +213,80 @@ pub async fn play(
         _ = crate::utils::remove_from_play_stop(state, &source_id, &key)
             .await
             .map_err(|e| log::log(format!("{:?}", e)));
+    }
+    // The connection this play used is free again: a download that was
+    // waiting for it can go on.
+    downloads.wake();
+    result
+}
+
+/// The plan for playing a finished download straight from the library. It
+/// needs no channel row, so it works for an episode whose series is not
+/// loaded and for a download whose source was deleted.
+fn download_play_plan(download: &crate::downloads::Download) -> Result<PlayPlan> {
+    let channel = Channel {
+        // Only used to look up per-channel headers, which a file does not need.
+        id: Some(download.channel_id.unwrap_or(-download.id)),
+        name: download.title.clone(),
+        url: Some(download.path.clone()),
+        group: None,
+        image: None,
+        media_type: media_type::MOVIE,
+        source_id: None,
+        series_id: None,
+        group_id: None,
+        favorite: false,
+        stream_id: None,
+        tv_archive: None,
+        season_id: None,
+        episode_num: None,
+        hidden: Some(false),
+    };
+    let local = crate::downloads::Offline {
+        file: Some(download.path.clone()),
+        next_episodes: None,
+        all_local: true,
+    };
+    plan_for(&channel, None, &None, local)
+}
+
+/// Plays a finished download from its file. Returns when the player exits.
+pub async fn play_download(
+    download: crate::downloads::Download,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<()> {
+    let plan = download_play_plan(&download)?;
+    let key = download_play_key(&download);
+    play_offline(plan, key, CancellationToken::new(), state).await
+}
+
+/// The key `cancel_play` stops this download's player under: the channel id
+/// when the item is in the catalog, else the download id negated.
+pub fn download_play_key(download: &crate::downloads::Download) -> String {
+    download.channel_id.unwrap_or(-download.id).to_string()
+}
+
+/// Plays downloaded files. Nothing is streamed, so no stream slot is taken
+/// and a running download or another player on the source is left alone.
+async fn play_offline(
+    plan: PlayPlan,
+    key: String,
+    token: CancellationToken,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<()> {
+    if let Some(previous) = state
+        .lock()
+        .await
+        .local_plays
+        .insert(key.clone(), token.clone())
+    {
+        previous.cancel();
+    }
+    let result = run_player(plan.cli_args(), &token).await;
+    // Whoever cancelled the token already took it out, and may have put a
+    // newer one under the same key.
+    if !token.is_cancelled() {
+        state.lock().await.local_plays.remove(&key);
     }
     result
 }
@@ -294,14 +372,14 @@ static NEXT_EXIT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Held by a player for as long as it may have a connection open. Dropping it,
 /// on any path out of `play`, tells waiters that the player is gone.
-struct ExitSignal {
+pub(crate) struct ExitSignal {
     key: (i64, String),
     id: u64,
     exited: watch::Sender<bool>,
 }
 
 impl ExitSignal {
-    fn register(source_id: i64, key: String) -> Self {
+    pub(crate) fn register(source_id: i64, key: String) -> Self {
         let (exited, receiver) = watch::channel(false);
         let id = NEXT_EXIT_ID.fetch_add(1, Ordering::Relaxed);
         let key = (source_id, key);
@@ -410,7 +488,15 @@ pub async fn cancel_play(
     state: State<'_, Mutex<AppState>>,
 ) -> Result<()> {
     log::log(format!("Cancelling play for channel: {}", key));
-    let token = crate::utils::remove_from_play_stop(state, &source_id, &key).await?;
+    let token = {
+        let mut state = state.lock().await;
+        let streaming = state
+            .play_stop
+            .get_mut(&source_id)
+            .and_then(|slots| slots.shift_remove(&key));
+        // A downloaded file being played holds no stream slot.
+        streaming.or_else(|| state.local_plays.remove(&key))
+    };
     let token = token.context("no channel found")?;
     token.cancel();
     Ok(())
@@ -423,7 +509,13 @@ struct PlayArgsInput<'a> {
     settings: &'a Settings,
     headers: Option<ChannelHttpHeaders>,
     source: Option<&'a Source>,
-    /// URLs of the episodes that follow `channel` in its season.
+    /// The downloaded file to play instead of `channel.url`.
+    local_file: Option<String>,
+    /// True when everything to play is a local file: no provider is
+    /// contacted, so no provider headers are sent and no stream slot is used.
+    offline: bool,
+    /// URLs (or downloaded files) of the episodes that follow `channel` in
+    /// its season.
     next_episodes: Vec<String>,
     /// Fully resolved output file when recording.
     record_path: Option<String>,
@@ -442,15 +534,16 @@ fn get_play_plan(
     record: bool,
     record_path: Option<String>,
     source: &Option<Source>,
+    downloads: Option<&crate::downloads::engine::Engine>,
 ) -> Result<PlayPlan> {
-    let settings = get_settings()?;
-    let headers = sql::get_channel_headers_by_id(channel.id.context("no channel id?")?)?;
-    let next_episodes = if channel.episode_num.is_some() {
-        sql::find_all_episodes_after(channel)?
+    // A recording is always made from the stream.
+    let local = if record {
+        crate::downloads::Offline::default()
     } else {
-        Vec::new()
+        crate::downloads::offline_for(channel, downloads)
     };
     let record_path = if record {
+        let settings = get_settings()?;
         Some(if let Some(p) = record_path {
             p
         } else if let Some(p) = settings.recording_path.clone().map(get_path) {
@@ -460,6 +553,25 @@ fn get_play_plan(
         })
     } else {
         None
+    };
+    plan_for(channel, record_path, source, local)
+}
+
+/// Gathers what a plan needs from settings and database. `local` says which
+/// parts are played from downloaded files; `record_path` is the resolved
+/// output file when recording.
+fn plan_for(
+    channel: &Channel,
+    record_path: Option<String>,
+    source: &Option<Source>,
+    local: crate::downloads::Offline,
+) -> Result<PlayPlan> {
+    let settings = get_settings()?;
+    let headers = sql::get_channel_headers_by_id(channel.id.context("no channel id?")?)?;
+    let next_episodes = match local.next_episodes {
+        Some(next_episodes) => next_episodes,
+        None if channel.episode_num.is_some() => sql::find_all_episodes_after(channel)?,
+        None => Vec::new(),
     };
     let ytdlp_path = (OS == "macos" && *MPV_PATH != MPV_BIN_NAME).then(|| YTDLP_PATH.clone());
     let extra_params = match settings.mpv_params.as_deref() {
@@ -474,6 +586,8 @@ fn get_play_plan(
         settings: &settings,
         headers,
         source: source.as_ref(),
+        local_file: local.file,
+        offline: local.all_local,
         next_episodes,
         record_path,
         ytdlp_path,
@@ -490,6 +604,8 @@ fn get_play_plan(
 struct PlayPlan {
     /// The stream, followed by any queued episodes.
     urls: Vec<String>,
+    /// Everything in `urls` is a downloaded file.
+    offline: bool,
     /// Per-channel mpv options as (name, value). Names come from `FILE_OPTIONS`.
     file_opts: Vec<(&'static str, String)>,
     /// Per-channel `script-opts` entries.
@@ -552,6 +668,8 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         settings,
         headers,
         source,
+        local_file,
+        offline,
         next_episodes,
         record_path,
         ytdlp_path,
@@ -560,8 +678,13 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         extra_params,
     } = input;
     let is_live = channel.media_type == media_type::LIVESTREAM;
+    let first = match local_file {
+        Some(local_file) => local_file,
+        None => channel.url.clone().context("no url")?,
+    };
     let mut plan = PlayPlan {
-        urls: vec![channel.url.clone().context("no url")?],
+        urls: vec![first],
+        offline,
         user_args: extra_params,
         ..Default::default()
     };
@@ -603,7 +726,7 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         file_opts.push((OPT_ANALYZE_DURATION, LIVE_ANALYZE_DURATION.to_string()));
         file_opts.push((OPT_STREAM_LAVF_O, LIVE_RECONNECT.to_string()));
     }
-    if source.is_some_and(|s| s.source_type == source_type::XTREAM) {
+    if offline || source.is_some_and(|s| s.source_type == source_type::XTREAM) {
         // Xtream URLs are direct media. Without this a failed stream is retried
         // through yt-dlp, which delays the error by several seconds.
         args.push(ARG_NO_YTDL.to_string());
@@ -611,7 +734,8 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
     if let Some(volume) = settings.volume {
         args.push(format!("{ARG_VOLUME}{volume}"));
     }
-    if headers.is_some() || source.is_some() {
+    // Local files need no provider headers or user agent.
+    if !offline && (headers.is_some() || source.is_some()) {
         set_headers(headers, file_opts, source);
     }
     if settings.enable_player_ui.unwrap_or(true) {
@@ -827,6 +951,8 @@ mod test_mpv {
             settings,
             headers: None,
             source,
+            local_file: None,
+            offline: false,
             next_episodes: Vec::new(),
             record_path: None,
             ytdlp_path: None,
@@ -1380,5 +1506,239 @@ mod test_mpv {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), PLAYER_SCRIPT);
         assert!(write_player_script_to(&dir.join("missing")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A film and a two-episode season in the test database, as `Channel`s
+    /// the way the interface sends them to `play`.
+    fn offline_catalog(tag: &str) -> (Source, Channel, Vec<Channel>) {
+        use crate::sql::test_sql::{test_channel, test_source};
+        let source_id = test_source(&format!("offline-{tag}"));
+        let conn = sql::get_conn().unwrap();
+        conn.execute("DELETE FROM downloads", []).unwrap();
+        conn.execute("DELETE FROM channels WHERE source_id = ?1", [source_id])
+            .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO seasons (name, season_number, series_id, source_id) VALUES ('S1', 1, 900, ?1)",
+            [source_id],
+        )
+        .unwrap();
+        let season_id: i64 = conn
+            .query_row(
+                "SELECT id FROM seasons WHERE series_id = 900 AND source_id = ?1",
+                [source_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut film = test_channel(
+            "Offline Film",
+            "http://provider.invalid/movie/user/pass/501.mkv",
+            source_id,
+            media_type::MOVIE,
+        );
+        film.stream_id = Some(501);
+        let mut episodes = Vec::new();
+        for number in 1..=2 {
+            let mut episode = test_channel(
+                &format!("Offline Episode {number}"),
+                &format!("http://provider.invalid/series/user/pass/60{number}.mkv"),
+                source_id,
+                media_type::MOVIE,
+            );
+            episode.stream_id = Some(600 + number as u64);
+            episode.series_id = Some(900);
+            episode.season_id = Some(season_id);
+            episode.episode_num = Some(number);
+            episodes.push(episode);
+        }
+        drop(conn);
+        sql::do_tx(|tx| {
+            sql::insert_channel(tx, film.clone())?;
+            for episode in &episodes {
+                sql::insert_channel(tx, episode.clone())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let conn = sql::get_conn().unwrap();
+        let id_of = |channel: &Channel| -> i64 {
+            conn.query_row(
+                "SELECT id FROM channels WHERE source_id = ?1 AND stream_id = ?2",
+                rusqlite::params![source_id, channel.stream_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        film.id = Some(id_of(&film));
+        for episode in &mut episodes {
+            episode.id = Some(id_of(episode));
+        }
+        let mut source = sql::get_source_from_id(source_id).unwrap();
+        source.source_type = source_type::M3U;
+        source.stream_user_agent = Some("Provider UA".to_string());
+        (source, film, episodes)
+    }
+
+    /// Marks `channel` as downloaded, with a real file, and returns the path.
+    fn download_to_disk(channel: &Channel, dir: &Path) -> (i64, String) {
+        std::fs::create_dir_all(dir).unwrap();
+        let conn = sql::get_conn().unwrap();
+        let path = dir
+            .join(format!("{}.mkv", channel.stream_id.unwrap()))
+            .to_string_lossy()
+            .to_string();
+        let download =
+            crate::downloads::enqueue(&conn, channel.id.unwrap(), Some(path.clone()), dir, 1)
+                .unwrap();
+        std::fs::write(&path, b"video").unwrap();
+        crate::downloads::mark_done(&conn, download.id, 5, 2).unwrap();
+        (download.id, path)
+    }
+
+    fn opt<'a>(plan: &'a PlayPlan, name: &str) -> Option<&'a str> {
+        plan.file_opt(name)
+    }
+
+    #[test]
+    fn a_downloaded_film_is_played_from_its_file_without_the_provider() {
+        let _guard = crate::sql::test_sql::db_test();
+        let (source, film, _) = offline_catalog("film");
+        let source = Some(source);
+        let dir = std::env::temp_dir().join(format!("otv-offline-{}-film", std::process::id()));
+
+        // not downloaded: streamed, with the provider's user agent
+        let streamed = get_play_plan(&film, false, None, &source, None).unwrap();
+        assert_eq!(streamed.urls, [film.url.clone().unwrap()]);
+        assert!(!streamed.offline);
+        assert_eq!(opt(&streamed, OPT_USER_AGENT), Some("Provider UA"));
+        assert!(
+            !has(&streamed.process_args, ARG_NO_YTDL),
+            "an M3U source may need yt-dlp"
+        );
+
+        let (download_id, path) = download_to_disk(&film, &dir);
+        let local = get_play_plan(&film, false, None, &source, None).unwrap();
+        assert_eq!(local.urls, std::slice::from_ref(&path));
+        assert!(local.offline, "no stream slot is needed");
+        assert_eq!(opt(&local, OPT_USER_AGENT), None);
+        assert_eq!(opt(&local, OPT_HTTP_HEADERS), None);
+        assert!(has(&local.process_args, ARG_NO_YTDL));
+        // title, resume and the rest stay as for a stream
+        assert_eq!(opt(&local, OPT_TITLE), Some("Offline Film"));
+        assert_eq!(opt(&local, OPT_FORCE_MEDIA_TITLE), Some("Offline Film"));
+        assert_eq!(opt(&local, OPT_SAVE_POSITION_ON_QUIT), Some("yes"));
+        assert_eq!(opt(&local, OPT_STREAM_LAVF_O), None);
+        let args = local.cli_args();
+        assert_eq!(args[0], path);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("provider.invalid") || arg.contains("Provider UA"))
+        );
+
+        // recording always uses the stream
+        let recording =
+            get_play_plan(&film, true, Some("/tmp/rec.mp4".to_string()), &source, None).unwrap();
+        assert_eq!(recording.urls, [film.url.clone().unwrap()]);
+        assert!(!recording.offline);
+
+        // the file disappears: the play falls back to the stream and the row says so
+        std::fs::remove_file(&path).unwrap();
+        let fallback = get_play_plan(&film, false, None, &source, None).unwrap();
+        assert_eq!(fallback.urls, [film.url.clone().unwrap()]);
+        assert!(!fallback.offline);
+        assert_eq!(opt(&fallback, OPT_USER_AGENT), Some("Provider UA"));
+        let conn = sql::get_conn().unwrap();
+        let row = crate::downloads::get(&conn, download_id).unwrap();
+        assert_eq!(row.state, crate::downloads::MISSING);
+        conn.execute("DELETE FROM downloads", []).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_episode_queue_uses_local_files_where_it_has_them() {
+        let _guard = crate::sql::test_sql::db_test();
+        let (source, _, episodes) = offline_catalog("episodes");
+        let source = Some(source);
+        let dir = std::env::temp_dir().join(format!("otv-offline-{}-eps", std::process::id()));
+        let second_url = episodes[1].url.clone().unwrap();
+
+        // first episode downloaded, second streamed: a connection is needed
+        let (_, first) = download_to_disk(&episodes[0], &dir);
+        let mixed = get_play_plan(&episodes[0], false, None, &source, None).unwrap();
+        assert_eq!(mixed.urls, [first.clone(), second_url.clone()]);
+        assert!(!mixed.offline);
+        assert_eq!(opt(&mixed, OPT_USER_AGENT), Some("Provider UA"));
+        assert_eq!(opt(&mixed, OPT_RESUME_PLAYBACK), Some("no"));
+
+        // both downloaded: fully offline
+        let (_, second) = download_to_disk(&episodes[1], &dir);
+        let local = get_play_plan(&episodes[0], false, None, &source, None).unwrap();
+        assert_eq!(local.urls, [first, second.clone()]);
+        assert!(local.offline);
+        assert_eq!(opt(&local, OPT_USER_AGENT), None);
+        // starting at the last episode
+        let last = get_play_plan(&episodes[1], false, None, &source, None).unwrap();
+        assert_eq!(last.urls, [second]);
+        assert!(last.offline);
+        sql::get_conn()
+            .unwrap()
+            .execute("DELETE FROM downloads", [])
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_is_played_from_the_library_without_a_channel_row() {
+        let _guard = crate::sql::test_sql::db_test();
+        let (_, _, episodes) = offline_catalog("library");
+        let dir = std::env::temp_dir().join(format!("otv-offline-{}-lib", std::process::id()));
+        let (download_id, path) = download_to_disk(&episodes[0], &dir);
+        let conn = sql::get_conn().unwrap();
+        // a refresh deleted the episode rows; the download is all that is left
+        conn.execute("DELETE FROM channels WHERE series_id = 900", [])
+            .unwrap();
+        conn.execute("UPDATE downloads SET channel_id = NULL", [])
+            .unwrap();
+        let download = crate::downloads::get(&conn, download_id).unwrap();
+        let plan = download_play_plan(&download).unwrap();
+        assert_eq!(plan.urls, [path]);
+        assert!(plan.offline);
+        assert_eq!(opt(&plan, OPT_TITLE), Some("Offline Episode 1"));
+        assert_eq!(opt(&plan, OPT_SAVE_POSITION_ON_QUIT), Some("yes"));
+        assert_eq!(opt(&plan, OPT_USER_AGENT), None);
+        assert!(has(&plan.process_args, ARG_NO_YTDL));
+        assert_eq!(download_play_key(&download), format!("-{download_id}"));
+        conn.execute("DELETE FROM downloads", []).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_a_local_play_needs_no_stream_slot() {
+        use tauri::Manager;
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(Mutex::new(AppState::default()));
+        let state = || app.state::<Mutex<AppState>>();
+        use tauri::async_runtime::block_on as block;
+        let local = CancellationToken::new();
+        let streaming = CancellationToken::new();
+        {
+            let state = state();
+            let mut guard = block(state.lock());
+            guard.local_plays.insert("7".to_string(), local.clone());
+            guard
+                .play_stop
+                .entry(3)
+                .or_default()
+                .insert("8".to_string(), streaming.clone());
+        }
+        block(cancel_play(3, "7".to_string(), state())).unwrap();
+        assert!(local.is_cancelled() && !streaming.is_cancelled());
+        block(cancel_play(3, "8".to_string(), state())).unwrap();
+        assert!(streaming.is_cancelled());
+        // nothing left under either key
+        assert!(block(cancel_play(3, "7".to_string(), state())).is_err());
+        assert!(block(cancel_play(99, "8".to_string(), state())).is_err());
     }
 }

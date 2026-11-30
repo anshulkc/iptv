@@ -109,6 +109,7 @@ pub async fn download<R: tauri::Runtime>(
     let source = sql::get_source_from_id(source_id)
         .with_context(|| format!("failed to fetch source with id {}", source_id))?;
 
+    let downloads = state.lock().await.downloads.clone();
     _ = handle_max_streams(&source, &state)
         .await
         .map_err(|e| log(format!("{:?}", e)));
@@ -189,6 +190,8 @@ pub async fn download<R: tauri::Runtime>(
     _ = remove_from_play_stop(state, &source_id, &download_id.to_string())
         .await
         .map_err(|e| log(format!("{:?}", e)));
+    // The slot is free again for the offline download queue.
+    downloads.wake();
 
     if let Err(e) = &result {
         if e.to_string() == "download aborted" {

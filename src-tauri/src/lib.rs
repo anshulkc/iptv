@@ -21,6 +21,7 @@ use {
 
 pub mod browse;
 pub mod bulk_action_type;
+pub mod downloads;
 pub mod epg;
 pub mod event_slot;
 pub mod history;
@@ -132,13 +133,23 @@ pub fn run() {
             remove_from_history,
             get_all_expiries,
             get_home_rows,
-            get_category_counts
+            get_category_counts,
+            enqueue_download,
+            list_downloads,
+            downloads_summary,
+            pause_download,
+            resume_download,
+            retry_download,
+            cancel_download,
+            delete_download,
+            play_download
         ])
         .setup(|app| {
             app.manage(Mutex::new(AppState {
                 ..Default::default()
             }));
             history::prune();
+            downloads::engine::start(app.handle().clone());
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if *ENABLE_TRAY_ICON {
                 let _ = build_tray_icon(app);
@@ -390,10 +401,97 @@ fn get_enabled_sources() -> Result<Vec<Source>, String> {
     sql::get_enabled_sources().map_err(map_err_frontend)
 }
 
-#[tauri::command(async)]
-fn delete_source(id: i64) -> Result<(), String> {
-    sql::delete_source(id)
+#[tauri::command]
+async fn delete_source(id: i64, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    // Unfinished downloads of the source go first, so nothing is still
+    // transferring from it while its rows are deleted.
+    downloads::engine::remove_source(&state, id)
+        .await
+        .and_then(|_| sql::delete_source(id))
         .and_then(|_| history::delete_source_events(id))
+        .map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn enqueue_download(
+    channel_id: i64,
+    path: Option<String>,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<downloads::Download, String> {
+    downloads::engine::enqueue(&state, channel_id, path)
+        .await
+        .map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn list_downloads() -> Result<Vec<downloads::Download>, String> {
+    downloads::list_downloads().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn downloads_summary() -> Result<downloads::Summary, String> {
+    downloads::downloads_summary().map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn pause_download(
+    id: i64,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<downloads::Download, String> {
+    downloads::engine::pause(&state, id)
+        .await
+        .map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn resume_download(
+    id: i64,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<downloads::Download, String> {
+    downloads::engine::resume(&state, id)
+        .await
+        .map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn retry_download(
+    id: i64,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<downloads::Download, String> {
+    downloads::engine::retry(&state, id)
+        .await
+        .map_err(map_err_frontend)
+}
+
+/// Plays a finished download from its file. Unlike `play` it needs no
+/// channel, so it works when the item is not in the catalog right now.
+#[tauri::command]
+async fn play_download(id: i64, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    let download = downloads::engine::playable(&state, id)
+        .await
+        .map_err(map_err_frontend)?;
+    let event = history::start_event(download.channel_id);
+    let started = std::time::Instant::now();
+    let result = mpv::play_download(download, state).await;
+    history::finish_event(event, started.elapsed().as_secs(), result.is_err());
+    result.map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn cancel_download(id: i64, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    downloads::engine::cancel(&state, id)
+        .await
+        .map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn delete_download(
+    id: i64,
+    delete_file: bool,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<(), String> {
+    downloads::engine::delete(&state, id, delete_file)
+        .await
         .map_err(map_err_frontend)
 }
 

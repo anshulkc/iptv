@@ -3055,6 +3055,7 @@ dependencies = [
  "futures",
  "if-addrs",
  "indexmap 2.12.1",
+ "libc",
  "log",
  "r2d2",
  "r2d2_sqlite",
