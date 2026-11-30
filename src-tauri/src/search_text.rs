@@ -394,6 +394,29 @@ pub fn trailing_year(name: &str) -> Option<u16> {
     trimmed[trimmed.len() - 4..].parse().ok()
 }
 
+/// Key shared by the rows that are the same title in different forms, or
+/// `None` for rows that are never merged (episodes, separators, empty event
+/// slots). `core` must be `name_core(name)`.
+///
+/// * Live: country prefix + core name. `US - ESPN HD` and `US - ESPN FHD`
+///   share a key; `LAT - ESPN HD` is a different channel and does not.
+/// * Movies and series: core name + release year. The prefix is the
+///   language there, so `EN - Joker - 2019` and `FR - Joker - 2019` share a
+///   key, while `Joker - 1989` does not.
+pub fn variant_key(name: &str, core: &str, media_type: u8, is_episode: bool) -> Option<String> {
+    if is_episode || row_kind(name) != ROW_KIND_NORMAL {
+        return None;
+    }
+    if media_type == 0 {
+        let prefix = prefix_tag(name).map(str::to_lowercase).unwrap_or_default();
+        return Some(format!("{prefix}|{core}"));
+    }
+    Some(match trailing_year(name) {
+        Some(year) => format!("{core}|{year}"),
+        None => format!("{core}|"),
+    })
+}
+
 fn is_quality_token(token: &str) -> bool {
     QUALITY_TOKENS.contains(&fold(token).as_str())
 }
@@ -698,5 +721,35 @@ mod test_search_text {
         assert_eq!(trailing_year("1984"), None);
         assert_eq!(prefix_tag("Discovery - Science"), None);
         assert_eq!(prefix_tag("  uk - BBC ONE"), Some("uk"));
+    }
+
+    #[test]
+    fn variant_key_groups_forms_of_one_title() {
+        let key =
+            |name: &str, media_type: u8| variant_key(name, &name_core(name), media_type, false);
+        // Live: same country, different quality.
+        assert_eq!(key("US - ESPN HD ◉", 0), Some("us|espn".to_string()));
+        assert_eq!(key("US - ESPN HD ◉", 0), key("US - ESPN FHD", 0));
+        assert_eq!(key("US - ESPN2 HD", 0), key("US - ESPN 2 4K", 0));
+        assert_ne!(key("US - ESPN HD", 0), key("LAT - ESPN HD", 0));
+        assert_ne!(key("US - ESPN HD", 0), key("US - ESPN 2 HD", 0));
+        assert_eq!(key("ESPN", 0), Some("|espn".to_string()));
+        // Movies: language and quality differ, title and year do not.
+        assert_eq!(key("EN - Joker - 2019", 1), Some("joker|2019".to_string()));
+        assert_eq!(
+            key("EN - Joker - 2019", 1),
+            key("FR - Joker [MULTI-SUB] - 2019", 1)
+        );
+        assert_eq!(
+            key("EN - Joker - 2019", 1),
+            key("EAR - Joker - 2019 [4K]", 1)
+        );
+        assert_ne!(key("EN - Joker - 2019", 1), key("EN - Joker - 1989", 1));
+        assert_ne!(key("EN - Joker - 2019", 1), key("EN - Joker", 1));
+        assert_eq!(key("EN - Doctor Who", 2), Some("doctor who|".to_string()));
+        // Never merged.
+        assert_eq!(key("##### ESPN PLUS #####", 0), None);
+        assert_eq!(key("US - ESPN+ 345 : NO EVENT", 0), None);
+        assert_eq!(variant_key("S01E01", "s 01e 01", 1, true), None);
     }
 }

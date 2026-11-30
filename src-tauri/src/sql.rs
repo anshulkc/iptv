@@ -275,6 +275,36 @@ const TRIGRAM_MIGRATION: &str = r#"
   );
 "#;
 
+/// Migration: which rows are the same title in different forms.
+///
+/// * `variant_key`: see `search_text::variant_key`; NULL for rows that are
+///   never merged.
+/// * `variant_rep`: 1 on the row that stands for its group in collapsed
+///   listings (the first visible member), 1 on every row without a key.
+/// * `variant_count`: visible members of the group.
+///
+/// The last two are maintained by `recompute_variants`.
+const VARIANT_MIGRATION: &str = r#"
+  ALTER TABLE channels ADD COLUMN variant_key TEXT;
+  ALTER TABLE channels ADD COLUMN variant_rep INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE channels ADD COLUMN variant_count INTEGER NOT NULL DEFAULT 1;
+"#;
+
+/// Created after the backfill. The two browse indexes are partial covering
+/// indexes over exactly the rows the listings show, so paging to a deep
+/// offset and counting never touch the (wide) table rows.
+const VARIANT_INDEXES: &str = r#"
+  CREATE INDEX IF NOT EXISTS index_channels_variant
+    ON channels(variant_key, media_type, source_id)
+    WHERE variant_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS index_channels_browse_name
+    ON channels(media_type, name, id, source_id, variant_rep)
+    WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
+  CREATE INDEX IF NOT EXISTS index_channels_browse_id
+    ON channels(media_type, id, source_id, variant_rep)
+    WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
+"#;
+
 fn apply_migrations() -> Result<()> {
     let mut sql = get_conn()?;
     let migrations = Migrations::new(vec![
@@ -399,6 +429,12 @@ fn apply_migrations() -> Result<()> {
             )?;
             Ok(())
         }),
+        // Title variants (one title in several qualities / languages) and
+        // the covering indexes behind the offset-based listings.
+        M::up_with_hook(VARIANT_MIGRATION, |tx: &Transaction| {
+            backfill_variant_keys(tx)?;
+            Ok(())
+        }),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())
@@ -436,6 +472,94 @@ fn backfill_search_columns(tx: &Transaction) -> rusqlite::Result<()> {
     }
     tx.execute_batch(NAME_CORE_INDEX)?;
     rebuild_search_index(tx)
+}
+
+/// Fills variant_key for every existing channel, builds the variant and
+/// browse indexes and picks the representatives. Runs inside the migration
+/// transaction.
+fn backfill_variant_keys(tx: &Transaction) -> rusqlite::Result<()> {
+    type Row = (i64, Option<String>, Option<String>, u8, Option<i64>);
+    let rows: Vec<Row> = tx
+        .prepare("SELECT id, name, name_core, media_type, series_id FROM channels")?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get::<_, Option<u8>>(3)?.unwrap_or(0),
+                row.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    {
+        let mut update = tx.prepare("UPDATE channels SET variant_key = ? WHERE id = ?")?;
+        for (id, name, core, media_type, series_id) in rows {
+            let name = name.unwrap_or_default();
+            let core = core.unwrap_or_else(|| search_text::name_core(&name));
+            let key = search_text::variant_key(&name, &core, media_type, series_id.is_some());
+            if key.is_some() {
+                update.execute(params![key, id])?;
+            }
+        }
+    }
+    tx.execute_batch(VARIANT_INDEXES)?;
+    recompute_variants(tx, VariantScope::All)?;
+    Ok(())
+}
+
+/// Which variant groups `recompute_variants` looks at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum VariantScope {
+    /// Every group (after an import or a bulk change): ~0.5-1 s for 250k
+    /// channels.
+    All,
+    /// The groups of one source.
+    Source(i64),
+    /// The group the given channel belongs to.
+    GroupOf(i64),
+}
+
+/// Brings `variant_rep` / `variant_count` in line with the rows: the
+/// representative of a group is its first (lowest id) visible, playable
+/// member, the count is the number of such members. Must run after anything
+/// that adds, removes, renames, hides or unhides channels; only rows whose
+/// values change are written.
+pub(crate) fn recompute_variants(
+    conn: &Connection,
+    scope: VariantScope,
+) -> rusqlite::Result<usize> {
+    let (filter, param): (&str, Option<i64>) = match scope {
+        VariantScope::All => ("", None),
+        VariantScope::Source(source_id) => ("AND source_id = ?1", Some(source_id)),
+        VariantScope::GroupOf(channel_id) => (
+            "AND variant_key = (SELECT variant_key FROM channels WHERE id = ?1)
+             AND source_id IS (SELECT source_id FROM channels WHERE id = ?1)
+             AND media_type IS (SELECT media_type FROM channels WHERE id = ?1)",
+            Some(channel_id),
+        ),
+    };
+    let statement = format!(
+        r#"
+        UPDATE channels
+        SET variant_rep = COALESCE(channels.id = g.rep, 0), variant_count = g.n
+        FROM (
+            SELECT source_id AS s, media_type AS m, variant_key AS k,
+                   MIN(CASE WHEN hidden = 0 AND url IS NOT NULL THEN id END) AS rep,
+                   SUM(hidden = 0 AND url IS NOT NULL) AS n
+            FROM channels
+            WHERE variant_key IS NOT NULL {filter}
+            GROUP BY source_id, media_type, variant_key
+        ) g
+        WHERE channels.variant_key = g.k
+        AND channels.media_type IS g.m
+        AND channels.source_id IS g.s
+        AND (channels.variant_rep IS NOT COALESCE(channels.id = g.rep, 0)
+             OR channels.variant_count IS NOT g.n)"#
+    );
+    match param {
+        Some(param) => conn.execute(&statement, params![param]),
+        None => conn.execute(&statement, []),
+    }
 }
 
 const SEARCH_INDEX_DIRTY_KEY: &str = "fts_dirty";
@@ -675,13 +799,22 @@ pub fn insert_season(tx: &Transaction, season: Season) -> Result<i64> {
 pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
     // Called once per channel during an import (hundreds of thousands of
     // times in one transaction): reuse the compiled statement.
+    // variant_rep / variant_count keep their defaults here and are settled by
+    // `recompute_variants` (in `analyze`, or by single-row callers).
+    let name_core = search_text::name_core(&channel.name);
+    let variant_key = search_text::variant_key(
+        &channel.name,
+        &name_core,
+        channel.media_type,
+        channel.series_id.is_some(),
+    );
     // The full-text index is NOT updated here (per-row FTS writes make a bulk
     // import several times slower): bulk imports end with `analyze`, which
     // rebuilds it, and single-row callers mark it dirty.
     tx.prepare_cached(
         r#"
-INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name, source_id, url, series_id, season_id)
 DO UPDATE SET
     url = excluded.url,
@@ -693,7 +826,8 @@ DO UPDATE SET
     season_id = excluded.season_id,
     search_name = excluded.search_name,
     name_core = excluded.name_core,
-    row_kind = excluded.row_kind;
+    row_kind = excluded.row_kind,
+    variant_key = excluded.variant_key;
 "#,
     )?
     .execute(params![
@@ -710,8 +844,9 @@ DO UPDATE SET
         channel.season_id,
         channel.episode_num,
         search_text::search_name(&channel.name),
-        search_text::name_core(&channel.name),
+        name_core,
         search_text::row_kind(&channel.name),
+        variant_key,
     ])?;
     Ok(())
 }
@@ -1227,10 +1362,15 @@ pub fn bulk_update(filters: Filters, action: u8) -> Result<()> {
     }
 
     if filters.view_type == view_type::HIDDEN {
-        return apply_bulk_hidden(&filters, field, value, &keywords);
+        apply_bulk_hidden(&filters, field, value, &keywords)?;
+    } else {
+        apply_bulk_channels(&filters, field, value, query)?;
     }
-
-    apply_bulk_channels(&filters, field, value, query)
+    if field == bulk_action_type::FIELD_HIDDEN {
+        let conn = get_conn()?;
+        recompute_variants(&conn, VariantScope::All)?;
+    }
+    Ok(())
 }
 
 fn apply_bulk_categories(
@@ -1762,6 +1902,8 @@ pub fn hide_channel(channel_id: i64, hidden: bool) -> Result<()> {
     "#,
         params![hidden, channel_id],
     )?;
+    // Another member may now have to stand for the group.
+    recompute_variants(&sql, VariantScope::GroupOf(channel_id))?;
     Ok(())
 }
 
@@ -1863,8 +2005,12 @@ pub fn set_source_enabled(value: bool, source_id: i64) -> Result<()> {
 }
 
 pub fn add_custom_channel(tx: &Transaction, channel: CustomChannel) -> Result<()> {
+    let source_id = channel.data.source_id;
     insert_channel(tx, channel.data)?;
     mark_search_index_dirty(tx)?;
+    if let Some(source_id) = source_id {
+        recompute_variants(tx, VariantScope::Source(source_id))?;
+    }
     if let Some(mut headers) = channel.headers {
         if channel_headers_empty(&headers) {
             return Ok(());
@@ -1916,11 +2062,19 @@ pub fn edit_custom_channel(channel: CustomChannel) -> Result<()> {
 }
 
 fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()> {
+    let name_core = search_text::name_core(&channel.data.name);
+    let variant_key = search_text::variant_key(
+        &channel.data.name,
+        &name_core,
+        channel.data.media_type,
+        channel.data.series_id.is_some(),
+    );
     tx.execute(
         r#"
         UPDATE channels
         SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?,
-            search_name = ?, name_core = ?, row_kind = ?
+            search_name = ?, name_core = ?, row_kind = ?,
+            variant_key = ?, variant_rep = 1, variant_count = 1
         WHERE id = ?
     "#,
         params![
@@ -1930,12 +2084,25 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
             channel.data.media_type,
             channel.data.group_id,
             search_text::search_name(&channel.data.name),
-            search_text::name_core(&channel.data.name),
+            name_core,
             search_text::row_kind(&channel.data.name),
+            variant_key,
             channel.data.id
         ],
     )?;
     mark_search_index_dirty(tx)?;
+    // The old and the new variant group of the channel both changed.
+    let source_id: Option<i64> = tx
+        .query_row(
+            "SELECT source_id FROM channels WHERE id = ?",
+            params![channel.data.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(source_id) = source_id {
+        recompute_variants(tx, VariantScope::Source(source_id))?;
+    }
     if let Some(mut headers) = channel.headers {
         headers.channel_id = channel.data.id;
         tx.execute(
@@ -1967,8 +2134,19 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
 
 pub fn delete_custom_channel(id: i64) -> Result<()> {
     do_tx(|tx| {
+        let source_id: Option<i64> = tx
+            .query_row(
+                "SELECT source_id FROM channels WHERE id = ?",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
         tx.execute("DELETE FROM channels WHERE id = ?", params![id])?;
         mark_search_index_dirty(tx)?;
+        if let Some(source_id) = source_id {
+            recompute_variants(tx, VariantScope::Source(source_id))?;
+        }
         Ok(())
     })
 }
@@ -2451,6 +2629,8 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(SEARCH_MIGRATION).unwrap();
     conn.execute_batch(NAME_CORE_INDEX).unwrap();
     conn.execute_batch(TRIGRAM_MIGRATION).unwrap();
+    conn.execute_batch(VARIANT_MIGRATION).unwrap();
+    conn.execute_batch(VARIANT_INDEXES).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -2772,10 +2952,12 @@ pub fn restore_preserve_snapshot(tx: &Transaction, source_id: i64) -> Result<()>
 }
 
 /// Called at the end of every bulk import (after any dropped indexes have
-/// been recreated): brings the full-text indexes in line with the freshly
-/// written channels, then refreshes the planner statistics.
+/// been recreated): brings the full-text indexes and the variant groups in
+/// line with the freshly written channels, then refreshes the planner
+/// statistics.
 pub fn analyze(tx: &Transaction) -> Result<()> {
     rebuild_search_index(tx)?;
+    recompute_variants(tx, VariantScope::All)?;
     tx.execute("ANALYZE;", params![])?;
     Ok(())
 }
@@ -3395,7 +3577,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })
@@ -3729,6 +3911,206 @@ pub(crate) mod test_sql {
         assert_eq!(names(episodes.clone()), vec!["Pilot", "The Second One"]);
         episodes.query = Some("second".to_string());
         assert_eq!(names(episodes), vec!["The Second One"]);
+    }
+
+    fn variant_state(source_id: i64) -> Vec<(String, Option<String>, i64, i64)> {
+        get_conn()
+            .unwrap()
+            .prepare(
+                "SELECT name, variant_key, variant_rep, variant_count FROM channels WHERE source_id = ? ORDER BY id",
+            )
+            .unwrap()
+            .query_map(params![source_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn seed_variants(source_name: &str) -> i64 {
+        let source_id = test_source(source_name);
+        let rows: [(&str, u8); 9] = [
+            ("US - ESPN HD", 0),
+            ("US - ESPN FHD", 0),
+            ("US - ESPN 4K", 0),
+            ("LAT - ESPN HD", 0),
+            ("##### ESPN #####", 0),
+            ("EN - Joker - 2019", 1),
+            ("FR - Joker - 2019 [4K]", 1),
+            ("EN - Joker - 1989", 1),
+            ("EN - Solo Film - 2001", 1),
+        ];
+        do_tx(|tx| {
+            for (i, (name, media_type)) in rows.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/{i}.ts");
+                insert_channel(tx, test_channel(name, &url, source_id, *media_type))?;
+            }
+            analyze(tx)
+        })
+        .unwrap();
+        source_id
+    }
+
+    #[test]
+    fn import_assigns_variant_keys_representatives_and_counts() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-import");
+        let state = variant_state(source_id);
+        let expect = |name: &str, key: Option<&str>, rep: i64, count: i64| {
+            let row = state.iter().find(|r| r.0 == name).unwrap();
+            assert_eq!(
+                (row.1.as_deref(), row.2, row.3),
+                (key, rep, count),
+                "{name}"
+            );
+        };
+        expect("US - ESPN HD", Some("us|espn"), 1, 3);
+        expect("US - ESPN FHD", Some("us|espn"), 0, 3);
+        expect("US - ESPN 4K", Some("us|espn"), 0, 3);
+        expect("LAT - ESPN HD", Some("lat|espn"), 1, 1);
+        expect("##### ESPN #####", None, 1, 1);
+        expect("EN - Joker - 2019", Some("joker|2019"), 1, 2);
+        expect("FR - Joker - 2019 [4K]", Some("joker|2019"), 0, 2);
+        expect("EN - Joker - 1989", Some("joker|1989"), 1, 1);
+        expect("EN - Solo Film - 2001", Some("solo film|2001"), 1, 1);
+        // Nothing left to change.
+        assert_eq!(
+            recompute_variants(&get_conn().unwrap(), VariantScope::Source(source_id)).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn hiding_moves_the_representative() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-hide");
+        let id_of = |name: &str| -> i64 {
+            get_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM channels WHERE source_id = ? AND name = ?",
+                    params![source_id, name],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let rep_and_count = |name: &str| {
+            let state = variant_state(source_id);
+            let row = state.iter().find(|r| r.0 == name).unwrap();
+            (row.2, row.3)
+        };
+        hide_channel(id_of("US - ESPN HD"), true).unwrap();
+        assert_eq!(rep_and_count("US - ESPN HD"), (0, 2));
+        assert_eq!(rep_and_count("US - ESPN FHD"), (1, 2));
+        assert_eq!(rep_and_count("LAT - ESPN HD"), (1, 1)); // other groups untouched
+        hide_channel(id_of("US - ESPN HD"), false).unwrap();
+        assert_eq!(rep_and_count("US - ESPN HD"), (1, 3));
+        assert_eq!(rep_and_count("US - ESPN FHD"), (0, 3));
+
+        // Bulk hide of everything matching "joker", then unhide from the
+        // hidden view.
+        let mut joker = filters(source_id, "joker");
+        bulk_update(joker.clone(), bulk_action_type::HIDE).unwrap();
+        assert_eq!(rep_and_count("EN - Joker - 2019"), (0, 0));
+        assert_eq!(rep_and_count("FR - Joker - 2019 [4K]"), (0, 0));
+        joker.view_type = view_type::HIDDEN;
+        bulk_update(joker, bulk_action_type::UNHIDE).unwrap();
+        assert_eq!(rep_and_count("EN - Joker - 2019"), (1, 2));
+        assert_eq!(rep_and_count("FR - Joker - 2019 [4K]"), (0, 2));
+    }
+
+    #[test]
+    fn custom_channel_changes_update_variant_groups() {
+        let _guard = db_test();
+        let source_id = seed_variants("variants-custom");
+        let custom = |name: &str, id: Option<i64>| CustomChannel {
+            data: Channel {
+                id,
+                ..test_channel(
+                    name,
+                    "http://example.invalid/variants-custom/x.ts",
+                    source_id,
+                    0,
+                )
+            },
+            headers: None,
+        };
+        let row = |name: &str| {
+            variant_state(source_id)
+                .into_iter()
+                .find(|r| r.0 == name)
+                .unwrap()
+        };
+        do_tx(|tx| add_custom_channel(tx, custom("US - ESPN UHD", None))).unwrap();
+        assert_eq!(
+            row("US - ESPN UHD"),
+            ("US - ESPN UHD".into(), Some("us|espn".into()), 0, 4)
+        );
+        assert_eq!(row("US - ESPN HD").3, 4);
+        let id: i64 = get_conn()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM channels WHERE source_id = ? AND name = 'US - ESPN UHD'",
+                params![source_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        edit_custom_channel(custom("LAT - ESPN FHD", Some(id))).unwrap();
+        assert_eq!(row("US - ESPN HD").3, 3);
+        assert_eq!(
+            row("LAT - ESPN FHD"),
+            ("LAT - ESPN FHD".into(), Some("lat|espn".into()), 0, 2)
+        );
+        assert_eq!(
+            row("LAT - ESPN HD"),
+            ("LAT - ESPN HD".into(), Some("lat|espn".into()), 1, 2)
+        );
+        delete_custom_channel(id).unwrap();
+        assert_eq!(row("LAT - ESPN HD").3, 1);
+    }
+
+    #[test]
+    fn variant_migration_backfills_existing_rows() {
+        let _guard = db_test();
+        let source_id = test_source("variants-backfill");
+        do_tx(|tx| {
+            for (i, name) in ["UK - OLD ROW HD", "UK - OLD ROW FHD"].iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO channels (name, url, media_type, source_id, favorite, hidden, name_core) VALUES (?1, ?2, 0, ?3, 0, 0, 'old row')",
+                    params![name, format!("http://example.invalid/variants-backfill/{i}.ts"), source_id],
+                )?;
+            }
+            backfill_variant_keys(tx)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            variant_state(source_id),
+            vec![
+                (
+                    "UK - OLD ROW HD".to_string(),
+                    Some("uk|old row".to_string()),
+                    1,
+                    2
+                ),
+                (
+                    "UK - OLD ROW FHD".to_string(),
+                    Some("uk|old row".to_string()),
+                    0,
+                    2
+                ),
+            ]
+        );
+        let indexes: i64 = get_conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('index_channels_variant', 'index_channels_browse_name', 'index_channels_browse_id')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 3);
     }
 }
 
