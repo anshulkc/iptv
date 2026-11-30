@@ -14,6 +14,7 @@
   @for (action of more(); track action.id) {
     <button type="button" data-f [attr.data-k]="'m-' + action.id" class="ft-act" [class.ft-act-warn]="action.warn" (click)="run(action)">{{ action.label }}</button>
   }
+  <button type="button" data-f data-k="m-more" class="ft-act" aria-haspopup="menu" (click)="openMenu($event)">More</button>
   @if (!pane()) {
     <button type="button" data-f data-k="x" class="ft-act" (click)="close()">Close</button>
   }

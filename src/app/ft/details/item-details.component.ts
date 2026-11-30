@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, untracked } from "@angular/core";
+import { ActionMenuService } from "../actions/action-menu.service";
 import { ItemAction, ItemActionsService } from "../actions/item-actions.service";
 import { PaneService } from "../pane/pane.service";
 import { feedName, tidyCase, titleOf } from "../ui/describe";
@@ -11,6 +12,9 @@ import { Item, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
 import { NoticeComponent } from "../ui/basics";
 import { DetailsService } from "./details.service";
+
+/** Action ids shown as links beside the main action. */
+const SHOWN_ACTIONS = /^(guide|record|download|cancel-download|family|follow-.*|unfollow-.*)$/;
 
 type Load<T> = { status: "loading" } | { status: "error" } | { status: "ready"; value: T };
 
@@ -37,6 +41,7 @@ export class ItemDetailsComponent {
   private memory = inject(MemoryService);
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   private actions = inject(ItemActionsService);
+  private menu = inject(ActionMenuService);
   private paneService = inject(PaneService);
   private guard = new LatestGuard();
   private variantGuard = new LatestGuard();
@@ -57,9 +62,20 @@ export class ItemDetailsComponent {
   protected readonly waiting = computed(() => this.isSeries() && !this.engaged());
   protected readonly isLive = computed(() => kindOf(this.opened()) === "live");
   /** What else can be done with it, as labelled buttons. */
+  /**
+   * Beside the main action: what is used most (Guide, Record, Download,
+   * following). Everything else an item can do is behind "More", which
+   * opens its action menu.
+   */
   protected readonly more = computed(() =>
-    this.actions.actionsFor(this.item(), this.lineKey(), { history: this.history() }).filter((action) => action.id !== "open" && action.id !== "favorite"),
+    this.actions
+      .actionsFor(this.item(), this.lineKey(), { history: this.history() })
+      .filter((action) => SHOWN_ACTIONS.test(action.id)),
   );
+
+  protected openMenu(event: Event) {
+    this.menu.open(this.item(), event.currentTarget as HTMLElement, undefined, { history: this.history() }, this.lineKey());
+  }
 
   /** Other versions of the same title (quality, language); empty when there is only one. */
   protected readonly variants = signal<Item[]>([]);
