@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, effect, inject, input, untracked } from "@angular/core";
 import { Source } from "../../models/source";
 import { FocusService } from "../focus/focus.service";
+import { CategoriesPanelComponent } from "./categories-panel.component";
 import { ChannelFormComponent } from "./channel-form.component";
 import { CustomToolsService, ToolMode } from "./custom-tools.service";
 
@@ -11,15 +12,22 @@ import { CustomToolsService, ToolMode } from "./custom-tools.service";
 @Component({
   selector: "ft-custom-source-tools",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChannelFormComponent],
+  imports: [ChannelFormComponent, CategoriesPanelComponent],
   template: `
     <div class="ft-acts ft-acts-small">
       <button type="button" data-f [attr.data-k]="'tc' + id()" class="ft-act" [attr.aria-expanded]="tools.isOpen(id(), 'add-channel')" (click)="toggle('add-channel')">Add channel</button>
+      <button type="button" data-f [attr.data-k]="'tg' + id()" class="ft-act" [attr.aria-expanded]="tools.isOpen(id(), 'categories')" (click)="toggle('categories')">Categories</button>
     </div>
     @if (tools.isOpen(id(), "add-channel")) {
       <div class="ft-tools">
         <p class="ft-lbl ft-lbl-first">New channel</p>
         <ft-channel-form [sourceId]="id()" [k]="'tc' + id() + '-'" (saved)="done('add-channel')" (cancelled)="done('add-channel')" />
+      </div>
+    }
+    @if (tools.isOpen(id(), "categories")) {
+      <div class="ft-tools">
+        <p class="ft-lbl ft-lbl-first">Categories</p>
+        <ft-categories-panel [sourceId]="id()" (closed)="done('categories')" />
       </div>
     }
   `,

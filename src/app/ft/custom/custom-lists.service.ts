@@ -2,7 +2,13 @@ import { Injectable, inject, signal } from "@angular/core";
 import { ErrorService } from "../../error.service";
 import { invoke, save } from "../../ipc";
 import { CustomChanelExtraData } from "../../models/customChannelExtraData";
-import { CHANNEL_EXTENSION } from "../../models/extensions";
+import { Channel } from "../../models/channel";
+import { CHANNEL_EXTENSION, GROUP_EXTENSION } from "../../models/extensions";
+import { Filters } from "../../models/filters";
+import { Group } from "../../models/group";
+import { MediaType } from "../../models/mediaType";
+import { SortType } from "../../models/sortType";
+import { ViewMode } from "../../models/viewMode";
 import { CustomChannel } from "../../models/customChannel";
 import { IdName } from "../../models/idName";
 import { ToastService } from "../../toast/toast.service";
@@ -73,6 +79,69 @@ export class CustomListsService {
       this.toast.success(`Channel saved to ${path}`);
     } catch (e) {
       this.error.handleError(e, "Could not export the channel");
+    }
+  }
+
+  // ---- categories ----
+
+  /** Every category of a custom list, with its picture. */
+  async categories(sourceId: number): Promise<Channel[]> {
+    const all: Channel[] = [];
+    // The backend returns 36 at a time.
+    for (let page = 1; page <= 60; page++) {
+      const filters: Filters = {
+        source_ids: [sourceId],
+        media_types: [MediaType.livestream, MediaType.movie, MediaType.serie],
+        view_type: ViewMode.Categories,
+        page,
+        use_keywords: false,
+        sort: SortType.provider,
+      };
+      const rows = await invoke<Channel[]>("search", { filters });
+      all.push(...rows);
+      if (rows.length < 36) break;
+    }
+    return all;
+  }
+
+  groupExists(name: string, sourceId: number): Promise<boolean> {
+    return invoke<boolean>("group_exists", { name, sourceId });
+  }
+
+  addGroup(group: Group): Promise<void> {
+    return this.changed(invoke<void>("add_custom_group", { group }));
+  }
+
+  editGroup(group: Group): Promise<void> {
+    return this.changed(invoke<void>("edit_custom_group", { group }));
+  }
+
+  /** Whether any channel is in the category. */
+  groupNotEmpty(id: number): Promise<boolean> {
+    return invoke<boolean>("group_not_empty", { id });
+  }
+
+  /** Deletes a category; its channels go to `newId`, or to none. */
+  deleteGroup(id: number, newId: number | null, moveChannels: boolean): Promise<void> {
+    const args = moveChannels
+      ? { id, newId: newId ?? undefined, doChannelsUpdate: true }
+      : { id, doChannelsUpdate: false };
+    return this.changed(invoke<void>("delete_custom_group", args));
+  }
+
+  /** Asks where to save, then writes the category with its channels. */
+  async shareGroup(group: Channel): Promise<void> {
+    try {
+      const path = await save({
+        canCreateDirectories: true,
+        title: "Select where to export category",
+        defaultPath: exportFileName(group.name, GROUP_EXTENSION),
+      });
+      if (!path) return;
+      await invoke("share_custom_group", { group, path });
+      this.toast.success(`Category saved to ${path}`);
+    } catch (e) {
+      this.error.handleError(e, "Could not export the category");
     }
   }
 }
