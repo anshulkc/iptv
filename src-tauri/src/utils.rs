@@ -98,9 +98,9 @@ pub fn get_local_time(timestamp: i64) -> Result<DateTime<Local>> {
     Ok(DateTime::<Local>::from(datetime))
 }
 
-pub async fn download(
+pub async fn download<R: tauri::Runtime>(
     state: State<'_, Mutex<AppState>>,
-    app: AppHandle,
+    app: AppHandle<R>,
     channel: Channel,
     download_id: &str,
     path: Option<String>,
