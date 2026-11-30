@@ -1,29 +1,45 @@
 <div class="ft-acts">
-  @if (isSeries()) {
+  @if (waiting()) {
+    <button type="button" data-f data-k="play" class="ft-act ft-act-pri" (click)="engage()">Open</button>
+  } @else if (isSeries()) {
     <button type="button" data-f data-k="play" class="ft-act ft-act-pri" [disabled]="!firstEpisode()" (click)="firstEpisode() && playEpisode(firstEpisode()!)">
       {{ firstEpisode() ? "Play first episode" : seasons().status === "error" || episodes().status === "error" ? "Play" : "Loading…" }}
     </button>
   } @else {
-    <button type="button" data-f data-k="play" class="ft-act ft-act-pri" (click)="play()">Play</button>
+    <button type="button" data-f data-k="play" class="ft-act ft-act-pri" (click)="play()">{{ isLive() ? "Watch" : "Play" }}</button>
   }
   <button type="button" data-f data-k="dfav" class="ft-act" [attr.aria-pressed]="favorite()" (click)="favorites.toggle(item())">
-    {{ favorite() ? "In My list ✓" : "Add to My list" }}
+    {{ isLive() ? (favorite() ? "Favourite ✓" : "Add to favourites") : favorite() ? "In My list ✓" : "Add to My list" }}
   </button>
-  <button type="button" data-f data-k="x" class="ft-act" (click)="close()">Close</button>
+  @if (!pane()) {
+    <button type="button" data-f data-k="x" class="ft-act" (click)="close()">Close</button>
+  }
 </div>
+@if (more().length) {
+  <div class="ft-acts ft-acts-more">
+    @for (action of more(); track action.id) {
+      <button type="button" data-f [attr.data-k]="'m-' + action.id" class="ft-act" [class.ft-act-warn]="action.warn" (click)="run(action)">{{ action.label }}</button>
+    }
+  </div>
+}
 
 @if (variants().length > 1) {
-  <div class="ft-lbl" id="version-label">Version</div>
+  <div class="ft-lbl" id="version-label">{{ opened().event ? "Feed" : "Version" }}</div>
   <div class="ft-opts" role="radiogroup" aria-labelledby="version-label">
     @for (variant of variants(); track variant.id) {
       <button type="button" role="radio" data-f [attr.data-k]="'v' + variant.id" class="ft-pick" [attr.aria-checked]="variant.id === item().id" (click)="chooseVariant(variant)">
         {{ variantLabel(variant) }}
+        @if (variantNote(variant)) {
+          <small>{{ variantNote(variant) }}</small>
+        }
       </button>
     }
   </div>
 }
 
-@if (isSeries()) {
+@if (waiting()) {
+  <p class="ft-fix ft-fix-below">Its seasons and episodes are fetched from the provider when you open it.</p>
+} @else if (isSeries()) {
   @switch (seasons().status) {
     @case ("loading") {
       <p class="ft-fix ft-fix-below">Getting the episode list from the provider…</p>

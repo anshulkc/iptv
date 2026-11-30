@@ -1,4 +1,5 @@
 <div #scroller class="ft-app" data-scroller>
+  <div class="ft-frame" [class.ft-frame-pane]="pane.enabled()">
   <div class="ft-col" [class.ft-col-wide]="prefs.wide()">
     <ft-now-playing />
 
@@ -33,10 +34,17 @@
     <footer class="ft-foot">
       <span>↑ ↓ move</span>
       <span>Enter opens</span>
+      @if (pane.enabled()) {
+        <span>→ details</span>
+      }
       <span>Hold Enter for more</span>
       <span>Esc goes back</span>
       <span>or just type</span>
     </footer>
+  </div>
+  @if (pane.enabled()) {
+    <ft-preview-pane />
+  }
   </div>
 </div>
 

@@ -9,6 +9,7 @@ import { LibraryService } from "../data/library.service";
 import { CatalogService } from "../data/catalog.service";
 import { Item, displayName, kindOf } from "../models";
 import { NowService } from "../now.service";
+import { PaneService } from "../pane/pane.service";
 import { describe, titleOf } from "./describe";
 import { HlComponent } from "./hl.component";
 
@@ -50,10 +51,12 @@ export function itemFacts(item: Item): string {
       <span aria-hidden="true">{{ letters() }}</span>
     }
   `,
-  host: { class: "ft-th", "[class.ft-th-ident]": "live()", "[class.ft-th-none]": "!src()" },
+  host: { class: "ft-th", "[class.ft-th-ident]": "live()", "[class.ft-th-none]": "!src()", "[class.ft-th-large]": "large()" },
 })
 export class ThumbComponent {
   readonly item = input.required<Item>();
+  /** For the preview pane: drawn large, from a larger image. */
+  readonly large = input(false);
   protected readonly live = computed(() => kindOf(this.item()) === "live");
   /** Two letters for a channel's plate, one for a poster. */
   protected readonly letters = computed(() => nameInitials(titleOf(this.item())).slice(0, this.live() ? 2 : 1));
@@ -62,7 +65,7 @@ export class ThumbComponent {
   protected readonly src = computed(() => {
     const original = this.item().image?.trim() || undefined;
     if (!original || this.stage() >= 2) return undefined;
-    const resized = tileImageUrl(original, TMDB_TILE_SIZE);
+    const resized = tileImageUrl(original, this.large() ? TMDB_POSTER_SIZE : TMDB_TILE_SIZE);
     if (this.stage() === 0) return resized;
     return resized === original ? undefined : original;
   });
@@ -87,6 +90,7 @@ export class ThumbComponent {
       class="ft-ln"
       [class.ft-gone]="change() === 'hidden'"
       [class.ft-ln-muted]="info().muted"
+      [class.ft-cur]="previewed()"
       data-f
       data-menu
       [attr.data-k]="key()"
@@ -119,7 +123,7 @@ export class ThumbComponent {
     @if (panel(); as open) {
       @switch (open.panel) {
         @case ("details") {
-          <ft-item-details [opened]="open.item" [lineKey]="key()" />
+          <ft-item-details [opened]="open.item" [lineKey]="key()" [history]="history()" />
         }
         @case ("guide") {
           <ft-guide-panel [opened]="open.item" [lineKey]="key()" />
@@ -127,9 +131,18 @@ export class ThumbComponent {
       }
     }
   `,
-  host: { class: "block", "(contextmenu)": "openMenu($event)" },
+  host: { class: "block", "(contextmenu)": "openMenu($event)", "(focusin)": "preview()", "(mouseenter)": "preview(true)" },
 })
 export class LineComponent {
+  private pane = inject(PaneService);
+  /** This line is what the preview pane shows. */
+  protected readonly previewed = computed(() => this.pane.enabled() && this.pane.shown()?.key === this.key());
+
+  protected preview(pointer = false) {
+    if (pointer) this.pane.hover(this.item(), this.key(), this.history());
+    else this.pane.show(this.item(), this.key(), this.history());
+  }
+
   protected activation = inject(ActivationService);
   private menu = inject(ActionMenuService);
   private details = inject(DetailsService);
@@ -207,6 +220,7 @@ export class NavLineComponent {
       type="button"
       class="ft-poster"
       [class.ft-gone]="library.changeOf(item()) === 'hidden'"
+      [class.ft-cur]="previewed()"
       data-f
       data-menu
       [attr.data-k]="key()"
@@ -226,9 +240,17 @@ export class NavLineComponent {
       }
     </button>
   `,
-  host: { class: "block min-w-0", "(contextmenu)": "openMenu($event)" },
+  host: { class: "block min-w-0", "(contextmenu)": "openMenu($event)", "(focusin)": "preview()", "(mouseenter)": "preview(true)" },
 })
 export class PosterComponent {
+  private pane = inject(PaneService);
+  protected readonly previewed = computed(() => this.pane.enabled() && this.pane.shown()?.key === this.key());
+
+  protected preview(pointer = false) {
+    if (pointer) this.pane.hover(this.item(), this.key());
+    else this.pane.show(this.item(), this.key());
+  }
+
   protected activation = inject(ActivationService);
   private menu = inject(ActionMenuService);
   private details = inject(DetailsService);

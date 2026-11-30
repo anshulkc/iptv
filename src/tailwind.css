@@ -1158,6 +1158,113 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-warn);
   }
 
+  /* On a wide window the list shares the page with a preview pane. */
+  .ft-frame-pane {
+    display: grid;
+    grid-template-columns: minmax(0, 37rem) minmax(0, 24rem);
+    align-items: start;
+    column-gap: 3.2rem;
+    margin-right: 1.25rem;
+    margin-left: clamp(1.25rem, 19vw, 22rem);
+  }
+
+  /* Posters get what room there is beside the pane. */
+  .ft-frame-pane:has(> .ft-col-wide) {
+    grid-template-columns: minmax(0, 62rem) minmax(18rem, 24rem);
+  }
+
+  .ft-frame-pane .ft-posters {
+    grid-template-columns: repeat(auto-fill, minmax(7.4rem, 1fr));
+  }
+
+  .ft-frame-pane > .ft-col {
+    max-width: none;
+    margin: 0;
+  }
+
+  .ft-pane {
+    display: block;
+    position: sticky;
+    top: 0;
+    max-height: 100dvh;
+    overflow-y: auto;
+    padding: clamp(1.6rem, 11vh, 7rem) 0.4rem 3rem 0.2rem;
+  }
+
+  .ft-pv-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 1.1rem;
+    margin-bottom: 0.9rem;
+  }
+
+  .ft-pv-text {
+    min-width: 0;
+    padding-top: 0.1rem;
+  }
+
+  /* The whole name, however long. */
+  .ft-pv-title {
+    margin: 0.3rem 0 0.35rem;
+    font: 400 1.55rem/1.18 var(--ft-serif);
+    letter-spacing: -0.005em;
+    overflow-wrap: anywhere;
+  }
+
+  .ft-pane .ft-st {
+    font-size: 0.86rem;
+  }
+
+  .ft-pv-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.55rem;
+    margin-bottom: 1rem;
+    color: var(--ft-mut);
+    font-size: 0.84rem;
+  }
+
+  .ft-th-large {
+    width: 6.6rem;
+    font-size: 3rem;
+  }
+
+  .ft-th-ident.ft-th-large {
+    width: 5rem;
+    font-size: 1.3rem;
+  }
+
+  .ft-th-ident.ft-th-large img {
+    padding: 0.5rem;
+  }
+
+  /* Details in the pane have no rule or indent of their own. */
+  .ft-pane .ft-ex {
+    margin: 0;
+    border-left: 0;
+    border-top: 1px solid var(--ft-rule);
+    padding: 0.9rem 0 0;
+  }
+
+  .ft-acts-more {
+    font-size: 0.9rem;
+  }
+
+  .ft-acts-more .ft-act {
+    font-weight: 400;
+  }
+
+  /* The line the pane is showing, when focus is elsewhere. */
+  .ft-ln.ft-cur {
+    border-left-color: var(--ft-rule);
+    background: color-mix(in oklab, var(--ft-wash) 55%, transparent);
+  }
+
+  .ft-poster.ft-cur .ft-poster-art {
+    box-shadow: 0 0 0 0.14rem var(--ft-wash);
+  }
+
   /* The chips under the search line: the kind, then ways to narrow it. */
   .ft-filters {
     display: flex;

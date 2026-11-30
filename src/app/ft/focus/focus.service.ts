@@ -136,6 +136,14 @@ export class FocusService {
       if (sideways && targetZone && name === "side") {
         target = targetZone.querySelector<HTMLElement>('[aria-current="true"]') ?? outOfZone;
       }
+      // The preview pane is entered at its main action, and left for the line it shows.
+      if (sideways && targetZone && name === "pane") {
+        const play = this.byKey("play", targetZone) as HTMLButtonElement | undefined;
+        target = (play && !play.disabled ? play : undefined) ?? this.focusables(targetZone)[0] ?? outOfZone;
+      }
+      if (direction === "left" && zone?.dataset["zone"] === "pane") {
+        target = this.byKey(this.memory.get("list")) ?? outOfZone;
+      }
       // Rows of chips are entered at the chosen chip of the nearest row, else at its first chip.
       if (!sideways && targetZone && name === "filters") {
         const rows = Array.from(targetZone.children) as HTMLElement[];

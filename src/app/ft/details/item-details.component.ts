@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, input, signal, untracked } from "@angular/core";
-import { titleOf } from "../ui/describe";
+import { ItemAction, ItemActionsService } from "../actions/item-actions.service";
+import { PaneService } from "../pane/pane.service";
+import { feedName, tidyCase, titleOf } from "../ui/describe";
 import { LatestGuard } from "../../home/search-pipeline";
 import { MemoryService } from "../../memory.service";
 import { CatalogService } from "../data/catalog.service";
@@ -34,6 +36,8 @@ export class ItemDetailsComponent {
   private focus = inject(FocusService);
   private memory = inject(MemoryService);
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private actions = inject(ItemActionsService);
+  private paneService = inject(PaneService);
   private guard = new LatestGuard();
   private variantGuard = new LatestGuard();
 
@@ -41,6 +45,21 @@ export class ItemDetailsComponent {
   readonly opened = input.required<Item>();
   /** Focus key of that line, to return to on Close. */
   readonly lineKey = input.required<string>();
+  /** Listed because it was watched: removing it from the history is offered. */
+  readonly history = input(false);
+  /** Shown in the preview pane rather than under the line: no Close, and focus is not taken. */
+  readonly pane = input(false);
+  /**
+   * In the pane a series' episodes are asked from the provider only once
+   * the user goes for it; merely passing over a line must not do that.
+   */
+  readonly engaged = input(true);
+  protected readonly waiting = computed(() => this.isSeries() && !this.engaged());
+  protected readonly isLive = computed(() => kindOf(this.opened()) === "live");
+  /** What else can be done with it, as labelled buttons. */
+  protected readonly more = computed(() =>
+    this.actions.actionsFor(this.item(), this.lineKey(), { history: this.history() }).filter((action) => action.id !== "open" && action.id !== "favorite"),
+  );
 
   /** Other versions of the same title (quality, language); empty when there is only one. */
   protected readonly variants = signal<Item[]>([]);
@@ -66,13 +85,21 @@ export class ItemDetailsComponent {
   });
 
   constructor() {
+    // A series' seasons, when it is open in place, or gone for in the pane.
+    effect(() => {
+      const item = this.opened();
+      const wanted = this.engaged();
+      untracked(() => {
+        if (wanted && kindOf(item) === "series") this.loadSeasons(item);
+      });
+    });
     effect(() => {
       const item = this.opened();
       untracked(() => {
         this.variants.set([]);
         this.chosenId.set(item.id ?? null);
         this.loadVariants(item);
-        if (kindOf(item) === "series") this.loadSeasons(item);
+        if (this.pane()) return;
         // Focus moves into the panel: onto Play.
         requestAnimationFrame(() => {
           const element = this.host.nativeElement;
@@ -82,6 +109,15 @@ export class ItemDetailsComponent {
         });
       });
     });
+  }
+
+  protected run(action: ItemAction) {
+    Promise.resolve(action.run()).catch((e) => console.error(e));
+  }
+
+  /** In the pane: the user asked for the episodes. */
+  protected engage() {
+    this.paneService.engaged.set(true);
   }
 
   protected close() {
@@ -109,8 +145,16 @@ export class ItemDetailsComponent {
     if (kindOf(variant) === "series") this.loadSeasons(variant);
   }
 
+  /** A version by its language and quality; a feed of an event by what it carries. */
   protected variantLabel(variant: Item): string {
+    if (variant.event) return feedName(variant.event);
     return variant.variant_label?.trim() || "Standard";
+  }
+
+  /** The small print beside a feed: its slot and quality. */
+  protected variantNote(variant: Item): string {
+    if (!variant.event) return "";
+    return [tidyCase(variant.event.slot), ...(variant.quality ?? [])].filter(Boolean).join(" · ");
   }
 
   protected retry() {

@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, effect, inject, untracked, viewChild } from "@angular/core";
-import { Router, RouterOutlet } from "@angular/router";
+import { NavigationEnd, Router, RouterOutlet } from "@angular/router";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ErrorService } from "../../error.service";
 import { invoke } from "../../ipc";
@@ -16,6 +16,8 @@ import { SearchViewComponent } from "../search/search-view.component";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersComponent } from "../filters/filters.component";
 import { FiltersService } from "../filters/filters.service";
+import { PaneService } from "../pane/pane.service";
+import { PreviewPaneComponent } from "../pane/preview-pane.component";
 import { NowPlayingComponent } from "./now-playing.component";
 
 /** How long Enter is held before the action menu opens instead of the item. */
@@ -40,6 +42,7 @@ const ARROWS: Record<string, Direction> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FiltersComponent,
+    PreviewPaneComponent,
     RouterOutlet,
     SearchViewComponent,
     NowPlayingComponent,
@@ -64,6 +67,7 @@ export class ShellComponent implements OnDestroy {
   protected search = inject(SearchService);
   protected prefs = inject(ViewPrefsService);
   private filters = inject(FiltersService);
+  protected pane = inject(PaneService);
 
   private readonly box = viewChild.required<ElementRef<HTMLInputElement>>("q");
   private readonly scroller = viewChild.required<ElementRef<HTMLElement>>("scroller");
@@ -79,6 +83,18 @@ export class ShellComponent implements OnDestroy {
       this.search.setQuery(initial.query);
       this.search.scope.set(initial.kind);
     }
+    // The pane shows the best match while the user is still in the search line; a new list empties it.
+    effect(() => {
+      const active = this.search.active();
+      const top = this.search.result()?.top;
+      untracked(() => {
+        if (active && top && !this.pane.engaged()) this.pane.show(top, "t" + top.id);
+        else if (!active) this.pane.clear();
+      });
+    });
+    this.router.events.subscribe((event) => {
+      if (event instanceof NavigationEnd && !this.search.active()) this.pane.clear();
+    });
     // The address follows the search once it has settled, and forgets it when it ends.
     let wasActive = !!initial.query;
     effect(() => {
@@ -174,6 +190,12 @@ export class ShellComponent implements OnDestroy {
   back() {
     if (this.menu.state()) {
       this.menu.close();
+      return;
+    }
+    // From the preview pane back to the line it shows.
+    const shown = this.pane.shown();
+    if (shown && (document.activeElement as HTMLElement | null)?.closest('[data-zone="pane"]')) {
+      this.focus.focus(this.focus.byKey(shown.key));
       return;
     }
     const open = this.details.open();
