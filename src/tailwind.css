@@ -1311,6 +1311,43 @@ html.ft body[data-kbd] input[data-f]:focus {
     align-items: start;
   }
 
+  /* The action menu of an item: a short list of plain lines. */
+  .ft-menu {
+    min-width: 13rem;
+    max-width: min(20rem, calc(100vw - 1rem));
+    border: 1px solid var(--ft-rule);
+    border-radius: 0.2rem;
+    background: var(--ft-page);
+    padding: 0.35rem 0;
+    box-shadow: 0 0.7rem 1.8rem rgb(0 0 0 / 0.14);
+  }
+
+  .ft-menu-title {
+    padding: 0.35rem 0.9rem 0.3rem;
+    color: var(--ft-mut);
+    font-size: 0.7rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+
+  .ft-menu-item {
+    border-left: 0.14rem solid transparent;
+    border-radius: 0 !important;
+    padding: 0.42rem 0.9rem 0.42rem 0.76rem;
+    color: var(--ft-ink);
+  }
+
+  .ft-menu-item:hover,
+  body[data-kbd] .ft-menu-item:focus {
+    border-left-color: var(--ft-accent);
+    background: var(--ft-wash);
+    outline: 0;
+  }
+
+  .ft-menu-item-warn {
+    color: var(--ft-warn);
+  }
+
   /* The foot of the column: how to move, said once. */
   .ft-foot {
     display: flex;

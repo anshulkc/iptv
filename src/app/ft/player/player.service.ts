@@ -1,6 +1,9 @@
 import { Injectable, inject, signal } from "@angular/core";
 import { ErrorService } from "../../error.service";
-import { invoke } from "../../ipc";
+import { invoke, save } from "../../ipc";
+import { MemoryService } from "../../memory.service";
+import { RECORD_EXTENSION } from "../../models/extensions";
+import { getDateFormatted, sanitizeFileName } from "../../utils";
 import { Channel } from "../../models/channel";
 
 export interface NowPlaying {
@@ -20,6 +23,7 @@ export interface NowPlaying {
 @Injectable({ providedIn: "root" })
 export class PlayerService {
   private error = inject(ErrorService);
+  private memory = inject(MemoryService);
   private readonly current = signal<NowPlaying | null>(null);
   /** What is playing; set from the moment playback is requested. */
   readonly nowPlaying = this.current.asReadonly();
@@ -28,19 +32,42 @@ export class PlayerService {
    * @param detail extra text for the bar
    * @param title shown instead of the channel's own name (a series title for an episode)
    */
-  async play(channel: Channel, detail?: string, title?: string): Promise<void> {
-    const entry: NowPlaying = { channel, detail, title };
+  async play(channel: Channel, detail?: string, title?: string, recordPath?: string | true): Promise<void> {
+    const entry: NowPlaying = { channel, detail, title, recording: !!recordPath };
     this.current.set(entry);
     // Recorded as playback starts: `play` only resolves when the player closes.
     invoke("add_last_watched", { id: channel.id }).catch((e) => console.error(e));
     try {
-      await invoke("play", { channel, record: false, recordPath: undefined });
+      await invoke("play", {
+        channel,
+        record: !!recordPath,
+        recordPath: typeof recordPath === "string" ? recordPath : undefined,
+      });
     } catch (e) {
       this.error.handleError(e, `Could not play "${channel.name}"`);
     } finally {
       // A later play() may have replaced this one already.
       if (this.current() === entry) this.current.set(null);
     }
+  }
+
+  /**
+   * Plays a live channel and writes it to a file at the same time. Asks
+   * where to save when the settings say so; otherwise the recording folder
+   * is used.
+   */
+  async record(channel: Channel): Promise<void> {
+    let path: string | true = true;
+    if (this.memory.IsContainer || this.memory.AlwaysAskSave) {
+      const chosen = await save({
+        canCreateDirectories: true,
+        title: "Select where to save recording",
+        defaultPath: `${sanitizeFileName(channel.name ?? "recording")}_${getDateFormatted()}${RECORD_EXTENSION}`,
+      });
+      if (!chosen) return;
+      path = chosen;
+    }
+    return this.play(channel, undefined, undefined, path);
   }
 
   async stop(): Promise<void> {

@@ -26,7 +26,7 @@ import { ItemAction, ItemActionsService } from "./item-actions.service";
       >
         <div class="ft-menu-title">{{ name() }}</div>
         @for (action of actions(); track action.id) {
-          <button type="button" role="menuitem" data-f [attr.data-k]="'act-' + action.id" class="ft-menu-item" (click)="run(action)">
+          <button type="button" role="menuitem" data-f [attr.data-k]="'act-' + action.id" class="ft-menu-item" [class.ft-menu-item-warn]="action.warn" (click)="run(action)">
             {{ action.label }}
           </button>
         }

@@ -5,10 +5,13 @@ import { ToastService } from "../../toast/toast.service";
 import { ActivationService } from "../activation.service";
 import { FavoritesService } from "../data/favorites.service";
 import { Item, kindOf } from "../models";
+import { PlayerService } from "../player/player.service";
 
 export interface ItemAction {
   id: string;
   label: string;
+  /** Drawn in the warning colour: it removes or hides something. */
+  warn?: boolean;
   run: () => void | Promise<void>;
 }
 
@@ -23,6 +26,7 @@ export class ItemActionsService {
   private favorites = inject(FavoritesService);
   private toast = inject(ToastService);
   private error = inject(ErrorService);
+  private player = inject(PlayerService);
 
   /** @param key focus key of the item's line, where panels expand */
   actionsFor(item: Item, key: string | null): ItemAction[] {
@@ -47,6 +51,9 @@ export class ItemActionsService {
         run: () => this.favorites.toggle(item),
       },
     ];
+    if (kind === "live") {
+      actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
+    }
     // A series has no address of its own; its episodes do.
     if (kind !== "series" && item.url) {
       actions.push({ id: "copy-url", label: "Copy stream address", run: () => this.copyUrl(item) });
