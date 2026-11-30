@@ -133,7 +133,7 @@ import {
         <p class="ft-err" role="alert">The channel was not saved: {{ failure() }}</p>
       }
       <div class="ft-acts ft-acts-end">
-        <button type="submit" data-f [attr.data-k]="id + 'save'" class="ft-act ft-act-pri" [disabled]="busy()">{{ busy() ? "Saving…" : "Save" }}</button>
+        <button type="submit" data-f [attr.data-k]="id + 'save'" class="ft-act ft-act-pri" [attr.aria-disabled]="busy() ? true : null">{{ busy() ? "Saving…" : "Save" }}</button>
         <button type="button" data-f [attr.data-k]="id + 'cancel'" class="ft-act" (click)="cancelled.emit()">Cancel</button>
       </div>
     </form>

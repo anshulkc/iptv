@@ -86,7 +86,7 @@ export class EditChannelPanelComponent {
       <p class="ft-err" role="alert">It was not deleted: {{ failure() }}</p>
     }
     <div class="ft-acts">
-      <button type="button" data-f data-k="dc-yes" class="ft-act ft-act-warn" [disabled]="busy()" (click)="remove()">{{ busy() ? "Deleting…" : "Delete" }}</button>
+      <button type="button" data-f data-k="dc-yes" class="ft-act ft-act-warn" [attr.aria-disabled]="busy() ? true : null" (click)="remove()">{{ busy() ? "Deleting…" : "Delete" }}</button>
       <button type="button" data-f data-k="dc-no" class="ft-act" (click)="close()">Cancel</button>
     </div>
   `,
