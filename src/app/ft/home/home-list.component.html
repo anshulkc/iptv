@@ -16,6 +16,19 @@
   }
 }
 
+@if (downloads.active()) {
+  <ft-group label="Downloads">
+    @for (download of downloads.downloads(); track download.id) {
+      <div class="ft-ln ft-ln-static">
+        <span class="ft-tt">{{ download.name }}</span>
+        <span class="ft-mm" role="status">{{ download.progress }}%</span>
+        <button type="button" data-f [attr.data-k]="'dl' + download.id" class="ft-act" (click)="downloads.cancel(download.id)">Cancel</button>
+        <span class="ft-progress" [style.width.%]="download.progress" aria-hidden="true"></span>
+      </div>
+    }
+  </ft-group>
+}
+
 <ft-group label="Everything else">
   @for (kind of kinds; track kind) {
     <button ftNav [k]="'br' + kind" [meta]="count(kind)" (click)="browse(kind)">Browse {{ words[kind] }} by category</button>

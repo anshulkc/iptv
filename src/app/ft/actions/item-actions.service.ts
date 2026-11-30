@@ -3,8 +3,9 @@ import { ErrorService } from "../../error.service";
 import { writeText } from "../../ipc";
 import { ToastService } from "../../toast/toast.service";
 import { ActivationService } from "../activation.service";
+import { DownloadsService } from "../data/downloads.service";
 import { FavoritesService } from "../data/favorites.service";
-import { Item, kindOf } from "../models";
+import { Item, displayName, kindOf } from "../models";
 import { PlayerService } from "../player/player.service";
 
 export interface ItemAction {
@@ -27,6 +28,7 @@ export class ItemActionsService {
   private toast = inject(ToastService);
   private error = inject(ErrorService);
   private player = inject(PlayerService);
+  private downloads = inject(DownloadsService);
 
   /** @param key focus key of the item's line, where panels expand */
   actionsFor(item: Item, key: string | null): ItemAction[] {
@@ -53,6 +55,14 @@ export class ItemActionsService {
     ];
     if (kind === "live") {
       actions.push({ id: "record", label: "Record", run: () => this.player.record(item) });
+    }
+    if (kind === "movie" && item.id != null && item.url) {
+      const id = String(item.id);
+      if (this.downloads.isDownloading(id)) {
+        actions.push({ id: "cancel-download", label: "Cancel download", run: () => this.downloads.cancel(id) });
+      } else {
+        actions.push({ id: "download", label: "Download", run: () => this.downloads.start(id, displayName(item), item) });
+      }
     }
     // A series has no address of its own; its episodes do.
     if (kind !== "series" && item.url) {

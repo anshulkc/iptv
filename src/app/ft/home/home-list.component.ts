@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from "@angular/core";
 import { Router } from "@angular/router";
 import { CatalogService } from "../data/catalog.service";
+import { DownloadsService } from "../data/downloads.service";
 import { FT_OPTIONS } from "../ft-options";
 import { HomeRow, Item, KIND_WORD, MEDIA_KINDS, MediaKind } from "../models";
 import { PlayerService } from "../player/player.service";
@@ -31,6 +32,7 @@ type State = { status: "loading" } | { status: "error" } | { status: "ready"; ro
 export class HomeListComponent {
   private catalog = inject(CatalogService);
   private player = inject(PlayerService);
+  protected downloads = inject(DownloadsService);
   private router = inject(Router);
 
   protected readonly state = signal<State>({ status: "loading" });

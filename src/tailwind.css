@@ -976,6 +976,32 @@ html.ft body[data-kbd] input[data-f]:focus {
     outline: 0;
   }
 
+  /* A line that is not itself a control (a download in progress). */
+  .ft-ln-static {
+    position: relative;
+  }
+
+  .ft-ln-static:hover {
+    background: none;
+  }
+
+  .ft-ln-static .ft-act {
+    flex: none;
+    font-size: 0.8rem;
+    font-weight: 400;
+  }
+
+  /* How far along it is: a thin accent rule growing under the line. */
+  .ft-progress {
+    position: absolute;
+    bottom: 0;
+    left: 0.6rem;
+    max-width: calc(100% - 1.2rem);
+    height: 1px;
+    background: var(--ft-accent);
+    box-shadow: 0 1px 0 var(--ft-accent);
+  }
+
   /* A line that leads somewhere rather than naming an item. */
   .ft-ln-more .ft-tt {
     color: var(--ft-mut);
