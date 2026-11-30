@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, Row, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 
+use crate::event_slot::{self, EventState};
 use crate::search_text::{self, NameParts, SearchQuery};
 use crate::sql::{self, ChannelMatch};
 use crate::types::Channel;
@@ -37,17 +38,100 @@ pub struct Item {
     /// Prefix, quality and tags in one string (`EN · 4K · MULTI-SUB`), for a
     /// version picker.
     pub variant_label: String,
-    /// Visible forms of this title (quality / language versions), this row
-    /// included. 1 when it has no variants.
+    /// Visible forms of this title (quality / language versions, or the
+    /// feeds of one event), this row included. 1 when it has no variants.
     pub variant_count: u32,
+    /// Set for live event slots: what the slot carries and when. For these
+    /// rows `title` is the event title and `variant_label` names the feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventInfo>,
+    /// True for a permanent live channel (always on air), as opposed to an
+    /// event slot. Lets a result list tell `NBA TEAMS - GOLDEN STATE
+    /// WARRIORS` from tonight's Warriors game.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub always_on: bool,
 }
 
+/// The event a live event slot carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventInfo {
+    /// The slot, without country prefix: `NBA GAME 09`. May be empty.
+    pub slot: String,
+    /// `GOLDEN STATE WARRIORS @ LA CLIPPERS`; empty for an empty slot.
+    pub title: String,
+    /// Which feed this is (`LA CLIPPERS IN-ARENA`, `Home`, `ESPAÑOL`);
+    /// absent for the main feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Start in unix seconds. Names carry no year, so it is the occurrence
+    /// nearest to the last import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<i64>,
+    /// ESTIMATED end of the live window (unix seconds): names never say how
+    /// long an event lasts, so this is the start plus a default per kind of
+    /// event (4 h; 6 h fight cards; 8 h day-long sports). `state` turns from
+    /// `live` to `ended` here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at_estimate: Option<i64>,
+    /// True when the name gave a time but no date; the date was taken as
+    /// the one nearest to the last import.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub date_inferred: bool,
+    /// Where the event is relative to the clock when the request was served.
+    pub state: EventState,
+}
+
+/// Stored event times of a row: start and estimated end (unix seconds).
+type EventTimes = (Option<i64>, Option<i64>);
+
 impl Item {
-    fn from_channel(channel: Channel, variant_count: u32) -> Self {
-        let parts = search_text::name_parts(&channel.name);
+    fn from_channel(channel: Channel, variant_count: u32, stored: EventTimes) -> Self {
+        let mut parts = search_text::name_parts(&channel.name);
+        let mut variant_label = parts.label();
+        let slot = (channel.media_type == 0 && channel.series_id.is_none())
+            .then(|| event_slot::parse(&channel.name))
+            .flatten();
+        let event = slot.map(|slot| {
+            let now = sql::now_unix();
+            // Normally stored at import; computed here for rows that predate
+            // the columns.
+            let starts_at = stored.0.or_else(|| slot.time?.to_unix_near(now));
+            let ends_at_estimate = stored.1.or_else(|| {
+                Some(starts_at? + event_slot::live_window_secs(&slot.slot, &slot.title))
+            });
+            let state = if slot.is_empty() {
+                EventState::Empty
+            } else {
+                event_slot::state_at(now, starts_at, ends_at_estimate)
+            };
+            parts.title = if slot.title.is_empty() {
+                slot.slot.clone()
+            } else {
+                slot.title.clone()
+            };
+            variant_label = match &slot.note {
+                Some(note) if !slot.slot.is_empty() => format!("{} · {note}", slot.slot),
+                Some(note) => note.clone(),
+                None => slot.slot.clone(),
+            };
+            EventInfo {
+                date_inferred: slot.time.is_some_and(|time| time.date.is_none()),
+                starts_at: starts_at.filter(|_| !slot.is_empty()),
+                ends_at_estimate: ends_at_estimate.filter(|_| !slot.is_empty()),
+                slot: slot.slot,
+                title: slot.title,
+                note: slot.note,
+                state,
+            }
+        });
         Item {
-            variant_label: parts.label(),
+            always_on: event.is_none()
+                && channel.media_type == 0
+                && channel.series_id.is_none()
+                && search_text::row_kind(&channel.name) == search_text::ROW_KIND_NORMAL,
+            variant_label,
             variant_count: variant_count.max(1),
+            event,
             channel,
             parts,
         }
@@ -55,13 +139,207 @@ impl Item {
 
     fn from_row(row: &Row) -> rusqlite::Result<Self> {
         let variant_count = row.get::<_, Option<u32>>("variant_count")?.unwrap_or(1);
-        Ok(Item::from_channel(sql::row_to_channel(row)?, variant_count))
+        let stored = (row.get("event_start")?, row.get("event_end_estimate")?);
+        Ok(Item::from_channel(
+            sql::row_to_channel(row)?,
+            variant_count,
+            stored,
+        ))
     }
 }
 
 /// Window partition that puts the forms of one title together; rows without
 /// a variant key stay on their own.
 const VARIANT_PARTITION: &str = "source_id, media_type, COALESCE(variant_key, 'id:' || id)";
+
+/// Event states a result can be narrowed to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventStateFilter {
+    Live,
+    Upcoming,
+    Ended,
+    /// Empty slots (`NBA GAME 11 :`, `NO EVENT`).
+    Empty,
+}
+
+/// Optional narrowing of a result, shared by `search_grouped` and `browse`.
+/// A row must pass every filter that is given; inside one filter any of the
+/// listed values is enough.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ItemFilters {
+    /// Country / language tags as in `Item.prefix` (`US`, `EN`), any case.
+    #[serde(default)]
+    pub prefixes: Vec<String>,
+    /// Quality markers as in `Item.quality` (`4K`, `FHD`), any case. Matched
+    /// as a word anywhere in the name.
+    #[serde(default)]
+    pub quality: Vec<String>,
+    /// Only event slots in one of these states (by the clock right now).
+    #[serde(default)]
+    pub event_states: Vec<EventStateFilter>,
+}
+
+impl ItemFilters {
+    fn is_empty(&self) -> bool {
+        self.prefixes.is_empty() && self.quality.is_empty() && self.event_states.is_empty()
+    }
+
+    /// WHERE terms (to AND with the rest) and the values to bind to them.
+    fn conditions(&self) -> (Vec<String>, Vec<Value>) {
+        let mut conditions = Vec::new();
+        let mut values = Vec::new();
+        if !self.prefixes.is_empty() {
+            conditions.push(format!(
+                "prefix IN ({})",
+                sql::generate_placeholders(self.prefixes.len())
+            ));
+            values.extend(
+                self.prefixes
+                    .iter()
+                    .map(|prefix| Value::Text(prefix.trim().to_uppercase())),
+            );
+        }
+        let quality: Vec<String> = self
+            .quality
+            .iter()
+            .map(|token| search_text::fold(token))
+            .filter(|token| !token.is_empty())
+            .collect();
+        if !quality.is_empty() || !self.quality.is_empty() {
+            let terms = vec!["(' ' || search_name || ' ') LIKE '% ' || ? || ' %'"; quality.len()];
+            conditions.push(if terms.is_empty() {
+                "0".to_string()
+            } else {
+                format!("({})", terms.join(" OR "))
+            });
+            values.extend(quality.into_iter().map(Value::Text));
+        }
+        if !self.event_states.is_empty() {
+            let now = sql::now_unix();
+            let mut terms = Vec::new();
+            for state in &self.event_states {
+                match state {
+                    EventStateFilter::Live => {
+                        terms.push("(event_start IS NOT NULL AND event_start <= ? AND ? < event_end_estimate)");
+                        values.extend([Value::Integer(now), Value::Integer(now)]);
+                    }
+                    EventStateFilter::Upcoming => {
+                        terms.push("(event_start > ?)");
+                        values.push(Value::Integer(now));
+                    }
+                    EventStateFilter::Ended => {
+                        terms.push("(event_start IS NOT NULL AND event_end_estimate <= ?)");
+                        values.push(Value::Integer(now));
+                    }
+                    EventStateFilter::Empty => terms.push("(media_type = 0 AND row_kind = 1)"),
+                }
+            }
+            conditions.push(format!("({})", terms.join(" OR ")));
+        }
+        (conditions, values)
+    }
+}
+
+/// How many of the top values of each facet are returned.
+const FACET_LIMIT: usize = 15;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PrefixFacet {
+    pub prefix: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CategoryFacet {
+    pub id: i64,
+    pub name: String,
+    pub count: u64,
+}
+
+/// What a result can be narrowed by, for filter chips. Counts are rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct Facets {
+    /// The most frequent country / language prefixes, largest first.
+    pub prefixes: Vec<PrefixFacet>,
+    /// The categories holding the most rows, largest first.
+    pub categories: Vec<CategoryFacet>,
+    /// Whether any row is marked 4K / UHD.
+    pub has_4k: bool,
+}
+
+/// Facets of the rows selected by `where_sql` (with `values` bound to it).
+fn facets(
+    conn: &Connection,
+    index_hint: &str,
+    where_sql: &str,
+    values: &[Value],
+) -> Result<Facets> {
+    let prefixes = conn
+        .prepare_cached(&format!(
+            "SELECT prefix, COUNT(*) AS n
+             FROM channels {index_hint}
+             WHERE {where_sql} AND prefix IS NOT NULL
+             GROUP BY prefix
+             ORDER BY n DESC, prefix LIMIT {FACET_LIMIT}"
+        ))?
+        .query_map(params_from_iter(values.iter()), |row| {
+            Ok(PrefixFacet {
+                prefix: row.get(0)?,
+                count: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut categories = conn
+        .prepare_cached(&format!(
+            "SELECT group_id, COUNT(*) AS n
+             FROM channels {index_hint}
+             WHERE {where_sql} AND group_id IS NOT NULL
+             GROUP BY group_id
+             ORDER BY n DESC, group_id LIMIT {FACET_LIMIT}"
+        ))?
+        .query_map(params_from_iter(values.iter()), |row| {
+            Ok(CategoryFacet {
+                id: row.get(0)?,
+                name: String::new(),
+                count: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !categories.is_empty() {
+        let ids: Vec<i64> = categories.iter().map(|c| c.id).collect();
+        let names = conn
+            .prepare_cached(&format!(
+                "SELECT id, name FROM groups WHERE id IN ({})",
+                sql::generate_placeholders(ids.len())
+            ))?
+            .query_map(params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        for category in &mut categories {
+            category.name = names
+                .get(&category.id)
+                .cloned()
+                .flatten()
+                .unwrap_or_default();
+        }
+    }
+    let has_4k = conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS(
+               SELECT 1 FROM channels {index_hint}
+               WHERE {where_sql}
+               AND ((' ' || search_name || ' ') LIKE '% 4k %'
+                    OR (' ' || search_name || ' ') LIKE '% uhd %'))"
+        ))?
+        .query_row(params_from_iter(values.iter()), |row| row.get(0))?;
+    Ok(Facets {
+        prefixes,
+        categories,
+        has_4k,
+    })
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupedSearchRequest {
@@ -77,6 +355,12 @@ pub struct GroupedSearchRequest {
     /// into the best-ranked one (see `variant_count`, `get_variants`).
     #[serde(default)]
     pub collapse_variants: bool,
+    /// Narrow the matches (`prefixes`, `quality`, `event_states`).
+    #[serde(flatten)]
+    pub filters: ItemFilters,
+    /// Also return `facets` for filter chips (extra queries; off by default).
+    #[serde(default)]
+    pub include_facets: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,6 +420,10 @@ pub struct GroupedSearchResult {
     /// has no match.
     pub groups: Vec<MediaGroup>,
     pub categories: Vec<CategoryHit>,
+    /// With `include_facets`: what the matches (of the scope, before the
+    /// `prefixes` / `quality` / `event_states` filters) can be narrowed by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facets: Option<Facets>,
 }
 
 fn scope_media_types(scope: Option<u8>) -> Result<Vec<u8>> {
@@ -175,6 +463,7 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
             })
             .collect(),
         categories: Vec::new(),
+        facets: None,
     };
     if input.is_empty() || request.source_ids.is_empty() {
         result.index_ready = !sql::search_index_is_dirty(&conn)?;
@@ -206,6 +495,25 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
         Some(rank) => format!("{rank}, id"),
         None => "id".to_string(),
     };
+    // The matches of the scope; the optional filters narrow them further.
+    let base_where = format!(
+        "({}) AND media_type IN ({}) AND source_id IN ({}) AND {LISTABLE}",
+        matcher.where_sql(),
+        sql::generate_placeholders(media_types.len()),
+        sql::generate_placeholders(request.source_ids.len()),
+    );
+    let mut base_values = matcher.where_values();
+    base_values.extend(int_values(&media_types));
+    base_values.extend(int_values(&request.source_ids));
+    let (filter_conditions, filter_values) = request.filters.conditions();
+    if request.include_facets {
+        result.facets = Some(facets(
+            &conn,
+            matcher.index_hint(),
+            &base_where,
+            &base_values,
+        )?);
+    }
     let statement = format!(
         r#"
         SELECT c.*, t.pos, t.group_total
@@ -219,10 +527,8 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
                     SELECT id, source_id, media_type, variant_key,
                            ROW_NUMBER() OVER (ORDER BY {rank}) AS pos
                     FROM channels {hint}
-                    WHERE ({matches})
-                    AND media_type IN ({media_types})
-                    AND source_id IN ({sources})
-                    AND {LISTABLE}
+                    WHERE {base_where}
+                    {narrowed}
                 )
             )
             {variant_filter}
@@ -230,9 +536,11 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
         JOIN channels c ON c.id = t.id
         WHERE t.rn <= ?
         ORDER BY c.media_type, t.rn"#,
-        matches = matcher.where_sql(),
-        media_types = sql::generate_placeholders(media_types.len()),
-        sources = sql::generate_placeholders(request.source_ids.len()),
+        narrowed = filter_conditions
+            .iter()
+            .map(|condition| format!("AND {condition}"))
+            .collect::<Vec<_>>()
+            .join("\n                    "),
         hint = matcher.index_hint(),
         variant_rank = if request.collapse_variants {
             // The best-ranked form of each title stands for it.
@@ -247,9 +555,8 @@ pub fn search_grouped(request: GroupedSearchRequest) -> Result<GroupedSearchResu
         },
     );
     let mut params = matcher.rank_order_values();
-    params.extend(matcher.where_values());
-    params.extend(int_values(&media_types));
-    params.extend(int_values(&request.source_ids));
+    params.extend(base_values.iter().cloned());
+    params.extend(filter_values);
     params.push(Value::Integer(limit.into()));
 
     let mut best_pos = i64::MAX;
@@ -342,6 +649,12 @@ pub struct BrowseRequest {
     /// exact rows the user marked or watched.
     #[serde(default)]
     pub collapse_variants: bool,
+    /// Narrow the listing (`prefixes`, `quality`, `event_states`).
+    #[serde(flatten)]
+    pub filters: ItemFilters,
+    /// Also return `facets` for filter chips (extra queries; off by default).
+    #[serde(default)]
+    pub include_facets: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -355,6 +668,10 @@ pub struct BrowsePage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corrected_from: Option<String>,
     pub items: Vec<Item>,
+    /// With `include_facets`: what the listing (before the `group_id`,
+    /// `prefixes`, `quality` and `event_states` filters) can be narrowed by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facets: Option<Facets>,
 }
 
 /// The pieces of one listing statement.
@@ -485,6 +802,15 @@ impl Listing {
     }
 }
 
+/// The request without the filters a facet list is offered for.
+fn unfiltered(request: &BrowseRequest) -> BrowseRequest {
+    BrowseRequest {
+        group_id: None,
+        filters: ItemFilters::default(),
+        ..request.clone()
+    }
+}
+
 fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
     if request.media_types.is_empty()
         || request
@@ -526,10 +852,14 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
                 }
             } else {
                 listing.covering = true;
-                if collapse {
+                if collapse && request.filters.is_empty() {
                     // Whole media type: the precomputed representative, which
                     // the browse indexes cover.
                     listing.conditions.push("variant_rep = 1".to_string());
+                } else if collapse {
+                    // Filtered: the representative may have been filtered
+                    // out, so fold what is left at query time.
+                    listing.collapse = Some(Collapse::FirstById);
                 }
                 listing.index_hint = if by_name {
                     "INDEXED BY index_channels_browse_name"
@@ -567,6 +897,9 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
         listing.conditions.push("group_id = ?".to_string());
         listing.values.push(Value::Integer(group_id));
     }
+    let (filter_conditions, filter_values) = request.filters.conditions();
+    listing.conditions.extend(filter_conditions);
+    listing.values.extend(filter_values);
 
     let query = request.query.as_deref().unwrap_or_default().trim();
     if !query.is_empty() {
@@ -621,6 +954,7 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
             offset: request.offset,
             corrected_from: None,
             items: Vec::new(),
+            facets: None,
         });
     }
     let mut conn = sql::get_conn()?;
@@ -630,11 +964,27 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
         true => Some(listing.total(&conn)?),
         false => None,
     };
+    let facets = match request.include_facets {
+        true => {
+            let base = match request.group_id.is_some() || !request.filters.is_empty() {
+                true => self::listing(&mut conn, &unfiltered(&request))?,
+                false => self::listing(&mut conn, &request)?,
+            };
+            Some(facets(
+                &conn,
+                base.index_hint,
+                &base.where_sql(),
+                &base.values,
+            )?)
+        }
+        false => None,
+    };
     Ok(BrowsePage {
         total,
         offset: request.offset,
         corrected_from: listing.corrected_from,
         items,
+        facets,
     })
 }
 
@@ -813,19 +1163,25 @@ pub fn get_home_rows() -> Result<Vec<HomeRowItems>> {
         .iter()
         .flat_map(|row| row.channels.iter().filter_map(|channel| channel.id))
         .collect();
-    let mut counts: HashMap<i64, u32> = HashMap::new();
+    let mut counts: HashMap<i64, (u32, EventTimes)> = HashMap::new();
     if !ids.is_empty() {
         let conn = sql::get_conn()?;
         // Chunked: a statement takes a limited number of parameters.
         for chunk in ids.chunks(500) {
             let statement = format!(
-                "SELECT id, variant_count FROM channels WHERE id IN ({})",
+                "SELECT id, variant_count, event_start, event_end_estimate FROM channels WHERE id IN ({})",
                 sql::generate_placeholders(chunk.len())
             );
             let mut stmt = conn.prepare(&statement)?;
             let mut found = stmt.query(params_from_iter(chunk.iter()))?;
             while let Some(row) = found.next()? {
-                counts.insert(row.get(0)?, row.get::<_, Option<u32>>(1)?.unwrap_or(1));
+                counts.insert(
+                    row.get(0)?,
+                    (
+                        row.get::<_, Option<u32>>(1)?.unwrap_or(1),
+                        (row.get(2)?, row.get(3)?),
+                    ),
+                );
             }
         }
     }
@@ -840,16 +1196,252 @@ pub fn get_home_rows() -> Result<Vec<HomeRowItems>> {
                 .channels
                 .into_iter()
                 .map(|channel| {
-                    let count = channel
+                    let (count, stored) = channel
                         .id
                         .and_then(|id| counts.get(&id).copied())
-                        .unwrap_or(1);
-                    Item::from_channel(channel, count)
+                        .unwrap_or((1, (None, None)));
+                    Item::from_channel(channel, count, stored)
                 })
                 .collect(),
             progress: row.progress,
         })
         .collect())
+}
+
+fn default_event_states() -> Vec<EventStateFilter> {
+    vec![EventStateFilter::Live, EventStateFilter::Upcoming]
+}
+
+/// Upcoming events are listed when they start within this many hours,
+/// unless the request says otherwise.
+const DEFAULT_UPCOMING_HOURS: u32 = 12;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EventsRequest {
+    pub source_ids: Vec<i64>,
+    /// `live` and / or `upcoming` (default: both).
+    #[serde(default = "default_event_states")]
+    pub states: Vec<EventStateFilter>,
+    /// How far ahead upcoming events are listed, in hours (default 12).
+    #[serde(default)]
+    pub upcoming_hours: Option<u32>,
+    /// Only events of this slot family, as named in `families` (`NBA GAME`),
+    /// any case.
+    #[serde(default)]
+    pub family: Option<String>,
+    /// Only events in this category.
+    #[serde(default)]
+    pub group_id: Option<i64>,
+    /// Only these country prefixes (`US`, `CA`), any case.
+    #[serde(default)]
+    pub prefixes: Vec<String>,
+    #[serde(default)]
+    pub offset: u64,
+    /// Events to return (default 60, at most 200).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// One item per event, standing for all its feeds (default true).
+    #[serde(default = "default_true")]
+    pub collapse_variants: bool,
+}
+
+/// A slot family with events in the listing, for chips like `NBA GAME · 6
+/// live`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventFamily {
+    /// The slot label without its number, as the provider writes it:
+    /// `NBA GAME`, `UFC`, `ESPN+`.
+    pub name: String,
+    pub live: u64,
+    pub upcoming: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EventsPage {
+    /// Events (or, uncollapsed, feeds) in the whole listing.
+    pub total: u64,
+    pub offset: u64,
+    pub items: Vec<Item>,
+    /// Every slot family in the listing before the `family` filter, busiest
+    /// first. Counts follow `collapse_variants` (events or feeds).
+    pub families: Vec<EventFamily>,
+}
+
+/// The slot label without its number and quality, in the provider's
+/// spelling: `NBA GAME 09` -> `NBA GAME`.
+fn family_name(slot: &str) -> String {
+    slot.split_whitespace()
+        .filter(|word| !word.chars().all(|c| c.is_ascii_digit()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What is on now and what starts soon, across all event slots: live events
+/// first, the most recently started on top (most of it is still to come),
+/// then upcoming events by start time. Empty slots, ended events and
+/// permanent channels are never listed.
+pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
+    struct Candidate {
+        id: i64,
+        key: Option<String>,
+        start: i64,
+        feed: i64,
+        live: bool,
+        family: String,
+    }
+    let limit = request
+        .limit
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+        .clamp(1, MAX_LIMIT) as usize;
+    let mut page = EventsPage {
+        total: 0,
+        offset: request.offset,
+        items: Vec::new(),
+        families: Vec::new(),
+    };
+    let want_live = request.states.contains(&EventStateFilter::Live);
+    let want_upcoming = request.states.contains(&EventStateFilter::Upcoming);
+    if request
+        .states
+        .iter()
+        .any(|state| !matches!(state, EventStateFilter::Live | EventStateFilter::Upcoming))
+    {
+        bail!("list_events lists live and upcoming events only");
+    }
+    if request.source_ids.is_empty() || !(want_live || want_upcoming) {
+        return Ok(page);
+    }
+    let now = sql::now_unix();
+    let horizon = now + i64::from(request.upcoming_hours.unwrap_or(DEFAULT_UPCOMING_HOURS)) * 3600;
+    let conn = sql::get_conn()?;
+
+    // Every candidate feed, narrow columns only; the few hundred rows are
+    // grouped, counted and paged here rather than in SQL because the slot
+    // family is derived from the name.
+    let prefix_filter = ItemFilters {
+        prefixes: request.prefixes.clone(),
+        ..ItemFilters::default()
+    };
+    let (mut conditions, mut values) = prefix_filter.conditions();
+    conditions.push(LISTABLE.to_string());
+    conditions.push("media_type = 0".to_string());
+    conditions.push(format!(
+        "source_id IN ({})",
+        sql::generate_placeholders(request.source_ids.len())
+    ));
+    values.extend(int_values(&request.source_ids));
+    conditions
+        .push("event_start IS NOT NULL AND event_end_estimate > ? AND event_start < ?".to_string());
+    values.extend([Value::Integer(now), Value::Integer(horizon)]);
+    if let Some(group_id) = request.group_id {
+        conditions.push("group_id = ?".to_string());
+        values.push(Value::Integer(group_id));
+    }
+    let statement = format!(
+        "SELECT id, name, variant_key, event_start, event_feed
+         FROM channels INDEXED BY index_channels_event_start
+         WHERE {}",
+        conditions.join(" AND ")
+    );
+    let mut candidates: Vec<Candidate> = Vec::new();
+    {
+        let mut stmt = conn.prepare_cached(&statement)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let start: i64 = row.get(3)?;
+            let live = start <= now;
+            if (live && !want_live) || (!live && !want_upcoming) {
+                continue;
+            }
+            let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+            let family = event_slot::parse(&name)
+                .map(|event| family_name(&event.slot))
+                .unwrap_or_default();
+            candidates.push(Candidate {
+                id: row.get(0)?,
+                key: row.get(2)?,
+                start,
+                feed: row.get(4)?,
+                live,
+                family,
+            });
+        }
+    }
+    // Live: most recently started first. Upcoming: soonest first. Inside one
+    // event the main feed leads, so it is the one kept when collapsing.
+    candidates.sort_by_key(|c| {
+        (
+            !c.live,
+            if c.live { -c.start } else { c.start },
+            c.key.clone(),
+            c.feed,
+            c.id,
+        )
+    });
+    if request.collapse_variants {
+        let mut seen = std::collections::HashSet::new();
+        candidates.retain(|c| match &c.key {
+            Some(key) => seen.insert(key.clone()),
+            None => true,
+        });
+    }
+    let mut families: Vec<EventFamily> = Vec::new();
+    for candidate in candidates.iter().filter(|c| !c.family.is_empty()) {
+        let at = match families.iter().position(|f| f.name == candidate.family) {
+            Some(at) => at,
+            None => {
+                families.push(EventFamily {
+                    name: candidate.family.clone(),
+                    live: 0,
+                    upcoming: 0,
+                });
+                families.len() - 1
+            }
+        };
+        if candidate.live {
+            families[at].live += 1;
+        } else {
+            families[at].upcoming += 1;
+        }
+    }
+    families.sort_by(|a, b| {
+        (
+            std::cmp::Reverse(a.live),
+            std::cmp::Reverse(a.upcoming),
+            &a.name,
+        )
+            .cmp(&(
+                std::cmp::Reverse(b.live),
+                std::cmp::Reverse(b.upcoming),
+                &b.name,
+            ))
+    });
+    page.families = families;
+    if let Some(family) = request.family.as_deref() {
+        let wanted = search_text::fold(family);
+        candidates.retain(|c| search_text::fold(&c.family) == wanted);
+    }
+    page.total = candidates.len() as u64;
+
+    let ids: Vec<i64> = candidates
+        .iter()
+        .skip(usize::try_from(request.offset).unwrap_or(usize::MAX))
+        .take(limit)
+        .map(|c| c.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(page);
+    }
+    let mut by_id: HashMap<i64, Item> = conn
+        .prepare_cached(&format!(
+            "SELECT * FROM channels WHERE id IN ({})",
+            sql::generate_placeholders(ids.len())
+        ))?
+        .query_map(params_from_iter(ids.iter()), Item::from_row)?
+        .map(|item| item.map(|item| (item.channel.id.unwrap_or_default(), item)))
+        .collect::<rusqlite::Result<_>>()?;
+    page.items = ids.iter().filter_map(|id| by_id.remove(id)).collect();
+    Ok(page)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1006,6 +1598,8 @@ mod test_browse {
             scope: None,
             limit: None,
             collapse_variants: false,
+            filters: ItemFilters::default(),
+            include_facets: false,
         }
     }
 
@@ -1327,6 +1921,8 @@ mod test_browse {
                 scope: None,
                 limit: None,
                 collapse_variants: false,
+                filters: ItemFilters::default(),
+                include_facets: false,
             };
             let collapsed_request = GroupedSearchRequest {
                 collapse_variants: true,
@@ -1364,6 +1960,8 @@ mod test_browse {
             limit: None,
             include_total: true,
             collapse_variants: false,
+            filters: ItemFilters::default(),
+            include_facets: false,
         }
     }
 
@@ -2519,6 +3117,8 @@ mod test_browse {
                     scope: Some(media_type),
                     limit: Some(200),
                     collapse_variants: collapse,
+                    filters: ItemFilters::default(),
+                    include_facets: false,
                 })
                 .unwrap();
                 let group = &grouped.groups[0];
@@ -2560,5 +3160,1059 @@ mod test_browse {
                 );
             }
         }
+    }
+
+    /// 2026-11-29 9:05 PM ET: the moment of the report behind event ranking.
+    const REPORT_TIME: i64 = 1_796_004_300;
+
+    fn tag(item: &Item) -> String {
+        let name: String = item.channel.name.chars().take(64).collect();
+        match &item.event {
+            Some(event) => format!("[{:?}] {name}", event.state),
+            None => name,
+        }
+    }
+
+    /// Manual: prints result lists on a COPY of a real database, with the
+    /// clock fixed at `REPORT_TIME`.
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_events_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_events_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        sql::set_test_now(REPORT_TIME);
+        for query in ["warriors nba", "warriors", "nba", "ufc", "espn", "bbc one"] {
+            let filters = crate::types::Filters {
+                query: Some(query.to_string()),
+                source_ids: source_ids.clone(),
+                media_types: Some(vec![0, 1, 2]),
+                view_type: view_type::ALL,
+                page: 1,
+                series_id: None,
+                group_id: None,
+                use_keywords: false,
+                sort: sort_type::PROVIDER,
+                season: None,
+            };
+            let mut rows = Vec::new();
+            let search_ms = median_ms(|| rows = sql::search(filters.clone()).unwrap());
+            println!(
+                "AFTER search {query:?} ({search_ms:.2} ms): {}",
+                rows.iter()
+                    .take(12)
+                    .map(|c| tag(&Item::from_channel(c.clone(), 1, (None, None))))
+                    .collect::<Vec<_>>()
+                    .join(" || ")
+            );
+            for collapse in [false, true] {
+                let request = GroupedSearchRequest {
+                    query: query.to_string(),
+                    source_ids: source_ids.clone(),
+                    scope: Some(0),
+                    limit: Some(10),
+                    collapse_variants: collapse,
+                    filters: ItemFilters::default(),
+                    include_facets: false,
+                };
+                let mut result = None;
+                let ms = median_ms(|| result = Some(search_grouped(request.clone()).unwrap()));
+                let result = result.unwrap();
+                println!(
+                    "AFTER grouped live {query:?} collapse {collapse} ({ms:.2} ms, total {}): {}",
+                    result.groups[0].total,
+                    result.groups[0]
+                        .items
+                        .iter()
+                        .map(|i| format!("{} x{}", tag(i), i.variant_count))
+                        .collect::<Vec<_>>()
+                        .join(" || ")
+                );
+            }
+        }
+        // Feeds of one event.
+        let conn = sql::get_conn().unwrap();
+        let (groups, rows, largest): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), SUM(n), MAX(n) FROM (SELECT COUNT(*) AS n FROM channels WHERE variant_key LIKE 'ev|%' GROUP BY source_id, variant_key HAVING n > 1)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM channels WHERE event_start IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        println!(
+            "timed event rows {events}; events with several feeds: {groups} groups covering {rows} rows, largest {largest}"
+        );
+        let samples: Vec<String> = conn
+            .prepare(
+                "SELECT group_concat(name, ' ~ ') FROM channels WHERE variant_key IN (SELECT variant_key FROM channels WHERE variant_key LIKE 'ev|%' GROUP BY variant_key HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC, variant_key LIMIT 400) GROUP BY variant_key",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for sample in samples.iter().step_by(samples.len().max(1) / 14 + 1) {
+            println!("FEEDS: {}", sample.chars().take(420).collect::<String>());
+        }
+        let warriors: i64 = conn
+            .query_row(
+                "SELECT id FROM channels WHERE name LIKE 'US - NBA GAME 17 : WARRIORS @ LA CLIPPERS%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(conn);
+        let variants = get_variants(warriors).unwrap();
+        println!(
+            "get_variants(NBA GAME 17): {:?}",
+            variants
+                .variants
+                .iter()
+                .map(|v| format!(
+                    "{} | {} | {:?}",
+                    v.parts.title,
+                    v.variant_label,
+                    v.event.as_ref().map(|e| e.state)
+                ))
+                .collect::<Vec<_>>()
+        );
+        sql::set_test_now(0);
+    }
+
+    const HOUR: i64 = 3600;
+    /// Start of Warriors @ Clippers: NOV 29 8:30 PM ET = 2026-11-30 01:30 UTC.
+    const TIP_OFF: i64 = 1_796_002_200;
+
+    /// The names from the report, imported with the clock at `REPORT_TIME`.
+    fn seed_events(source_name: &str) -> i64 {
+        sql::set_test_now(REPORT_TIME);
+        let source_id = crate::sql::test_sql::test_source(source_name);
+        let names = [
+            "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+            "US - NBA GAME 11 :",
+            "US - NBA GAME 18 : WARRIORS @ LA CLIPPERS (WARRIORS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            "US - NBA GAME 17 : WARRIORS @ LA CLIPPERS (LA CLIPPERS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            "US - NBA GAME 09 : GOLDEN STATE WARRIORS @ LA CLIPPERS NOV 29 – 8:30 PM ET / 1:30 AM UK (NOV 30)",
+            "US - ESPN+ 471 : WARRIORS @ KINGS DEC 1 – 10:00 PM ET / DEC 2 – 3:00 AM UK",
+            "US - UFC 11 : CAGE WARRIORS 216 PRELIMS – DEC 05 – 01:00 PM ET / 06:00 PM UK",
+            "US - FLO 261 : Ice Hockey - Pelham Panthers vs Stratford Warriors (Home) - 27/11 19:30 ET - 28/11 00:30 UK",
+            "SE - DAZN PPV 48 : X-ROADS WARRIORS @ DEVONSHIRE COUGARS NOV 29 – 07:00 PM GMT",
+            "CA - PRIME 36 : CLIPPERS @ WARRIORS – NOV 29 – 3:28 PM ET / 8:28 PM UK",
+            "US - ESPN HD",
+            "US - ESPN 2 HD",
+            "US - ESPN+ 100 : HAWKS @ KNICKS NOV 29 – 8:00 PM ET / NOV 30 – 1:00 AM UK",
+            "US - ESPN+ 101 : NO EVENT",
+            "US - NBA TV HD",
+        ];
+        sql::do_tx(|tx| {
+            for (i, name) in names.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/{i}.ts");
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(name, &url, source_id, 0),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        source_id
+    }
+
+    /// Short names for the seeded rows, to keep expected lists readable.
+    fn short(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| match &item.event {
+                Some(event) if !event.slot.is_empty() => event.slot.clone(),
+                _ => item.channel.name.clone(),
+            })
+            .collect()
+    }
+
+    fn live_group(source_id: i64, query: &str, collapse: bool) -> MediaGroup {
+        search_grouped(GroupedSearchRequest {
+            scope: Some(0),
+            limit: Some(50),
+            collapse_variants: collapse,
+            ..request(source_id, query)
+        })
+        .unwrap()
+        .groups
+        .remove(0)
+    }
+
+    #[test]
+    fn event_items_say_what_is_on_and_when() {
+        let _guard = db_test();
+        let source_id = seed_events("events-items");
+        let group = live_group(source_id, "warriors nba", false);
+        assert_eq!(
+            short(&group.items),
+            vec![
+                "NBA GAME 09", // live, main feed
+                "NBA GAME 18", // live, alternate feeds in provider order
+                "NBA GAME 17",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+            ]
+        );
+        let main = &group.items[0];
+        assert_eq!(main.parts.title, "GOLDEN STATE WARRIORS @ LA CLIPPERS");
+        assert_eq!(main.variant_label, "NBA GAME 09");
+        assert_eq!(main.variant_count, 3);
+        assert!(!main.always_on);
+        assert_eq!(
+            main.event,
+            Some(EventInfo {
+                slot: "NBA GAME 09".to_string(),
+                title: "GOLDEN STATE WARRIORS @ LA CLIPPERS".to_string(),
+                note: None,
+                starts_at: Some(TIP_OFF),
+                ends_at_estimate: Some(TIP_OFF + 4 * HOUR),
+                date_inferred: false,
+                state: EventState::Live,
+            })
+        );
+        let arena = &group.items[2];
+        assert_eq!(arena.parts.title, "WARRIORS @ LA CLIPPERS");
+        assert_eq!(arena.variant_label, "NBA GAME 17 · LA CLIPPERS IN-ARENA");
+        let event = arena.event.as_ref().unwrap();
+        assert_eq!(event.note.as_deref(), Some("LA CLIPPERS IN-ARENA"));
+        assert_eq!(
+            (event.starts_at, event.state),
+            (Some(TIP_OFF), EventState::Live)
+        );
+        // The permanent team channel is flagged as such and has no event.
+        let team = &group.items[3];
+        assert!(team.always_on);
+        assert_eq!(team.event, None);
+        assert_eq!(team.parts.title, "NBA TEAMS - GOLDEN STATE WARRIORS");
+
+        // What the frontend receives.
+        let json = serde_json::to_value(&group.items).unwrap();
+        assert_eq!(json[0]["event"]["state"], "live");
+        assert_eq!(json[0]["event"]["slot"], "NBA GAME 09");
+        assert_eq!(json[0]["event"]["starts_at"], TIP_OFF);
+        assert_eq!(json[0]["event"]["ends_at_estimate"], TIP_OFF + 4 * HOUR);
+        assert!(json[0]["event"].get("note").is_none());
+        assert!(json[0]["event"].get("date_inferred").is_none());
+        assert!(json[0].get("always_on").is_none());
+        assert_eq!(json[2]["event"]["note"], "LA CLIPPERS IN-ARENA");
+        assert_eq!(json[3]["always_on"], true);
+        assert!(json[3].get("event").is_none());
+
+        // An empty slot and a slot without an event.
+        let empty = live_group(source_id, "nba game 11", false);
+        let event = empty.items[0].event.as_ref().unwrap();
+        assert_eq!(
+            (event.slot.as_str(), event.title.as_str()),
+            ("NBA GAME 11", "")
+        );
+        assert_eq!((event.state, event.starts_at), (EventState::Empty, None));
+        assert_eq!(empty.items[0].parts.title, "NBA GAME 11");
+        assert_eq!(
+            serde_json::to_value(&empty.items[0]).unwrap()["event"]["state"],
+            "empty"
+        );
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn event_state_follows_the_clock() {
+        let _guard = db_test();
+        let source_id = seed_events("events-clock");
+        let state_at = |now: i64| {
+            sql::set_test_now(now);
+            let group = live_group(source_id, "golden state warriors clippers", false);
+            let item = group
+                .items
+                .iter()
+                .find(|i| i.channel.name.starts_with("US - NBA GAME 09"))
+                .unwrap();
+            let event = item.event.clone().unwrap();
+            // The stored start does not move with the clock.
+            assert_eq!(event.starts_at, Some(TIP_OFF));
+            event.state
+        };
+        assert_eq!(state_at(TIP_OFF - 3 * 24 * HOUR), EventState::Upcoming);
+        assert_eq!(state_at(TIP_OFF - 1), EventState::Upcoming);
+        assert_eq!(state_at(TIP_OFF), EventState::Live);
+        assert_eq!(state_at(TIP_OFF + 4 * HOUR - 1), EventState::Live);
+        assert_eq!(state_at(TIP_OFF + 4 * HOUR), EventState::Ended);
+        assert_eq!(state_at(TIP_OFF + 30 * 24 * HOUR), EventState::Ended);
+
+        // The fight card gets the longer window: live 5 hours in.
+        sql::set_test_now(1_796_493_600 + 5 * HOUR); // DEC 05 1:00 PM ET + 5 h
+        let ufc = live_group(source_id, "cage warriors", false);
+        let event = ufc.items[0].event.clone().unwrap();
+        assert_eq!(event.starts_at, Some(1_796_493_600));
+        assert_eq!(event.ends_at_estimate, Some(1_796_493_600 + 6 * HOUR));
+        assert_eq!(event.state, EventState::Live);
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn events_lead_a_search_about_them() {
+        let _guard = db_test();
+        let source_id = seed_events("events-rank");
+        // 9:05 PM ET on NOV 29: Warriors @ Clippers is 35 minutes in.
+        let expected = vec![
+            "NBA GAME 09", // live: main feed, then the two in-arena feeds
+            "NBA GAME 18",
+            "NBA GAME 17",
+            "ESPN+ 471", // upcoming, soonest first: DEC 1
+            "UFC 11",    // DEC 5
+            "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD", // permanent
+            "PRIME 36",  // ended, most recent first: NOV 29 3:28 PM ET
+            "DAZN PPV 48", // NOV 29 7:00 PM GMT
+            "FLO 261",   // NOV 27
+        ];
+        assert_eq!(
+            short(&live_group(source_id, "warriors", false).items),
+            expected
+        );
+        // The existing `search` command returns the same order.
+        let legacy: Vec<String> = sql::search(crate::types::Filters {
+            query: Some("warriors".to_string()),
+            source_ids: vec![source_id],
+            media_types: Some(vec![0, 1, 2]),
+            view_type: view_type::ALL,
+            page: 1,
+            series_id: None,
+            group_id: None,
+            use_keywords: false,
+            sort: sort_type::PROVIDER,
+            season: None,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+        let grouped: Vec<String> = live_group(source_id, "warriors", false)
+            .items
+            .into_iter()
+            .map(|i| i.channel.name)
+            .collect();
+        assert_eq!(legacy, grouped);
+        // So does paging through browse.
+        let page = browse(BrowseRequest {
+            query: Some("warriors".to_string()),
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(short(&page.items), expected);
+
+        // Two days later the game is over and the Kings game is on.
+        sql::set_test_now(1_796_180_400 + HOUR); // DEC 1 10:00 PM ET + 1 h
+        assert_eq!(
+            short(&live_group(source_id, "warriors", false).items),
+            vec![
+                "ESPN+ 471", // live
+                "UFC 11",    // upcoming
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+                "NBA GAME 18", // ended, most recent first
+                "NBA GAME 17",
+                "NBA GAME 09",
+                "PRIME 36",
+                "DAZN PPV 48",
+                "FLO 261",
+            ]
+        );
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn a_channel_name_still_leads_with_the_channels() {
+        let _guard = db_test();
+        let source_id = seed_events("events-named");
+        // "espn" is the name of a permanent channel: the channels lead; the
+        // ESPN+ slot that is live comes right after the exact name; the
+        // upcoming one keeps its place by relevance; the empty slot is last.
+        assert_eq!(
+            short(&live_group(source_id, "espn", false).items),
+            vec![
+                "US - ESPN HD",
+                "ESPN+ 100", // live now
+                "US - ESPN 2 HD",
+                "ESPN+ 471", // upcoming: not moved
+                "ESPN+ 101", // empty slot
+            ]
+        );
+        // Before the game starts nothing is moved at all.
+        sql::set_test_now(REPORT_TIME - 6 * HOUR);
+        assert_eq!(
+            short(&live_group(source_id, "espn", false).items),
+            vec![
+                "US - ESPN HD",
+                "US - ESPN 2 HD",
+                "ESPN+ 100",
+                "ESPN+ 471",
+                "ESPN+ 101"
+            ]
+        );
+        // "nba" is not the exact name of a channel here: games first, then
+        // the permanent channels, the empty slot last.
+        sql::set_test_now(REPORT_TIME);
+        assert_eq!(
+            short(&live_group(source_id, "nba", false).items),
+            vec![
+                "NBA GAME 09",
+                "NBA GAME 18",
+                "NBA GAME 17",
+                "US - NBA TV HD",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+                "NBA GAME 11",
+            ]
+        );
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn feeds_of_one_event_collapse_into_one_item() {
+        let _guard = db_test();
+        let source_id = seed_events("events-feeds");
+        let group = live_group(source_id, "warriors", true);
+        assert_eq!(group.total, 7);
+        assert_eq!(
+            short(&group.items),
+            vec![
+                "NBA GAME 09", // stands for the three feeds
+                "ESPN+ 471",
+                "UFC 11",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+                "PRIME 36",
+                "DAZN PPV 48",
+                "FLO 261",
+            ]
+        );
+        assert_eq!(group.items[0].variant_count, 3);
+        assert_eq!(group.items[1].variant_count, 1);
+        // The version picker lists the feeds, main feed first.
+        let feeds = get_variants(group.items[0].channel.id.unwrap()).unwrap();
+        let mut labels: Vec<&str> = feeds
+            .variants
+            .iter()
+            .map(|v| v.variant_label.as_str())
+            .collect();
+        labels.sort();
+        assert_eq!(
+            labels,
+            vec![
+                "NBA GAME 09",
+                "NBA GAME 17 · LA CLIPPERS IN-ARENA",
+                "NBA GAME 18 · WARRIORS IN-ARENA"
+            ]
+        );
+        assert!(feeds.variants.iter().all(|v| {
+            v.event
+                .as_ref()
+                .is_some_and(|e| e.state == EventState::Live && e.starts_at == Some(TIP_OFF))
+        }));
+        // A different fixture at another time is not a feed of it.
+        let prime = get_variants(id_of(
+            source_id,
+            "CA - PRIME 36 : CLIPPERS @ WARRIORS – NOV 29 – 3:28 PM ET / 8:28 PM UK",
+        ))
+        .unwrap();
+        assert_eq!(prime.variants.len(), 1);
+        // Browsing live channels collapsed folds the feeds as well.
+        let page = browse(BrowseRequest {
+            collapse_variants: true,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(13));
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn dates_without_a_year_are_read_near_the_import() {
+        let _guard = db_test();
+        // Imported on 2027-01-01 12:00 UTC.
+        let new_year = 1_798_804_800;
+        sql::set_test_now(new_year);
+        let source_id = crate::sql::test_sql::test_source("events-year");
+        sql::do_tx(|tx| {
+            for (i, name) in [
+                "US - NBA GAME 01 : NETS @ HEAT DEC 31 – 8:00 PM ET / JAN 1 – 1:00 AM UK",
+                "US - NBA GAME 02 : BULLS @ SUNS JAN 2 – 8:00 PM ET / JAN 3 – 1:00 AM UK",
+                "US - PARAMOUNT 01 : ROMA VS LAZIO – 7:20 AM ET / 12:20 PM UK",
+            ]
+            .iter()
+            .enumerate()
+            {
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(
+                        name,
+                        &format!("http://example.invalid/events-year/{i}.ts"),
+                        source_id,
+                        0,
+                    ),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        let items = browse(browse_request(source_id, &[0])).unwrap().items;
+        let event = |i: usize| items[i].event.clone().unwrap();
+        // DEC 31 was yesterday (2026), JAN 2 is tomorrow (2027).
+        assert_eq!(event(0).starts_at, Some(1_798_765_200)); // 2027-01-01 01:00 UTC
+        assert_eq!(event(0).state, EventState::Ended);
+        assert_eq!(event(1).starts_at, Some(1_798_938_000)); // 2027-01-03 01:00 UTC
+        assert_eq!(event(1).state, EventState::Upcoming);
+        // Time only: today, 12:20 UTC, flagged as inferred.
+        assert_eq!(event(2).starts_at, Some(new_year + 20 * 60));
+        assert!(event(2).date_inferred);
+        assert!(!event(0).date_inferred);
+        assert_eq!(event(2).state, EventState::Upcoming);
+        sql::set_test_now(0);
+    }
+
+    fn events_request(source_id: i64) -> EventsRequest {
+        EventsRequest {
+            source_ids: vec![source_id],
+            states: default_event_states(),
+            upcoming_hours: None,
+            family: None,
+            group_id: None,
+            prefixes: Vec::new(),
+            offset: 0,
+            limit: None,
+            collapse_variants: true,
+        }
+    }
+
+    #[test]
+    fn list_events_shows_what_is_live_and_what_starts_soon() {
+        let _guard = db_test();
+        let source_id = seed_events("events-list");
+        // 9:05 PM ET: Warriors @ Clippers (8:30) and Hawks @ Knicks (8:00)
+        // are on; nothing else starts within 12 hours.
+        let page = list_events(events_request(source_id)).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(short(&page.items), vec!["NBA GAME 09", "ESPN+ 100"]);
+        assert_eq!(page.items[0].variant_count, 3);
+        assert!(page.items.iter().all(|i| {
+            i.event
+                .as_ref()
+                .is_some_and(|e| e.state == EventState::Live)
+        }));
+        assert_eq!(
+            page.families,
+            vec![
+                EventFamily {
+                    name: "ESPN+".to_string(),
+                    live: 1,
+                    upcoming: 0
+                },
+                EventFamily {
+                    name: "NBA GAME".to_string(),
+                    live: 1,
+                    upcoming: 0
+                },
+            ]
+        );
+
+        // Feeds listed one by one: main feed first.
+        let feeds = list_events(EventsRequest {
+            collapse_variants: false,
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(feeds.total, 4);
+        assert_eq!(
+            short(&feeds.items),
+            vec!["NBA GAME 09", "NBA GAME 18", "NBA GAME 17", "ESPN+ 100"]
+        );
+        assert_eq!(feeds.families[0].name, "NBA GAME");
+        assert_eq!(feeds.families[0].live, 3);
+
+        // A wider horizon brings in the Kings game (DEC 1), not the UFC card
+        // (DEC 5); live stays on top.
+        let wide = list_events(EventsRequest {
+            upcoming_hours: Some(72),
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(
+            short(&wide.items),
+            vec!["NBA GAME 09", "ESPN+ 100", "ESPN+ 471"]
+        );
+        assert_eq!(
+            wide.items[2].event.as_ref().unwrap().state,
+            EventState::Upcoming
+        );
+        assert_eq!(
+            wide.families[0],
+            EventFamily {
+                name: "ESPN+".to_string(),
+                live: 1,
+                upcoming: 1
+            }
+        );
+        let upcoming_only = list_events(EventsRequest {
+            states: vec![EventStateFilter::Upcoming],
+            upcoming_hours: Some(24 * 7),
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(short(&upcoming_only.items), vec!["ESPN+ 471", "UFC 11"]);
+
+        // Narrowing by family keeps the chips of the other families.
+        let nba = list_events(EventsRequest {
+            family: Some("nba game".to_string()),
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(
+            (nba.total, short(&nba.items)),
+            (1, vec!["NBA GAME 09".to_string()])
+        );
+        assert_eq!(nba.families.len(), 2);
+        // Paging, prefixes, and input checks.
+        let second = list_events(EventsRequest {
+            offset: 1,
+            limit: Some(1),
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!((second.total, second.offset), (2, 1));
+        assert_eq!(short(&second.items), vec!["ESPN+ 100"]);
+        let canadian = list_events(EventsRequest {
+            prefixes: vec!["ca".to_string()],
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(canadian.total, 0);
+        assert!(
+            list_events(EventsRequest {
+                states: vec![EventStateFilter::Ended],
+                ..events_request(source_id)
+            })
+            .is_err()
+        );
+
+        // Later that night everything has ended: nothing to list.
+        sql::set_test_now(REPORT_TIME + 8 * HOUR);
+        let later = list_events(events_request(source_id)).unwrap();
+        assert_eq!(
+            (later.total, later.items.len(), later.families.len()),
+            (0, 0, 0)
+        );
+        sql::set_test_now(0);
+
+        let parsed: EventsRequest = serde_json::from_str(r#"{"source_ids":[1]}"#).unwrap();
+        assert_eq!(parsed.states, default_event_states());
+        assert!(parsed.collapse_variants);
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(json["total"], 2);
+        assert_eq!(json["families"][1]["name"], "NBA GAME");
+        assert_eq!(json["items"][0]["event"]["state"], "live");
+    }
+
+    #[test]
+    fn filters_narrow_search_and_browse() {
+        let _guard = db_test();
+        let source_id = seed_events("events-filters");
+        let grouped = |filters: ItemFilters| {
+            search_grouped(GroupedSearchRequest {
+                scope: Some(0),
+                limit: Some(50),
+                filters,
+                ..request(source_id, "warriors")
+            })
+            .unwrap()
+            .groups
+            .remove(0)
+        };
+        let live = grouped(ItemFilters {
+            event_states: vec![EventStateFilter::Live],
+            ..ItemFilters::default()
+        });
+        assert_eq!(live.total, 3);
+        assert_eq!(
+            short(&live.items),
+            vec!["NBA GAME 09", "NBA GAME 18", "NBA GAME 17"]
+        );
+        let soon_or_over = grouped(ItemFilters {
+            event_states: vec![EventStateFilter::Upcoming, EventStateFilter::Ended],
+            ..ItemFilters::default()
+        });
+        assert_eq!(
+            short(&soon_or_over.items),
+            vec!["ESPN+ 471", "UFC 11", "PRIME 36", "DAZN PPV 48", "FLO 261"]
+        );
+        let abroad = grouped(ItemFilters {
+            prefixes: vec!["se".to_string(), "CA".to_string()],
+            ..ItemFilters::default()
+        });
+        assert_eq!(short(&abroad.items), vec!["PRIME 36", "DAZN PPV 48"]);
+        let fhd = grouped(ItemFilters {
+            quality: vec!["fhd".to_string()],
+            ..ItemFilters::default()
+        });
+        assert_eq!(
+            short(&fhd.items),
+            vec!["US - NBA TEAMS - GOLDEN STATE WARRIORS FHD"]
+        );
+        // Filters combine.
+        let none = grouped(ItemFilters {
+            prefixes: vec!["SE".to_string()],
+            event_states: vec![EventStateFilter::Live],
+            ..ItemFilters::default()
+        });
+        assert_eq!((none.total, none.items.len()), (0, 0));
+
+        // The same filters on a listing; total follows them.
+        let page = browse(BrowseRequest {
+            filters: ItemFilters {
+                event_states: vec![EventStateFilter::Empty],
+                ..ItemFilters::default()
+            },
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(2));
+        assert_eq!(short(&page.items), vec!["NBA GAME 11", "ESPN+ 101"]);
+        let page = browse(BrowseRequest {
+            sort: sort_type::ALPHABETICAL_ASC,
+            filters: ItemFilters {
+                prefixes: vec!["us".to_string()],
+                event_states: vec![EventStateFilter::Live],
+                ..ItemFilters::default()
+            },
+            offset: 1,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(4));
+        assert_eq!(page.items.len(), 3);
+        sql::set_test_now(0);
+
+        // Collapsed listing with a filter: a title is still listed when the
+        // form that normally stands for it is filtered out.
+        let source_id = seed_variants("filters-collapse");
+        let french = browse(BrowseRequest {
+            collapse_variants: true,
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string()],
+                ..ItemFilters::default()
+            },
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(french.total, Some(1));
+        assert_eq!(
+            names_and_counts(&french.items),
+            vec![("FR - Joker - 2019 [4K]", 2)]
+        );
+        let four_k = browse(BrowseRequest {
+            filters: ItemFilters {
+                quality: vec!["4K".to_string()],
+                ..ItemFilters::default()
+            },
+            ..browse_request(source_id, &[0, 1, 2])
+        })
+        .unwrap();
+        assert_eq!(
+            names(&four_k.items),
+            vec!["US - ESPN 4K", "FR - Joker - 2019 [4K]"]
+        );
+        // Requests without the new fields still parse.
+        let parsed: BrowseRequest =
+            serde_json::from_str(r#"{"source_ids":[1],"media_types":[1]}"#).unwrap();
+        assert!(parsed.filters.is_empty() && !parsed.include_facets);
+        let parsed: GroupedSearchRequest = serde_json::from_str(
+            r#"{"query":"x","source_ids":[1],"prefixes":["US"],"quality":["4K"],"event_states":["live","upcoming"],"include_facets":true}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.filters.prefixes, vec!["US"]);
+        assert_eq!(parsed.filters.event_states.len(), 2);
+        assert!(parsed.include_facets);
+    }
+
+    #[test]
+    fn facets_describe_the_unfiltered_result() {
+        let _guard = db_test();
+        let source_id = seed_variants("facets");
+        let conn = sql::get_conn().unwrap();
+        conn.execute(
+            "INSERT INTO groups (name, source_id, media_type) VALUES ('VOD | EN', ?, 1)",
+            params![source_id],
+        )
+        .unwrap();
+        let english = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND name LIKE 'EN - %'",
+            params![english, source_id],
+        )
+        .unwrap();
+        drop(conn);
+
+        let page = browse(BrowseRequest {
+            include_facets: true,
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        let facets = page.facets.unwrap();
+        assert_eq!(
+            facets
+                .prefixes
+                .iter()
+                .map(|p| (p.prefix.as_str(), p.count))
+                .collect::<Vec<_>>(),
+            vec![("EN", 3), ("FR", 1)]
+        );
+        assert_eq!(
+            facets
+                .categories
+                .iter()
+                .map(|c| (c.id, c.name.as_str(), c.count))
+                .collect::<Vec<_>>(),
+            vec![(english, "VOD | EN", 3)]
+        );
+        assert!(facets.has_4k);
+        // Off by default.
+        assert!(
+            browse(browse_request(source_id, &[1]))
+                .unwrap()
+                .facets
+                .is_none()
+        );
+
+        // The chips do not shrink when one of them is applied.
+        let narrowed = browse(BrowseRequest {
+            include_facets: true,
+            group_id: Some(english),
+            filters: ItemFilters {
+                prefixes: vec!["EN".to_string()],
+                ..ItemFilters::default()
+            },
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(narrowed.total, Some(3));
+        assert_eq!(narrowed.facets.unwrap().prefixes.len(), 2);
+
+        // Live rows of this catalog: US x3, LAT x1; one of them is 4K.
+        let live = browse(BrowseRequest {
+            include_facets: true,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap()
+        .facets
+        .unwrap();
+        assert_eq!(
+            live.prefixes
+                .iter()
+                .map(|p| (p.prefix.as_str(), p.count))
+                .collect::<Vec<_>>(),
+            vec![("US", 3), ("LAT", 1)]
+        );
+        assert!(live.has_4k && live.categories.is_empty());
+
+        // Search results get them the same way, per scope.
+        let result = search_grouped(GroupedSearchRequest {
+            include_facets: true,
+            scope: Some(1),
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string()],
+                ..ItemFilters::default()
+            },
+            ..request(source_id, "joker")
+        })
+        .unwrap();
+        assert_eq!(result.groups[0].total, 1);
+        let facets = result.facets.unwrap();
+        assert_eq!(
+            facets
+                .prefixes
+                .iter()
+                .map(|p| (p.prefix.as_str(), p.count))
+                .collect::<Vec<_>>(),
+            vec![("EN", 2), ("FR", 1)]
+        );
+        assert!(facets.has_4k);
+        assert_eq!(facets.categories[0].count, 2);
+        assert!(
+            search_grouped(request(source_id, "joker"))
+                .unwrap()
+                .facets
+                .is_none()
+        );
+        let json = serde_json::to_value(&facets).unwrap();
+        assert_eq!(json["prefixes"][0]["prefix"], "EN");
+        assert_eq!(json["categories"][0]["name"], "VOD | EN");
+        assert_eq!(json["has_4k"], true);
+    }
+
+    /// Manual timing against a COPY of a real database, clock at
+    /// `REPORT_TIME`:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_live_now_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_live_now_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        sql::set_test_now(REPORT_TIME);
+        let base = EventsRequest {
+            source_ids: source_ids.clone(),
+            ..events_request(0)
+        };
+        for (label, request) in [
+            ("default (live + 12 h)", base.clone()),
+            (
+                "live only, feeds",
+                EventsRequest {
+                    states: vec![EventStateFilter::Live],
+                    collapse_variants: false,
+                    ..base.clone()
+                },
+            ),
+            (
+                "family NBA GAME",
+                EventsRequest {
+                    family: Some("NBA GAME".to_string()),
+                    ..base.clone()
+                },
+            ),
+            (
+                "upcoming, 7 days",
+                EventsRequest {
+                    states: vec![EventStateFilter::Upcoming],
+                    upcoming_hours: Some(168),
+                    ..base.clone()
+                },
+            ),
+        ] {
+            let mut page = None;
+            let ms = median_ms(|| page = Some(list_events(request.clone()).unwrap()));
+            let page = page.unwrap();
+            println!(
+                "list_events {label}: {ms:.2} ms, total {}, first {:?}, families {:?}",
+                page.total,
+                page.items.iter().take(6).map(tag).collect::<Vec<_>>(),
+                page.families
+                    .iter()
+                    .take(8)
+                    .map(|f| format!("{} {}/{}", f.name, f.live, f.upcoming))
+                    .collect::<Vec<_>>()
+            );
+        }
+        // Facets and filters on search and browse.
+        for query in ["warriors", "espn", "the", "sport"] {
+            let plain = GroupedSearchRequest {
+                query: query.to_string(),
+                source_ids: source_ids.clone(),
+                scope: None,
+                limit: None,
+                collapse_variants: true,
+                filters: ItemFilters::default(),
+                include_facets: false,
+            };
+            let with_facets = GroupedSearchRequest {
+                include_facets: true,
+                ..plain.clone()
+            };
+            let filtered = GroupedSearchRequest {
+                filters: ItemFilters {
+                    prefixes: vec!["US".to_string()],
+                    quality: vec!["4K".to_string(), "FHD".to_string()],
+                    event_states: Vec::new(),
+                },
+                ..plain.clone()
+            };
+            let plain_ms = median_ms(|| drop(search_grouped(plain.clone()).unwrap()));
+            let mut result = None;
+            let facets_ms =
+                median_ms(|| result = Some(search_grouped(with_facets.clone()).unwrap()));
+            let mut narrowed = None;
+            let filtered_ms =
+                median_ms(|| narrowed = Some(search_grouped(filtered.clone()).unwrap()));
+            let facets = result.unwrap().facets.unwrap();
+            println!(
+                "search_grouped {query:?}: plain {plain_ms:.2} ms, with facets {facets_ms:.2} ms, filtered US+4K/FHD {filtered_ms:.2} ms (totals {:?}); prefixes {:?}, categories {:?}, has_4k {}",
+                narrowed
+                    .unwrap()
+                    .groups
+                    .iter()
+                    .map(|g| g.total)
+                    .collect::<Vec<_>>(),
+                facets
+                    .prefixes
+                    .iter()
+                    .take(5)
+                    .map(|p| format!("{} {}", p.prefix, p.count))
+                    .collect::<Vec<_>>(),
+                facets
+                    .categories
+                    .iter()
+                    .take(3)
+                    .map(|c| format!("{} {}", c.name, c.count))
+                    .collect::<Vec<_>>(),
+                facets.has_4k
+            );
+        }
+        for (label, media_type) in [("live", 0u8), ("movies", 1), ("series", 2)] {
+            let plain = BrowseRequest {
+                source_ids: source_ids.clone(),
+                collapse_variants: true,
+                ..browse_request(0, &[media_type])
+            };
+            let with_facets = BrowseRequest {
+                include_facets: true,
+                ..plain.clone()
+            };
+            let filtered = BrowseRequest {
+                filters: ItemFilters {
+                    prefixes: vec!["US".to_string(), "EN".to_string()],
+                    ..ItemFilters::default()
+                },
+                ..plain.clone()
+            };
+            let live_now = BrowseRequest {
+                filters: ItemFilters {
+                    event_states: vec![EventStateFilter::Live],
+                    ..ItemFilters::default()
+                },
+                ..plain.clone()
+            };
+            let plain_ms = median_ms(|| drop(browse(plain.clone()).unwrap()));
+            let mut page = None;
+            let facets_ms = median_ms(|| page = Some(browse(with_facets.clone()).unwrap()));
+            let mut narrowed = None;
+            let filtered_ms = median_ms(|| narrowed = Some(browse(filtered.clone()).unwrap()));
+            let mut live = None;
+            let live_ms = median_ms(|| live = Some(browse(live_now.clone()).unwrap()));
+            let facets = page.unwrap().facets.unwrap();
+            println!(
+                "browse {label} collapsed: plain {plain_ms:.2} ms, with facets {facets_ms:.2} ms, prefix US/EN {filtered_ms:.2} ms (total {:?}), event_states live {live_ms:.2} ms (total {:?}); prefixes {:?}, categories {:?}, has_4k {}",
+                narrowed.unwrap().total,
+                live.unwrap().total,
+                facets
+                    .prefixes
+                    .iter()
+                    .take(5)
+                    .map(|p| format!("{} {}", p.prefix, p.count))
+                    .collect::<Vec<_>>(),
+                facets
+                    .categories
+                    .iter()
+                    .take(3)
+                    .map(|c| format!("{} {}", c.name, c.count))
+                    .collect::<Vec<_>>(),
+                facets.has_4k
+            );
+        }
+        sql::set_test_now(0);
     }
 }

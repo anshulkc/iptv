@@ -315,6 +315,193 @@ pub(crate) const CATEGORY_INDEX_MIGRATION: &str = r#"
     WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
 "#;
 
+/// Migration: start (unix seconds), estimated end and feed rank of the
+/// event a live event slot carries; NULL / 0 for every other row. Filled
+/// from the name (see `search_text::derive`).
+pub(crate) const EVENT_MIGRATION: &str = r#"
+  ALTER TABLE channels ADD COLUMN event_start INTEGER;
+  ALTER TABLE channels ADD COLUMN event_end_estimate INTEGER;
+  ALTER TABLE channels ADD COLUMN event_feed INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// Migration: index over the few thousand rows that are timed events, so
+/// listing what is live or about to start does not walk every live channel;
+/// and the leading country / language tag of the name (`US`, `EN`) as a
+/// column, so results can be filtered and counted by it without taking
+/// every name apart in SQL.
+pub(crate) const EVENT_INDEX_MIGRATION: &str = r#"
+  CREATE INDEX IF NOT EXISTS index_channels_event_start
+    ON channels(event_start)
+    WHERE event_start IS NOT NULL;
+  ALTER TABLE channels ADD COLUMN prefix TEXT;
+"#;
+
+/// Fills `prefix` for every existing channel. Runs inside the migration
+/// transaction.
+fn backfill_prefixes(tx: &Transaction) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, Option<String>)> = tx
+        .prepare("SELECT id, name FROM channels")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut update = tx.prepare("UPDATE channels SET prefix = ? WHERE id = ?")?;
+    for (id, name) in rows {
+        if let Some(prefix) = search_text::prefix_tag(&name.unwrap_or_default()) {
+            update.execute(params![prefix.to_uppercase(), id])?;
+        }
+    }
+    Ok(())
+}
+
+thread_local! {
+    /// Fixed clock for tests on this thread; 0 means the real clock.
+    static TEST_NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// Current time in unix seconds. Event states and the ranking of event
+/// slots depend on it.
+pub(crate) fn now_unix() -> i64 {
+    match TEST_NOW.with(|now| now.get()) {
+        0 => chrono::Utc::now().timestamp(),
+        fixed => fixed,
+    }
+}
+
+/// Fixes (or, with 0, releases) the clock for the current thread.
+#[cfg(test)]
+pub(crate) fn set_test_now(now: i64) {
+    TEST_NOW.with(|cell| cell.set(now));
+}
+
+/// Re-derives the name columns of every live channel that is an event slot
+/// (core name, placeholder flag, variant key, event times), then groups the
+/// feeds of each event. Dates without a year are read relative to the last
+/// refresh of the channel's source. Runs inside the migration transaction.
+fn backfill_events(tx: &Transaction) -> rusqlite::Result<()> {
+    let now = now_unix();
+    let rows: Vec<(i64, Option<String>, i64)> = tx
+        .prepare(
+            "SELECT c.id, c.name, COALESCE(s.last_updated, ?1)
+             FROM channels c LEFT JOIN sources s ON s.id = c.source_id
+             WHERE c.media_type = 0 AND c.series_id IS NULL",
+        )?
+        .query_map(params![now], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    {
+        let mut update = tx.prepare(
+            "UPDATE channels
+             SET name_core = ?, row_kind = ?, variant_key = ?, variant_rep = 1, variant_count = 1,
+                 event_start = ?, event_end_estimate = ?, event_feed = ?
+             WHERE id = ?",
+        )?;
+        for (id, name, reference) in rows {
+            let name = name.unwrap_or_default();
+            let derived = search_text::derive(&name, 0, false, reference);
+            // Only event slots change; ordinary channels keep their columns.
+            if derived.event_start.is_none()
+                && derived.row_kind != search_text::ROW_KIND_PLACEHOLDER
+            {
+                continue;
+            }
+            update.execute(params![
+                derived.name_core,
+                derived.row_kind,
+                derived.variant_key,
+                derived.event_start,
+                derived.event_end_estimate,
+                derived.event_feed,
+                id
+            ])?;
+        }
+    }
+    regroup_event_feeds(tx)?;
+    recompute_variants(tx, VariantScope::All)?;
+    Ok(())
+}
+
+/// Gives the feeds of one event the same variant key, so they collapse into
+/// one item and show up together in `get_variants`.
+///
+/// Feeds with the same title already share a key (`search_text::derive`).
+/// This pass also joins titles that name the same fixture differently
+/// (`WARRIORS @ LA CLIPPERS` / `GOLDEN STATE WARRIORS @ LA CLIPPERS`): same
+/// source, same country prefix, same slot family, same start, and
+/// `event_slot::same_event_title`. The longest title names the group.
+/// Returns the number of rows whose key changed.
+pub(crate) fn regroup_event_feeds(conn: &Connection) -> rusqlite::Result<usize> {
+    struct Feed {
+        id: i64,
+        key: String,
+        title: String,
+    }
+    let mut buckets: HashMap<(i64, String, String, i64), Vec<Feed>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, source_id, event_start, variant_key
+             FROM channels
+             WHERE event_start IS NOT NULL AND variant_key LIKE 'ev|%'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+            let Some(event) = crate::event_slot::parse(&name) else {
+                continue;
+            };
+            let prefix = search_text::prefix_tag(&name)
+                .unwrap_or_default()
+                .to_lowercase();
+            let start: i64 = row.get(3)?;
+            buckets
+                .entry((
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    prefix,
+                    crate::event_slot::slot_family(&event.slot),
+                    start,
+                ))
+                .or_default()
+                .push(Feed {
+                    id: row.get(0)?,
+                    key: row.get(4)?,
+                    title: event.title,
+                });
+        }
+    }
+    let mut update = conn.prepare("UPDATE channels SET variant_key = ? WHERE id = ?")?;
+    let mut changed = 0;
+    for ((_, prefix, family, start), mut feeds) in buckets {
+        if feeds.len() < 2 {
+            continue;
+        }
+        // Longest title first: it becomes the name of its group, and shorter
+        // spellings of the same fixture join it.
+        feeds.sort_by(|a, b| {
+            (std::cmp::Reverse(a.title.len()), a.id).cmp(&(std::cmp::Reverse(b.title.len()), b.id))
+        });
+        let mut groups: Vec<(String, String)> = Vec::new(); // (title, key)
+        for feed in &feeds {
+            let key = match groups
+                .iter()
+                .find(|(title, _)| crate::event_slot::same_event_title(title, &feed.title))
+            {
+                Some((_, key)) => key.clone(),
+                None => {
+                    let key = format!(
+                        "ev|{prefix}|{family}|{start}|{}",
+                        search_text::fold(&feed.title)
+                    );
+                    groups.push((feed.title.clone(), key.clone()));
+                    key
+                }
+            };
+            if key != feed.key {
+                changed += update.execute(params![key, feed.id])?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
 fn apply_migrations() -> Result<()> {
     let mut sql = get_conn()?;
     let migrations = Migrations::new(vec![
@@ -447,6 +634,18 @@ fn apply_migrations() -> Result<()> {
         }),
         // Category sidebar: item counts for every category in one index pass.
         M::up(CATEGORY_INDEX_MIGRATION),
+        // Event slots: when the event a slot carries starts, and which feed
+        // of it the slot is.
+        M::up_with_hook(EVENT_MIGRATION, |tx: &Transaction| {
+            backfill_events(tx)?;
+            Ok(())
+        }),
+        // "Live now" and filter chips: an index over timed events, and the
+        // country / language prefix as a column.
+        M::up_with_hook(EVENT_INDEX_MIGRATION, |tx: &Transaction| {
+            backfill_prefixes(tx)?;
+            Ok(())
+        }),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())
@@ -839,20 +1038,19 @@ pub fn insert_channel(tx: &Transaction, channel: Channel) -> Result<()> {
     // times in one transaction): reuse the compiled statement.
     // variant_rep / variant_count keep their defaults here and are settled by
     // `recompute_variants` (in `analyze`, or by single-row callers).
-    let name_core = search_text::name_core(&channel.name);
-    let variant_key = search_text::variant_key(
+    let derived = search_text::derive(
         &channel.name,
-        &name_core,
         channel.media_type,
         channel.series_id.is_some(),
+        now_unix(),
     );
     // The full-text index is NOT updated here (per-row FTS writes make a bulk
     // import several times slower): bulk imports end with `analyze`, which
     // rebuilds it, and single-row callers mark it dirty.
     tx.prepare_cached(
         r#"
-INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO channels (name, group_id, image, url, source_id, media_type, series_id, favorite, stream_id, tv_archive, season_id, episode_num, search_name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed, prefix)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name, source_id, url, series_id, season_id)
 DO UPDATE SET
     url = excluded.url,
@@ -865,7 +1063,11 @@ DO UPDATE SET
     search_name = excluded.search_name,
     name_core = excluded.name_core,
     row_kind = excluded.row_kind,
-    variant_key = excluded.variant_key;
+    variant_key = excluded.variant_key,
+    event_start = excluded.event_start,
+    event_end_estimate = excluded.event_end_estimate,
+    event_feed = excluded.event_feed,
+    prefix = excluded.prefix;
 "#,
     )?
     .execute(params![
@@ -881,10 +1083,14 @@ DO UPDATE SET
         channel.tv_archive,
         channel.season_id,
         channel.episode_num,
-        search_text::search_name(&channel.name),
-        name_core,
-        search_text::row_kind(&channel.name),
-        variant_key,
+        derived.search_name,
+        derived.name_core,
+        derived.row_kind,
+        derived.variant_key,
+        derived.event_start,
+        derived.event_end_estimate,
+        derived.event_feed,
+        derived.prefix,
     ])?;
     Ok(())
 }
@@ -1035,6 +1241,9 @@ pub(crate) enum ChannelMatch {
         query: SearchQuery,
         fts_match: String,
         substring_match: Option<String>,
+        /// The query is not the name of a permanent live channel, so live
+        /// and upcoming events lead the results (see `rank_order`).
+        events_first: bool,
     },
 }
 
@@ -1074,10 +1283,18 @@ impl ChannelMatch {
                 parsed
             }
         };
+        let events_first = match names_a_permanent_channel(conn, &parsed.folded) {
+            Ok(named) => !named,
+            Err(e) => {
+                log(format!("event ranking check skipped: {e:?}"));
+                false
+            }
+        };
         ChannelMatch::Words {
             fts_match: parsed.fts_match(),
             substring_match: parsed.substring_match(),
             query: parsed,
+            events_first,
         }
     }
 
@@ -1105,11 +1322,6 @@ impl ChannelMatch {
     /// `params()` as owned values, for statements assembled from parts.
     pub(crate) fn where_values(&self) -> Vec<rusqlite::types::Value> {
         owned_values(&self.params())
-    }
-
-    /// `rank_order_params()` as owned values.
-    pub(crate) fn rank_order_values(&self) -> Vec<rusqlite::types::Value> {
-        owned_values(&self.rank_order_params())
     }
 
     /// The WHERE fragment (bind `params()` to it, in order).
@@ -1150,39 +1362,75 @@ impl ChannelMatch {
         }
     }
 
-    /// ORDER BY terms ranking the matched rows by relevance (see
-    /// `rank_order_params` for the values to bind), or `None` when the rows
-    /// are not ranked.
+    /// ORDER BY terms ranking the matched rows by relevance, with the values
+    /// to bind to them, or `None` when the rows are not ranked.
     ///
     /// 1. Provider separator rows (`##### X #####`) always last.
-    /// 2. Match tier on the core name: exact (0), followed by more words (1),
-    ///    prefix of a longer word (2), phrase starting at any word of the
-    ///    full name (3), all words in any order (4), words only found inside
-    ///    other words (5). Favorites and recently watched channels get a
-    ///    boost that is deliberately smaller than one tier, so an exact match
-    ///    always outranks a boosted weaker match.
-    /// 3. Empty event slots after real channels, live before movies before
-    ///    series, shorter names first.
-    pub(crate) fn rank_order_sql(&self) -> Option<String> {
-        let last_tier = match self {
-            ChannelMatch::CorePrefix { .. }
-            | ChannelMatch::Words {
-                substring_match: None,
-                ..
-            } => "ELSE 4",
+    /// 2. Event slots by what the clock says (`now_unix`):
+    ///    live now, then upcoming (soonest first), then everything without a
+    ///    schedule, then ended events (most recent first), then empty slots.
+    ///    Events are only moved to the front like this when the query is not
+    ///    the name of a permanent live channel (`events_first`): `warriors`,
+    ///    `ufc` and `warriors nba` lead with the events.
+    ///    When the query IS the name of a channel (`espn`), the channels
+    ///    keep leading and the events on similarly labelled slots
+    ///    (`ESPN+ 471`) stay in the normal order, except that one that is
+    ///    live now comes right after the exact-name channels (tier 0.6
+    ///    below).
+    ///    Ended events and empty slots go to the back for every query.
+    /// 3. Match tier on the core name (for an event slot: the event title):
+    ///    exact (0), an event that is live now (0.6), followed by more words
+    ///    (1), prefix of a longer word (2),
+    ///    phrase starting at any word of the full name (3), all words in any
+    ///    order (4), words only found inside other words (5). Favorites and
+    ///    recently watched channels get a boost that is deliberately smaller
+    ///    than one tier, so an exact match always outranks a boosted weaker
+    ///    match.
+    /// 4. Among live events the main feed before alternate feeds; then live
+    ///    channels before movies before series, shorter names first.
+    fn rank_order(&self) -> Option<(String, Vec<rusqlite::types::Value>)> {
+        use rusqlite::types::Value;
+        let (query, in_word_index, events_first) = match self {
+            // One or two letters say nothing about an event.
+            ChannelMatch::CorePrefix { query, .. } => (query, None, None),
             ChannelMatch::Words {
-                substring_match: Some(_),
-                ..
-            } => {
+                query,
+                fts_match,
+                substring_match,
+                events_first,
+            } => (
+                query,
+                substring_match.as_ref().map(|_| fts_match),
+                Some(*events_first),
+            ),
+            ChannelMatch::All | ChannelMatch::Like(_) => return None,
+        };
+        let text = |value: &str| Value::Text(value.to_string());
+        // Whether event rows may be moved to the front.
+        let about_event = if events_first == Some(true) { "1" } else { "0" };
+        let last_tier = match in_word_index {
+            None => "ELSE 4",
+            Some(_) => {
                 "WHEN id IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?) THEN 4
             ELSE 5"
             }
-            ChannelMatch::All | ChannelMatch::Like(_) => return None,
         };
-        Some(format!(
+        let sql = format!(
             r#"(row_kind = 2),
         CASE
+            WHEN event_start IS NULL THEN CASE WHEN row_kind = 1 THEN 4 ELSE 2 END
+            WHEN ? >= event_end_estimate THEN 3
+            WHEN NOT ({about_event}) THEN 2
+            WHEN ? >= event_start THEN 0
+            ELSE 1
+        END,
+        CASE WHEN event_start IS NULL THEN 0
+             WHEN ? >= event_end_estimate THEN -event_start
+             WHEN ? < event_start AND ({about_event}) THEN event_start
+             ELSE 0 END,
+        CASE
             WHEN name_core = ? THEN 0
+            WHEN event_start IS NOT NULL AND ? >= event_start AND ? < event_end_estimate THEN 0.6
             WHEN name_core LIKE ? || ' %' THEN 1
             WHEN name_core LIKE ? || '%' THEN 2
             WHEN (' ' || search_name) LIKE '% ' || ? || '%' THEN 3
@@ -1190,33 +1438,52 @@ impl ChannelMatch {
         END
         - (CASE WHEN favorite = 1 THEN 0.5 ELSE 0 END)
         - (CASE WHEN last_watched IS NOT NULL THEN 0.3 ELSE 0 END),
+        CASE WHEN event_start IS NOT NULL AND ? >= event_start AND ? < event_end_estimate
+             THEN event_feed ELSE 0 END,
         (row_kind = 1),
         media_type,
         length(name_core)"#
-        ))
+        );
+        // In the order the placeholders appear above.
+        let now = Value::Integer(now_unix());
+        let mut values = vec![now.clone(); 4];
+        values.push(text(&query.folded));
+        values.extend([now.clone(), now.clone()]);
+        values.extend(vec![text(&query.folded); 3]);
+        if let Some(fts_match) = in_word_index {
+            values.push(text(fts_match));
+        }
+        values.extend([now.clone(), now]);
+        Some((sql, values))
     }
 
-    fn rank_order_params(&self) -> Vec<&dyn rusqlite::ToSql> {
-        let (query, fts_match) = match self {
-            ChannelMatch::CorePrefix { query, .. }
-            | ChannelMatch::Words {
-                query,
-                substring_match: None,
-                ..
-            } => (query, None),
-            ChannelMatch::Words {
-                query,
-                fts_match,
-                substring_match: Some(_),
-            } => (query, Some(fts_match)),
-            ChannelMatch::All | ChannelMatch::Like(_) => return Vec::new(),
-        };
-        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&query.folded; 4];
-        if let Some(fts_match) = fts_match {
-            params.push(fts_match);
-        }
-        params
+    /// The ORDER BY terms of `rank_order`.
+    pub(crate) fn rank_order_sql(&self) -> Option<String> {
+        self.rank_order().map(|(sql, _)| sql)
     }
+
+    /// The values to bind to `rank_order_sql`, in order.
+    pub(crate) fn rank_order_values(&self) -> Vec<rusqlite::types::Value> {
+        self.rank_order()
+            .map(|(_, values)| values)
+            .unwrap_or_default()
+    }
+}
+
+/// Whether some permanent live channel is called exactly `query` (folded):
+/// then the user most likely wants that channel, not an event that merely
+/// runs on a slot with a similar label.
+fn names_a_permanent_channel(conn: &Connection, query: &str) -> rusqlite::Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM channels INDEXED BY index_channels_name_core
+             WHERE name_core = ? AND media_type = 0 AND row_kind = 0
+             AND event_start IS NULL AND url IS NOT NULL AND hidden = 0
+             LIMIT 1",
+        )?
+        .query_row(params![query], |_| Ok(()))
+        .optional()?
+        .is_some())
 }
 
 pub fn search(filters: Filters) -> Result<Vec<Channel>> {
@@ -1319,7 +1586,12 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     if let Some(ref season) = filters.season {
         params.push(season);
     }
-    params.extend(matcher.rank_order_params());
+    let rank_values = matcher.rank_order_values();
+    params.extend(
+        rank_values
+            .iter()
+            .map(|value| value as &dyn rusqlite::ToSql),
+    );
     params.push(&offset);
     params.push(&PAGE_SIZE);
     let mut stmt = sql.prepare_cached(&sql_query)?;
@@ -2110,19 +2382,19 @@ pub fn edit_custom_channel(channel: CustomChannel) -> Result<()> {
 }
 
 fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()> {
-    let name_core = search_text::name_core(&channel.data.name);
-    let variant_key = search_text::variant_key(
+    let derived = search_text::derive(
         &channel.data.name,
-        &name_core,
         channel.data.media_type,
         channel.data.series_id.is_some(),
+        now_unix(),
     );
     tx.execute(
         r#"
         UPDATE channels
         SET name = ?, image = ?, url = ?, media_type = ?, group_id = ?,
             search_name = ?, name_core = ?, row_kind = ?,
-            variant_key = ?, variant_rep = 1, variant_count = 1
+            variant_key = ?, variant_rep = 1, variant_count = 1,
+            event_start = ?, event_end_estimate = ?, event_feed = ?, prefix = ?
         WHERE id = ?
     "#,
         params![
@@ -2131,10 +2403,14 @@ fn edit_custom_channel_tx(channel: CustomChannel, tx: &Transaction) -> Result<()
             channel.data.url,
             channel.data.media_type,
             channel.data.group_id,
-            search_text::search_name(&channel.data.name),
-            name_core,
-            search_text::row_kind(&channel.data.name),
-            variant_key,
+            derived.search_name,
+            derived.name_core,
+            derived.row_kind,
+            derived.variant_key,
+            derived.event_start,
+            derived.event_end_estimate,
+            derived.event_feed,
+            derived.prefix,
             channel.data.id
         ],
     )?;
@@ -2680,6 +2956,8 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(VARIANT_MIGRATION).unwrap();
     conn.execute_batch(VARIANT_INDEXES).unwrap();
     conn.execute_batch(CATEGORY_INDEX_MIGRATION).unwrap();
+    conn.execute_batch(EVENT_MIGRATION).unwrap();
+    conn.execute_batch(EVENT_INDEX_MIGRATION).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -3006,6 +3284,7 @@ pub fn restore_preserve_snapshot(tx: &Transaction, source_id: i64) -> Result<()>
 /// statistics.
 pub fn analyze(tx: &Transaction) -> Result<()> {
     rebuild_search_index(tx)?;
+    regroup_event_feeds(tx)?;
     recompute_variants(tx, VariantScope::All)?;
     tx.execute("ANALYZE;", params![])?;
     Ok(())
@@ -3350,10 +3629,10 @@ pub(crate) mod test_sql {
                 "US - ESPN 2 HD ◉", // core starts with "espn "
                 "SAF - ESPN2 HD",   // same after normalization
                 "US - ESPN NEWS HD ◉",
-                "US - ESPN+ 345 : NO EVENT", // tier 1 but an empty event slot
                 "US - ESPNU COLLEGE SPORTS HD", // prefix of a longer word
-                "US - NCAAF 01 : ESPN",      // word somewhere in the name
-                "##### ESPN PLUS #####",     // separator: always last
+                "US - NCAAF 01 : ESPN",         // word somewhere in the name
+                "US - ESPN+ 345 : NO EVENT",    // empty event slot: after every real row
+                "##### ESPN PLUS #####",        // separator: always last
             ]
         );
     }
@@ -3626,7 +3905,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 15);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })
@@ -4117,6 +4396,128 @@ pub(crate) mod test_sql {
         );
         delete_custom_channel(id).unwrap();
         assert_eq!(row("LAT - ESPN HD").3, 1);
+    }
+
+    #[test]
+    fn event_migration_backfills_existing_rows() {
+        let _guard = db_test();
+        let source_id = test_source("events-backfill");
+        // 2026-11-30 02:05 UTC; the source was last refreshed then.
+        let refreshed = 1_796_004_300_i64;
+        get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE sources SET last_updated = ? WHERE id = ?",
+                params![refreshed, source_id],
+            )
+            .unwrap();
+        do_tx(|tx| {
+            // Rows as migrations 10-13 left them: derived as ordinary names.
+            for (i, name) in [
+                "US - NBA GAME 09 : GOLDEN STATE WARRIORS @ LA CLIPPERS NOV 29 – 8:30 PM ET / 1:30 AM UK (NOV 30)",
+                "US - NBA GAME 17 : WARRIORS @ LA CLIPPERS (LA CLIPPERS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+                "US - NBA GAME 11 :",
+                "US - NBA TV HD",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let core = search_text::name_core(name);
+                tx.execute(
+                    "INSERT INTO channels (name, url, media_type, source_id, favorite, hidden, search_name, name_core, row_kind, variant_key) VALUES (?1, ?2, 0, ?3, 0, 0, ?4, ?5, 0, ?6)",
+                    params![
+                        name,
+                        format!("http://example.invalid/events-backfill/{i}.ts"),
+                        source_id,
+                        search_text::search_name(name),
+                        core,
+                        search_text::variant_key(name, &core, 0, false),
+                    ],
+                )?;
+            }
+            backfill_events(tx)?;
+            Ok(())
+        })
+        .unwrap();
+        type Row = (
+            String,
+            String,
+            u8,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            u8,
+            i64,
+            i64,
+        );
+        let rows: Vec<Row> = get_conn()
+            .unwrap()
+            .prepare(
+                "SELECT name, name_core, row_kind, variant_key, event_start, event_end_estimate, event_feed, variant_rep, variant_count FROM channels WHERE source_id = ? ORDER BY id",
+            )
+            .unwrap()
+            .query_map(params![source_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let start = 1_796_002_200; // 2026-11-30 01:30 UTC
+        let key = "ev|us|nba game|1796002200|golden state warriors la clippers";
+        assert_eq!(rows[0].1, "golden state warriors la clippers");
+        assert_eq!(
+            (
+                rows[0].3.as_deref(),
+                rows[0].4,
+                rows[0].5,
+                rows[0].6,
+                rows[0].7,
+                rows[0].8
+            ),
+            (Some(key), Some(start), Some(start + 4 * 3600), 0, 1, 2)
+        );
+        // The shorter spelling of the same fixture joined the main feed.
+        assert_eq!(rows[1].1, "warriors la clippers");
+        assert_eq!(
+            (
+                rows[1].3.as_deref(),
+                rows[1].4,
+                rows[1].6,
+                rows[1].7,
+                rows[1].8
+            ),
+            (Some(key), Some(start), 1, 0, 2)
+        );
+        // Empty slot: placeholder, never grouped.
+        assert_eq!(
+            (
+                rows[2].1.as_str(),
+                rows[2].2,
+                rows[2].3.as_deref(),
+                rows[2].4
+            ),
+            ("nba game 11", search_text::ROW_KIND_PLACEHOLDER, None, None)
+        );
+        // Ordinary channel: untouched.
+        assert_eq!(
+            (
+                rows[3].1.as_str(),
+                rows[3].2,
+                rows[3].3.as_deref(),
+                rows[3].4
+            ),
+            ("nba tv", 0, Some("us|nba tv"), None)
+        );
     }
 
     #[test]

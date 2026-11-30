@@ -26,7 +26,7 @@ pub const ROW_KIND_PLACEHOLDER: u8 = 1;
 pub const ROW_KIND_SEPARATOR: u8 = 2;
 
 /// Tokens that describe the stream, not the channel.
-const QUALITY_TOKENS: [&str; 11] = [
+pub(crate) const QUALITY_TOKENS: [&str; 11] = [
     "sd", "hd", "fhd", "uhd", "4k", "8k", "hevc", "raw", "hdr", "50fps", "60fps",
 ];
 
@@ -124,7 +124,7 @@ pub fn row_kind(name: &str) -> u8 {
 }
 
 /// Removes one leading `XX - ` tag (2-6 ASCII letters/digits/`+`).
-fn strip_prefix_tag(name: &str) -> &str {
+pub(crate) fn strip_prefix_tag(name: &str) -> &str {
     let trimmed = name.trim_start();
     let tag_len = trimmed
         .bytes()
@@ -429,6 +429,82 @@ pub fn variant_key(name: &str, core: &str, media_type: u8, is_episode: bool) -> 
         Some(year) => format!("{core}|{year}"),
         None => format!("{core}|"),
     })
+}
+
+/// Everything stored about a channel that is derived from its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Derived {
+    pub search_name: String,
+    pub name_core: String,
+    pub row_kind: u8,
+    pub variant_key: Option<String>,
+    /// Start of the event an event slot carries (unix seconds).
+    pub event_start: Option<i64>,
+    /// `event_start` plus the estimated live window.
+    pub event_end_estimate: Option<i64>,
+    /// 0 for the main feed of an event, 1 for an alternate feed.
+    pub event_feed: u8,
+    /// Leading country / language tag, upper-cased (`US`, `EN`).
+    pub prefix: Option<String>,
+}
+
+/// Derives the stored name columns. For live event slots (see
+/// `event_slot`) the core name is the event title rather than the whole
+/// string with its slot number and times, an empty slot is a placeholder
+/// row, and the feeds of one event share a variant key. `reference` (unix
+/// seconds, normally the time of the import) anchors dates without a year.
+pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> Derived {
+    // A numbered slot with text but no readable time (`NCAAF 01 : ESPN`,
+    // a pointer to another channel) is left as an ordinary name: its text is
+    // not known to be an event title.
+    let event = (media_type == 0 && !is_episode && row_kind(name) != ROW_KIND_SEPARATOR)
+        .then(|| crate::event_slot::parse(name))
+        .flatten()
+        .filter(|event| event.is_empty() || event.time.is_some());
+    let Some(event) = event else {
+        let name_core = name_core(name);
+        return Derived {
+            search_name: search_name(name),
+            row_kind: row_kind(name),
+            variant_key: variant_key(name, &name_core, media_type, is_episode),
+            name_core,
+            event_start: None,
+            event_end_estimate: None,
+            event_feed: 0,
+            prefix: prefix_tag(name).map(str::to_uppercase),
+        };
+    };
+    let prefix = prefix_tag(name).unwrap_or_default();
+    if event.is_empty() {
+        let core = fold(&event.slot);
+        return Derived {
+            search_name: search_name(name),
+            name_core: if core.is_empty() { fold(name) } else { core },
+            row_kind: ROW_KIND_PLACEHOLDER,
+            variant_key: None,
+            event_start: None,
+            event_end_estimate: None,
+            event_feed: 0,
+            prefix: prefix_tag(name).map(str::to_uppercase),
+        };
+    }
+    let core = fold(&event.title);
+    let name_core = if core.is_empty() { fold(name) } else { core };
+    let event_start = event.time.and_then(|time| time.to_unix_near(reference));
+    Derived {
+        search_name: search_name(name),
+        row_kind: ROW_KIND_NORMAL,
+        variant_key: Some(match event_start {
+            Some(start) => crate::event_slot::feed_group_key(prefix, &event, start),
+            None => format!("{}|{name_core}", prefix.to_lowercase()),
+        }),
+        event_end_estimate: event_start
+            .map(|start| start + crate::event_slot::live_window_secs(&event.slot, &event.title)),
+        event_start,
+        event_feed: u8::from(event.note.is_some()),
+        name_core,
+        prefix: prefix_tag(name).map(str::to_uppercase),
+    }
 }
 
 fn is_quality_token(token: &str) -> bool {
@@ -767,5 +843,100 @@ mod test_search_text {
         assert_eq!(key("##### ESPN PLUS #####", 0), None);
         assert_eq!(key("US - ESPN+ 345 : NO EVENT", 0), None);
         assert_eq!(variant_key("S01E01", "s 01e 01", 1, true), None);
+    }
+
+    #[test]
+    fn derive_treats_event_slots_specially() {
+        // 2026-11-30 02:05 UTC.
+        let reference = 1_796_004_300;
+        let main = derive(
+            "US - NBA GAME 09 : GOLDEN STATE WARRIORS @ LA CLIPPERS NOV 29 – 8:30 PM ET / 1:30 AM UK (NOV 30)",
+            0,
+            false,
+            reference,
+        );
+        assert_eq!(main.name_core, "golden state warriors la clippers");
+        assert!(
+            main.search_name
+                .starts_with("us nba game 09 golden state warriors")
+        );
+        assert_eq!(main.row_kind, ROW_KIND_NORMAL);
+        assert_eq!(main.event_start, Some(1_796_002_200)); // 2026-11-30 01:30 UTC
+        assert_eq!(main.event_end_estimate, Some(1_796_002_200 + 4 * 3600));
+        assert_eq!(main.event_feed, 0);
+        assert_eq!(
+            main.variant_key.as_deref(),
+            Some("ev|us|nba game|1796002200|golden state warriors la clippers")
+        );
+        let arena = derive(
+            "US - NBA GAME 17 : WARRIORS @ LA CLIPPERS (LA CLIPPERS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            0,
+            false,
+            reference,
+        );
+        assert_eq!(arena.name_core, "warriors la clippers");
+        assert_eq!(arena.event_feed, 1);
+        assert_eq!(arena.event_start, main.event_start);
+
+        let empty = derive("US - NBA GAME 11 :", 0, false, reference);
+        assert_eq!(empty.name_core, "nba game 11");
+        assert_eq!(empty.row_kind, ROW_KIND_PLACEHOLDER);
+        assert_eq!((empty.variant_key, empty.event_start), (None, None));
+        let no_event = derive("US - UFC 27 : NO EVENT", 0, false, reference);
+        assert_eq!(
+            (no_event.row_kind, no_event.name_core.as_str()),
+            (ROW_KIND_PLACEHOLDER, "ufc 27")
+        );
+
+        // Ordinary channels, movies and separators are untouched.
+        let team = derive(
+            "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+            0,
+            false,
+            reference,
+        );
+        assert_eq!(team.name_core, "nba teams golden state warriors");
+        assert_eq!(
+            team.variant_key.as_deref(),
+            Some("us|nba teams golden state warriors")
+        );
+        assert_eq!((team.event_start, team.event_feed), (None, 0));
+        assert_eq!(team.prefix.as_deref(), Some("US"));
+        assert_eq!(main.prefix.as_deref(), Some("US"));
+        assert_eq!(empty.prefix.as_deref(), Some("US"));
+        assert_eq!(
+            derive("  uk - BBC ONE", 0, false, reference)
+                .prefix
+                .as_deref(),
+            Some("UK")
+        );
+        assert_eq!(
+            derive("Discovery - Science", 0, false, reference).prefix,
+            None
+        );
+        let movie = derive("EN - The 15:17 to Paris - 2018", 1, false, reference);
+        assert_eq!(movie.event_start, None);
+        assert_eq!(
+            movie.variant_key.as_deref(),
+            Some("the 15 17 to paris|2018")
+        );
+        // A numbered slot without a time stays an ordinary name.
+        let pointer = derive("US - NCAAF 01 : ESPN", 0, false, reference);
+        assert_eq!(pointer.name_core, "ncaaf 01 espn");
+        assert_eq!(
+            (pointer.row_kind, pointer.event_start),
+            (ROW_KIND_NORMAL, None)
+        );
+        assert_eq!(pointer.variant_key.as_deref(), Some("us|ncaaf 01 espn"));
+        let separator = derive(
+            "##### NBA GAME 01 : X NOV 29 – 8:30 PM ET #####",
+            0,
+            false,
+            reference,
+        );
+        assert_eq!(
+            (separator.row_kind, separator.event_start),
+            (ROW_KIND_SEPARATOR, None)
+        );
     }
 }
