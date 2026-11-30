@@ -221,8 +221,11 @@
             </ft-setting>
             <ft-setting label="Delete everything" labelId="l-reset" help="Removes all sources, favourites, history and settings. Use it only if an update did not fix a problem.">
               @if (confirming() === "everything") {
-                <button type="button" data-f data-k="resetyes" class="ft-act ft-act-warn" [disabled]="!!busy()" (click)="deleteEverything()">Delete it all</button>
+                <span class="ft-ask">Fred TV will close when it is done. Open it again to start fresh.</span>
+                <button type="button" data-f data-k="resetyes" class="ft-act ft-act-warn" [disabled]="!!busy()" (click)="deleteEverything()">Delete it all and close</button>
                 <button type="button" data-f data-k="resetno" class="ft-act" (click)="confirming.set(null)">Cancel</button>
+              } @else if (closing()) {
+                <span class="ft-ask" role="status">Deleting. Fred TV is closing…</span>
               } @else {
                 <button type="button" data-f data-k="reset" class="ft-act ft-act-warn" aria-describedby="l-reset" [disabled]="!!busy()" (click)="confirming.set('everything')">Delete everything…</button>
               }

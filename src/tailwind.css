@@ -899,9 +899,11 @@ html.ft body[data-kbd] input[data-f]:focus {
 
   .ft-set-ctl {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.8rem;
+    justify-content: flex-end;
+    gap: 0.3rem 0.8rem;
   }
 
   .ft-set-block {
