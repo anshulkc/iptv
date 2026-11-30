@@ -665,6 +665,37 @@ pub fn get_variants(channel_id: i64) -> Result<Variants> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IndexState {
+    /// Searches are ranked and typo tolerant.
+    Ready,
+    /// Channels changed since the index was built. The next search rebuilds
+    /// it first (about a second on a large catalog); if it cannot, searches
+    /// fall back to a plain substring match and report `index_ready: false`.
+    Stale,
+    /// A rebuild is running (end of an import, or a search after a change).
+    Rebuilding,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchIndexStatus {
+    pub state: IndexState,
+}
+
+/// Cheap to call (one indexed read, never triggers a rebuild): lets the UI
+/// say that search is being updated instead of looking stuck or degraded.
+pub fn search_index_status() -> Result<SearchIndexStatus> {
+    let state = if sql::search_index_rebuilding() {
+        IndexState::Rebuilding
+    } else if sql::search_index_is_dirty(&*sql::get_conn()?)? {
+        IndexState::Stale
+    } else {
+        IndexState::Ready
+    };
+    Ok(SearchIndexStatus { state })
+}
+
 /// How well a folded category name matches the query; lower is better.
 fn category_score(name: &str, query: &SearchQuery) -> Option<u8> {
     let q = query.folded.as_str();
@@ -1897,5 +1928,84 @@ mod test_browse {
         })
         .unwrap();
         assert_eq!(names(&second.items), vec!["EN - Joker - 1989"]);
+    }
+
+    /// The index state once no rebuild is running. Other tests build
+    /// throwaway databases in parallel, and those rebuilds are counted too.
+    fn settled_state() -> IndexState {
+        for _ in 0..200 {
+            let state = search_index_status().unwrap().state;
+            if state != IndexState::Rebuilding {
+                return state;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        IndexState::Rebuilding
+    }
+
+    #[test]
+    fn index_status_follows_changes_and_rebuilds() {
+        let _guard = db_test();
+        let source_id = seed_catalog("index-status");
+        assert_eq!(settled_state(), IndexState::Ready);
+
+        // A single-row change leaves the index stale until the next search.
+        let custom = crate::types::CustomChannel {
+            data: crate::sql::test_sql::test_channel(
+                "My Garden Webcam",
+                "http://example.invalid/index-status/cam.ts",
+                source_id,
+                0,
+            ),
+            headers: None,
+        };
+        sql::do_tx(|tx| sql::add_custom_channel(tx, custom)).unwrap();
+        assert_eq!(settled_state(), IndexState::Stale);
+        assert_eq!(settled_state(), IndexState::Stale);
+        let result = search_grouped(request(source_id, "garden webcam")).unwrap();
+        assert!(result.index_ready);
+        assert_eq!(result.groups[0].total, 1);
+        assert_eq!(settled_state(), IndexState::Ready);
+
+        {
+            let _running = sql::RebuildInProgress::start();
+            assert_eq!(search_index_status().unwrap().state, IndexState::Rebuilding);
+        }
+        assert_eq!(settled_state(), IndexState::Ready);
+        assert_eq!(
+            serde_json::to_value(SearchIndexStatus {
+                state: IndexState::Ready
+            })
+            .unwrap()["state"],
+            "ready"
+        );
+    }
+
+    #[test]
+    fn stale_index_that_cannot_be_rebuilt_is_reported() {
+        let _guard = db_test();
+        let source_id = seed_catalog("index-fallback");
+        let mut writer = sql::get_conn().unwrap();
+        writer
+            .execute(
+                "INSERT OR REPLACE INTO search_state (key, value) VALUES ('fts_dirty', 1)",
+                [],
+            )
+            .unwrap();
+        // A writer (an import) holds the lock, so the rebuild is postponed.
+        let tx = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let result = search_grouped(request(source_id, "ESPN2")).unwrap();
+        assert!(!result.index_ready);
+        assert_eq!(result.mode, MatchMode::Literal);
+        assert_eq!(names(&result.groups[0].items), vec!["SAF - ESPN2 HD"]);
+        assert_eq!(settled_state(), IndexState::Stale);
+        tx.rollback().unwrap();
+        drop(writer);
+        let result = search_grouped(request(source_id, "ESPN2")).unwrap();
+        assert!(result.index_ready);
+        assert_eq!(result.mode, MatchMode::Words);
+        assert_eq!(result.groups[0].total, 2);
     }
 }

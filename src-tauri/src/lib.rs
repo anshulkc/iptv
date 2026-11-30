@@ -69,6 +69,7 @@ pub fn run() {
             search_grouped,
             browse,
             get_variants,
+            search_index_status,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -265,6 +266,11 @@ fn browse(request: browse::BrowseRequest) -> Result<browse::BrowsePage, String> 
 #[tauri::command(async)]
 fn get_variants(channel_id: i64) -> Result<browse::Variants, String> {
     browse::get_variants(channel_id).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn search_index_status() -> Result<browse::SearchIndexStatus, String> {
+    browse::search_index_status().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

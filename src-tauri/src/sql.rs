@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::vec;
@@ -562,6 +563,31 @@ pub(crate) fn recompute_variants(
     }
 }
 
+/// Number of full-text index rebuilds running in this process right now.
+static INDEX_REBUILDS: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks a rebuild as running for as long as it is alive.
+pub(crate) struct RebuildInProgress;
+
+impl RebuildInProgress {
+    pub(crate) fn start() -> Self {
+        INDEX_REBUILDS.fetch_add(1, Ordering::SeqCst);
+        RebuildInProgress
+    }
+}
+
+impl Drop for RebuildInProgress {
+    fn drop(&mut self) {
+        INDEX_REBUILDS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether the full-text index is being rebuilt (end of an import, or the
+/// first search after a single-row change).
+pub(crate) fn search_index_rebuilding() -> bool {
+    INDEX_REBUILDS.load(Ordering::SeqCst) > 0
+}
+
 const SEARCH_INDEX_DIRTY_KEY: &str = "fts_dirty";
 const SEARCH_INDEX_GENERATION_KEY: &str = "fts_generation";
 
@@ -569,6 +595,7 @@ const SEARCH_INDEX_GENERATION_KEY: &str = "fts_generation";
 /// to date. ~0.8 s for 250k channels; run it once per bulk change rather than
 /// once per row.
 fn rebuild_search_index(conn: &Connection) -> rusqlite::Result<()> {
+    let _rebuilding = RebuildInProgress::start();
     conn.execute(
         "INSERT INTO channels_fts(channels_fts) VALUES('rebuild')",
         [],
