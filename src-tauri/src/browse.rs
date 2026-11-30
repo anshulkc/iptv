@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, Row, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 
+use crate::event_slot::{self, EventState};
 use crate::search_text::{self, NameParts, SearchQuery};
 use crate::sql::{self, ChannelMatch};
 use crate::types::Channel;
@@ -37,17 +38,100 @@ pub struct Item {
     /// Prefix, quality and tags in one string (`EN · 4K · MULTI-SUB`), for a
     /// version picker.
     pub variant_label: String,
-    /// Visible forms of this title (quality / language versions), this row
-    /// included. 1 when it has no variants.
+    /// Visible forms of this title (quality / language versions, or the
+    /// feeds of one event), this row included. 1 when it has no variants.
     pub variant_count: u32,
+    /// Set for live event slots: what the slot carries and when. For these
+    /// rows `title` is the event title and `variant_label` names the feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventInfo>,
+    /// True for a permanent live channel (always on air), as opposed to an
+    /// event slot. Lets a result list tell `NBA TEAMS - GOLDEN STATE
+    /// WARRIORS` from tonight's Warriors game.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub always_on: bool,
 }
 
+/// The event a live event slot carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventInfo {
+    /// The slot, without country prefix: `NBA GAME 09`. May be empty.
+    pub slot: String,
+    /// `GOLDEN STATE WARRIORS @ LA CLIPPERS`; empty for an empty slot.
+    pub title: String,
+    /// Which feed this is (`LA CLIPPERS IN-ARENA`, `Home`, `ESPAÑOL`);
+    /// absent for the main feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Start in unix seconds. Names carry no year, so it is the occurrence
+    /// nearest to the last import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<i64>,
+    /// ESTIMATED end of the live window (unix seconds): names never say how
+    /// long an event lasts, so this is the start plus a default per kind of
+    /// event (4 h; 6 h fight cards; 8 h day-long sports). `state` turns from
+    /// `live` to `ended` here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at_estimate: Option<i64>,
+    /// True when the name gave a time but no date; the date was taken as
+    /// the one nearest to the last import.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub date_inferred: bool,
+    /// Where the event is relative to the clock when the request was served.
+    pub state: EventState,
+}
+
+/// Stored event times of a row: start and estimated end (unix seconds).
+type EventTimes = (Option<i64>, Option<i64>);
+
 impl Item {
-    fn from_channel(channel: Channel, variant_count: u32) -> Self {
-        let parts = search_text::name_parts(&channel.name);
+    fn from_channel(channel: Channel, variant_count: u32, stored: EventTimes) -> Self {
+        let mut parts = search_text::name_parts(&channel.name);
+        let mut variant_label = parts.label();
+        let slot = (channel.media_type == 0 && channel.series_id.is_none())
+            .then(|| event_slot::parse(&channel.name))
+            .flatten();
+        let event = slot.map(|slot| {
+            let now = sql::now_unix();
+            // Normally stored at import; computed here for rows that predate
+            // the columns.
+            let starts_at = stored.0.or_else(|| slot.time?.to_unix_near(now));
+            let ends_at_estimate = stored.1.or_else(|| {
+                Some(starts_at? + event_slot::live_window_secs(&slot.slot, &slot.title))
+            });
+            let state = if slot.is_empty() {
+                EventState::Empty
+            } else {
+                event_slot::state_at(now, starts_at, ends_at_estimate)
+            };
+            parts.title = if slot.title.is_empty() {
+                slot.slot.clone()
+            } else {
+                slot.title.clone()
+            };
+            variant_label = match &slot.note {
+                Some(note) if !slot.slot.is_empty() => format!("{} · {note}", slot.slot),
+                Some(note) => note.clone(),
+                None => slot.slot.clone(),
+            };
+            EventInfo {
+                date_inferred: slot.time.is_some_and(|time| time.date.is_none()),
+                starts_at: starts_at.filter(|_| !slot.is_empty()),
+                ends_at_estimate: ends_at_estimate.filter(|_| !slot.is_empty()),
+                slot: slot.slot,
+                title: slot.title,
+                note: slot.note,
+                state,
+            }
+        });
         Item {
-            variant_label: parts.label(),
+            always_on: event.is_none()
+                && channel.media_type == 0
+                && channel.series_id.is_none()
+                && search_text::row_kind(&channel.name) == search_text::ROW_KIND_NORMAL,
+            variant_label,
             variant_count: variant_count.max(1),
+            event,
             channel,
             parts,
         }
@@ -55,7 +139,12 @@ impl Item {
 
     fn from_row(row: &Row) -> rusqlite::Result<Self> {
         let variant_count = row.get::<_, Option<u32>>("variant_count")?.unwrap_or(1);
-        Ok(Item::from_channel(sql::row_to_channel(row)?, variant_count))
+        let stored = (row.get("event_start")?, row.get("event_end_estimate")?);
+        Ok(Item::from_channel(
+            sql::row_to_channel(row)?,
+            variant_count,
+            stored,
+        ))
     }
 }
 
@@ -813,19 +902,25 @@ pub fn get_home_rows() -> Result<Vec<HomeRowItems>> {
         .iter()
         .flat_map(|row| row.channels.iter().filter_map(|channel| channel.id))
         .collect();
-    let mut counts: HashMap<i64, u32> = HashMap::new();
+    let mut counts: HashMap<i64, (u32, EventTimes)> = HashMap::new();
     if !ids.is_empty() {
         let conn = sql::get_conn()?;
         // Chunked: a statement takes a limited number of parameters.
         for chunk in ids.chunks(500) {
             let statement = format!(
-                "SELECT id, variant_count FROM channels WHERE id IN ({})",
+                "SELECT id, variant_count, event_start, event_end_estimate FROM channels WHERE id IN ({})",
                 sql::generate_placeholders(chunk.len())
             );
             let mut stmt = conn.prepare(&statement)?;
             let mut found = stmt.query(params_from_iter(chunk.iter()))?;
             while let Some(row) = found.next()? {
-                counts.insert(row.get(0)?, row.get::<_, Option<u32>>(1)?.unwrap_or(1));
+                counts.insert(
+                    row.get(0)?,
+                    (
+                        row.get::<_, Option<u32>>(1)?.unwrap_or(1),
+                        (row.get(2)?, row.get(3)?),
+                    ),
+                );
             }
         }
     }
@@ -840,11 +935,11 @@ pub fn get_home_rows() -> Result<Vec<HomeRowItems>> {
                 .channels
                 .into_iter()
                 .map(|channel| {
-                    let count = channel
+                    let (count, stored) = channel
                         .id
                         .and_then(|id| counts.get(&id).copied())
-                        .unwrap_or(1);
-                    Item::from_channel(channel, count)
+                        .unwrap_or((1, (None, None)));
+                    Item::from_channel(channel, count, stored)
                 })
                 .collect(),
             progress: row.progress,
@@ -2560,5 +2655,517 @@ mod test_browse {
                 );
             }
         }
+    }
+
+    /// 2026-11-29 9:05 PM ET: the moment of the report behind event ranking.
+    const REPORT_TIME: i64 = 1_796_004_300;
+
+    fn tag(item: &Item) -> String {
+        let name: String = item.channel.name.chars().take(64).collect();
+        match &item.event {
+            Some(event) => format!("[{:?}] {name}", event.state),
+            None => name,
+        }
+    }
+
+    /// Manual: prints result lists on a COPY of a real database, with the
+    /// clock fixed at `REPORT_TIME`.
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_events_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_events_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        sql::set_test_now(REPORT_TIME);
+        for query in ["warriors nba", "warriors", "nba", "ufc", "espn", "bbc one"] {
+            let filters = crate::types::Filters {
+                query: Some(query.to_string()),
+                source_ids: source_ids.clone(),
+                media_types: Some(vec![0, 1, 2]),
+                view_type: view_type::ALL,
+                page: 1,
+                series_id: None,
+                group_id: None,
+                use_keywords: false,
+                sort: sort_type::PROVIDER,
+                season: None,
+            };
+            let mut rows = Vec::new();
+            let search_ms = median_ms(|| rows = sql::search(filters.clone()).unwrap());
+            println!(
+                "AFTER search {query:?} ({search_ms:.2} ms): {}",
+                rows.iter()
+                    .take(12)
+                    .map(|c| tag(&Item::from_channel(c.clone(), 1, (None, None))))
+                    .collect::<Vec<_>>()
+                    .join(" || ")
+            );
+            for collapse in [false, true] {
+                let request = GroupedSearchRequest {
+                    query: query.to_string(),
+                    source_ids: source_ids.clone(),
+                    scope: Some(0),
+                    limit: Some(10),
+                    collapse_variants: collapse,
+                };
+                let mut result = None;
+                let ms = median_ms(|| result = Some(search_grouped(request.clone()).unwrap()));
+                let result = result.unwrap();
+                println!(
+                    "AFTER grouped live {query:?} collapse {collapse} ({ms:.2} ms, total {}): {}",
+                    result.groups[0].total,
+                    result.groups[0]
+                        .items
+                        .iter()
+                        .map(|i| format!("{} x{}", tag(i), i.variant_count))
+                        .collect::<Vec<_>>()
+                        .join(" || ")
+                );
+            }
+        }
+        // Feeds of one event.
+        let conn = sql::get_conn().unwrap();
+        let (groups, rows, largest): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), SUM(n), MAX(n) FROM (SELECT COUNT(*) AS n FROM channels WHERE variant_key LIKE 'ev|%' GROUP BY source_id, variant_key HAVING n > 1)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM channels WHERE event_start IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        println!(
+            "timed event rows {events}; events with several feeds: {groups} groups covering {rows} rows, largest {largest}"
+        );
+        let samples: Vec<String> = conn
+            .prepare(
+                "SELECT group_concat(name, ' ~ ') FROM channels WHERE variant_key IN (SELECT variant_key FROM channels WHERE variant_key LIKE 'ev|%' GROUP BY variant_key HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC, variant_key LIMIT 400) GROUP BY variant_key",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for sample in samples.iter().step_by(samples.len().max(1) / 14 + 1) {
+            println!("FEEDS: {}", sample.chars().take(420).collect::<String>());
+        }
+        let warriors: i64 = conn
+            .query_row(
+                "SELECT id FROM channels WHERE name LIKE 'US - NBA GAME 17 : WARRIORS @ LA CLIPPERS%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(conn);
+        let variants = get_variants(warriors).unwrap();
+        println!(
+            "get_variants(NBA GAME 17): {:?}",
+            variants
+                .variants
+                .iter()
+                .map(|v| format!(
+                    "{} | {} | {:?}",
+                    v.parts.title,
+                    v.variant_label,
+                    v.event.as_ref().map(|e| e.state)
+                ))
+                .collect::<Vec<_>>()
+        );
+        sql::set_test_now(0);
+    }
+
+    const HOUR: i64 = 3600;
+    /// Start of Warriors @ Clippers: NOV 29 8:30 PM ET = 2026-11-30 01:30 UTC.
+    const TIP_OFF: i64 = 1_796_002_200;
+
+    /// The names from the report, imported with the clock at `REPORT_TIME`.
+    fn seed_events(source_name: &str) -> i64 {
+        sql::set_test_now(REPORT_TIME);
+        let source_id = crate::sql::test_sql::test_source(source_name);
+        let names = [
+            "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+            "US - NBA GAME 11 :",
+            "US - NBA GAME 18 : WARRIORS @ LA CLIPPERS (WARRIORS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            "US - NBA GAME 17 : WARRIORS @ LA CLIPPERS (LA CLIPPERS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            "US - NBA GAME 09 : GOLDEN STATE WARRIORS @ LA CLIPPERS NOV 29 – 8:30 PM ET / 1:30 AM UK (NOV 30)",
+            "US - ESPN+ 471 : WARRIORS @ KINGS DEC 1 – 10:00 PM ET / DEC 2 – 3:00 AM UK",
+            "US - UFC 11 : CAGE WARRIORS 216 PRELIMS – DEC 05 – 01:00 PM ET / 06:00 PM UK",
+            "US - FLO 261 : Ice Hockey - Pelham Panthers vs Stratford Warriors (Home) - 27/11 19:30 ET - 28/11 00:30 UK",
+            "SE - DAZN PPV 48 : X-ROADS WARRIORS @ DEVONSHIRE COUGARS NOV 29 – 07:00 PM GMT",
+            "CA - PRIME 36 : CLIPPERS @ WARRIORS – NOV 29 – 3:28 PM ET / 8:28 PM UK",
+            "US - ESPN HD",
+            "US - ESPN 2 HD",
+            "US - ESPN+ 100 : HAWKS @ KNICKS NOV 29 – 8:00 PM ET / NOV 30 – 1:00 AM UK",
+            "US - ESPN+ 101 : NO EVENT",
+            "US - NBA TV HD",
+        ];
+        sql::do_tx(|tx| {
+            for (i, name) in names.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/{i}.ts");
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(name, &url, source_id, 0),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        source_id
+    }
+
+    /// Short names for the seeded rows, to keep expected lists readable.
+    fn short(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| match &item.event {
+                Some(event) if !event.slot.is_empty() => event.slot.clone(),
+                _ => item.channel.name.clone(),
+            })
+            .collect()
+    }
+
+    fn live_group(source_id: i64, query: &str, collapse: bool) -> MediaGroup {
+        search_grouped(GroupedSearchRequest {
+            scope: Some(0),
+            limit: Some(50),
+            collapse_variants: collapse,
+            ..request(source_id, query)
+        })
+        .unwrap()
+        .groups
+        .remove(0)
+    }
+
+    #[test]
+    fn event_items_say_what_is_on_and_when() {
+        let _guard = db_test();
+        let source_id = seed_events("events-items");
+        let group = live_group(source_id, "warriors nba", false);
+        assert_eq!(
+            short(&group.items),
+            vec![
+                "NBA GAME 09", // live, main feed
+                "NBA GAME 18", // live, alternate feeds in provider order
+                "NBA GAME 17",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+            ]
+        );
+        let main = &group.items[0];
+        assert_eq!(main.parts.title, "GOLDEN STATE WARRIORS @ LA CLIPPERS");
+        assert_eq!(main.variant_label, "NBA GAME 09");
+        assert_eq!(main.variant_count, 3);
+        assert!(!main.always_on);
+        assert_eq!(
+            main.event,
+            Some(EventInfo {
+                slot: "NBA GAME 09".to_string(),
+                title: "GOLDEN STATE WARRIORS @ LA CLIPPERS".to_string(),
+                note: None,
+                starts_at: Some(TIP_OFF),
+                ends_at_estimate: Some(TIP_OFF + 4 * HOUR),
+                date_inferred: false,
+                state: EventState::Live,
+            })
+        );
+        let arena = &group.items[2];
+        assert_eq!(arena.parts.title, "WARRIORS @ LA CLIPPERS");
+        assert_eq!(arena.variant_label, "NBA GAME 17 · LA CLIPPERS IN-ARENA");
+        let event = arena.event.as_ref().unwrap();
+        assert_eq!(event.note.as_deref(), Some("LA CLIPPERS IN-ARENA"));
+        assert_eq!(
+            (event.starts_at, event.state),
+            (Some(TIP_OFF), EventState::Live)
+        );
+        // The permanent team channel is flagged as such and has no event.
+        let team = &group.items[3];
+        assert!(team.always_on);
+        assert_eq!(team.event, None);
+        assert_eq!(team.parts.title, "NBA TEAMS - GOLDEN STATE WARRIORS");
+
+        // What the frontend receives.
+        let json = serde_json::to_value(&group.items).unwrap();
+        assert_eq!(json[0]["event"]["state"], "live");
+        assert_eq!(json[0]["event"]["slot"], "NBA GAME 09");
+        assert_eq!(json[0]["event"]["starts_at"], TIP_OFF);
+        assert_eq!(json[0]["event"]["ends_at_estimate"], TIP_OFF + 4 * HOUR);
+        assert!(json[0]["event"].get("note").is_none());
+        assert!(json[0]["event"].get("date_inferred").is_none());
+        assert!(json[0].get("always_on").is_none());
+        assert_eq!(json[2]["event"]["note"], "LA CLIPPERS IN-ARENA");
+        assert_eq!(json[3]["always_on"], true);
+        assert!(json[3].get("event").is_none());
+
+        // An empty slot and a slot without an event.
+        let empty = live_group(source_id, "nba game 11", false);
+        let event = empty.items[0].event.as_ref().unwrap();
+        assert_eq!(
+            (event.slot.as_str(), event.title.as_str()),
+            ("NBA GAME 11", "")
+        );
+        assert_eq!((event.state, event.starts_at), (EventState::Empty, None));
+        assert_eq!(empty.items[0].parts.title, "NBA GAME 11");
+        assert_eq!(
+            serde_json::to_value(&empty.items[0]).unwrap()["event"]["state"],
+            "empty"
+        );
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn event_state_follows_the_clock() {
+        let _guard = db_test();
+        let source_id = seed_events("events-clock");
+        let state_at = |now: i64| {
+            sql::set_test_now(now);
+            let group = live_group(source_id, "golden state warriors clippers", false);
+            let item = group
+                .items
+                .iter()
+                .find(|i| i.channel.name.starts_with("US - NBA GAME 09"))
+                .unwrap();
+            let event = item.event.clone().unwrap();
+            // The stored start does not move with the clock.
+            assert_eq!(event.starts_at, Some(TIP_OFF));
+            event.state
+        };
+        assert_eq!(state_at(TIP_OFF - 3 * 24 * HOUR), EventState::Upcoming);
+        assert_eq!(state_at(TIP_OFF - 1), EventState::Upcoming);
+        assert_eq!(state_at(TIP_OFF), EventState::Live);
+        assert_eq!(state_at(TIP_OFF + 4 * HOUR - 1), EventState::Live);
+        assert_eq!(state_at(TIP_OFF + 4 * HOUR), EventState::Ended);
+        assert_eq!(state_at(TIP_OFF + 30 * 24 * HOUR), EventState::Ended);
+
+        // The fight card gets the longer window: live 5 hours in.
+        sql::set_test_now(1_796_493_600 + 5 * HOUR); // DEC 05 1:00 PM ET + 5 h
+        let ufc = live_group(source_id, "cage warriors", false);
+        let event = ufc.items[0].event.clone().unwrap();
+        assert_eq!(event.starts_at, Some(1_796_493_600));
+        assert_eq!(event.ends_at_estimate, Some(1_796_493_600 + 6 * HOUR));
+        assert_eq!(event.state, EventState::Live);
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn events_lead_a_search_about_them() {
+        let _guard = db_test();
+        let source_id = seed_events("events-rank");
+        // 9:05 PM ET on NOV 29: Warriors @ Clippers is 35 minutes in.
+        let expected = vec![
+            "NBA GAME 09", // live: main feed, then the two in-arena feeds
+            "NBA GAME 18",
+            "NBA GAME 17",
+            "ESPN+ 471", // upcoming, soonest first: DEC 1
+            "UFC 11",    // DEC 5
+            "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD", // permanent
+            "PRIME 36",  // ended, most recent first: NOV 29 3:28 PM ET
+            "DAZN PPV 48", // NOV 29 7:00 PM GMT
+            "FLO 261",   // NOV 27
+        ];
+        assert_eq!(
+            short(&live_group(source_id, "warriors", false).items),
+            expected
+        );
+        // The existing `search` command returns the same order.
+        let legacy: Vec<String> = sql::search(crate::types::Filters {
+            query: Some("warriors".to_string()),
+            source_ids: vec![source_id],
+            media_types: Some(vec![0, 1, 2]),
+            view_type: view_type::ALL,
+            page: 1,
+            series_id: None,
+            group_id: None,
+            use_keywords: false,
+            sort: sort_type::PROVIDER,
+            season: None,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+        let grouped: Vec<String> = live_group(source_id, "warriors", false)
+            .items
+            .into_iter()
+            .map(|i| i.channel.name)
+            .collect();
+        assert_eq!(legacy, grouped);
+        // So does paging through browse.
+        let page = browse(BrowseRequest {
+            query: Some("warriors".to_string()),
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(short(&page.items), expected);
+
+        // Two days later the game is over and the Kings game is on.
+        sql::set_test_now(1_796_180_400 + HOUR); // DEC 1 10:00 PM ET + 1 h
+        assert_eq!(
+            short(&live_group(source_id, "warriors", false).items),
+            vec![
+                "ESPN+ 471", // live
+                "UFC 11",    // upcoming
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+                "NBA GAME 18", // ended, most recent first
+                "NBA GAME 17",
+                "NBA GAME 09",
+                "PRIME 36",
+                "DAZN PPV 48",
+                "FLO 261",
+            ]
+        );
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn a_channel_name_still_leads_with_the_channels() {
+        let _guard = db_test();
+        let source_id = seed_events("events-named");
+        // "espn" is the name of a permanent channel: the channels lead; the
+        // ESPN+ slot that is live comes right after the exact name; the
+        // upcoming one keeps its place by relevance; the empty slot is last.
+        assert_eq!(
+            short(&live_group(source_id, "espn", false).items),
+            vec![
+                "US - ESPN HD",
+                "ESPN+ 100", // live now
+                "US - ESPN 2 HD",
+                "ESPN+ 471", // upcoming: not moved
+                "ESPN+ 101", // empty slot
+            ]
+        );
+        // Before the game starts nothing is moved at all.
+        sql::set_test_now(REPORT_TIME - 6 * HOUR);
+        assert_eq!(
+            short(&live_group(source_id, "espn", false).items),
+            vec![
+                "US - ESPN HD",
+                "US - ESPN 2 HD",
+                "ESPN+ 100",
+                "ESPN+ 471",
+                "ESPN+ 101"
+            ]
+        );
+        // "nba" is not the exact name of a channel here: games first, then
+        // the permanent channels, the empty slot last.
+        sql::set_test_now(REPORT_TIME);
+        assert_eq!(
+            short(&live_group(source_id, "nba", false).items),
+            vec![
+                "NBA GAME 09",
+                "NBA GAME 18",
+                "NBA GAME 17",
+                "US - NBA TV HD",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+                "NBA GAME 11",
+            ]
+        );
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn feeds_of_one_event_collapse_into_one_item() {
+        let _guard = db_test();
+        let source_id = seed_events("events-feeds");
+        let group = live_group(source_id, "warriors", true);
+        assert_eq!(group.total, 7);
+        assert_eq!(
+            short(&group.items),
+            vec![
+                "NBA GAME 09", // stands for the three feeds
+                "ESPN+ 471",
+                "UFC 11",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+                "PRIME 36",
+                "DAZN PPV 48",
+                "FLO 261",
+            ]
+        );
+        assert_eq!(group.items[0].variant_count, 3);
+        assert_eq!(group.items[1].variant_count, 1);
+        // The version picker lists the feeds, main feed first.
+        let feeds = get_variants(group.items[0].channel.id.unwrap()).unwrap();
+        let mut labels: Vec<&str> = feeds
+            .variants
+            .iter()
+            .map(|v| v.variant_label.as_str())
+            .collect();
+        labels.sort();
+        assert_eq!(
+            labels,
+            vec![
+                "NBA GAME 09",
+                "NBA GAME 17 · LA CLIPPERS IN-ARENA",
+                "NBA GAME 18 · WARRIORS IN-ARENA"
+            ]
+        );
+        assert!(feeds.variants.iter().all(|v| {
+            v.event
+                .as_ref()
+                .is_some_and(|e| e.state == EventState::Live && e.starts_at == Some(TIP_OFF))
+        }));
+        // A different fixture at another time is not a feed of it.
+        let prime = get_variants(id_of(
+            source_id,
+            "CA - PRIME 36 : CLIPPERS @ WARRIORS – NOV 29 – 3:28 PM ET / 8:28 PM UK",
+        ))
+        .unwrap();
+        assert_eq!(prime.variants.len(), 1);
+        // Browsing live channels collapsed folds the feeds as well.
+        let page = browse(BrowseRequest {
+            collapse_variants: true,
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(13));
+        sql::set_test_now(0);
+    }
+
+    #[test]
+    fn dates_without_a_year_are_read_near_the_import() {
+        let _guard = db_test();
+        // Imported on 2027-01-01 12:00 UTC.
+        let new_year = 1_798_804_800;
+        sql::set_test_now(new_year);
+        let source_id = crate::sql::test_sql::test_source("events-year");
+        sql::do_tx(|tx| {
+            for (i, name) in [
+                "US - NBA GAME 01 : NETS @ HEAT DEC 31 – 8:00 PM ET / JAN 1 – 1:00 AM UK",
+                "US - NBA GAME 02 : BULLS @ SUNS JAN 2 – 8:00 PM ET / JAN 3 – 1:00 AM UK",
+                "US - PARAMOUNT 01 : ROMA VS LAZIO – 7:20 AM ET / 12:20 PM UK",
+            ]
+            .iter()
+            .enumerate()
+            {
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(
+                        name,
+                        &format!("http://example.invalid/events-year/{i}.ts"),
+                        source_id,
+                        0,
+                    ),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        let items = browse(browse_request(source_id, &[0])).unwrap().items;
+        let event = |i: usize| items[i].event.clone().unwrap();
+        // DEC 31 was yesterday (2026), JAN 2 is tomorrow (2027).
+        assert_eq!(event(0).starts_at, Some(1_798_765_200)); // 2027-01-01 01:00 UTC
+        assert_eq!(event(0).state, EventState::Ended);
+        assert_eq!(event(1).starts_at, Some(1_798_938_000)); // 2027-01-03 01:00 UTC
+        assert_eq!(event(1).state, EventState::Upcoming);
+        // Time only: today, 12:20 UTC, flagged as inferred.
+        assert_eq!(event(2).starts_at, Some(new_year + 20 * 60));
+        assert!(event(2).date_inferred);
+        assert!(!event(0).date_inferred);
+        assert_eq!(event(2).state, EventState::Upcoming);
+        sql::set_test_now(0);
     }
 }
