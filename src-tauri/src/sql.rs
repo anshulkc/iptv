@@ -306,6 +306,15 @@ const VARIANT_INDEXES: &str = r#"
     WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
 "#;
 
+/// Migration: partial covering index over the rows the listings show, in
+/// category order. Counting the items (or, through variant_key, the titles)
+/// of all categories reads only this index.
+pub(crate) const CATEGORY_INDEX_MIGRATION: &str = r#"
+  CREATE INDEX IF NOT EXISTS index_channels_category
+    ON channels(group_id, media_type, source_id, variant_key)
+    WHERE url IS NOT NULL AND hidden = 0 AND series_id IS NULL;
+"#;
+
 fn apply_migrations() -> Result<()> {
     let mut sql = get_conn()?;
     let migrations = Migrations::new(vec![
@@ -436,6 +445,8 @@ fn apply_migrations() -> Result<()> {
             backfill_variant_keys(tx)?;
             Ok(())
         }),
+        // Category sidebar: item counts for every category in one index pass.
+        M::up(CATEGORY_INDEX_MIGRATION),
     ]);
     migrations.to_latest(&mut sql)?;
     Ok(())
@@ -2668,6 +2679,7 @@ pub(crate) fn create_test_db() -> rusqlite::Connection {
     conn.execute_batch(TRIGRAM_MIGRATION).unwrap();
     conn.execute_batch(VARIANT_MIGRATION).unwrap();
     conn.execute_batch(VARIANT_INDEXES).unwrap();
+    conn.execute_batch(CATEGORY_INDEX_MIGRATION).unwrap();
     rebuild_search_index(&conn).unwrap();
     conn
 }
@@ -3614,7 +3626,7 @@ pub(crate) mod test_sql {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         conn.query_row("SELECT COUNT(*) FROM channels_fts_vocab", [], |r| {
             r.get::<_, i64>(0)
         })

@@ -43,18 +43,19 @@ pub struct Item {
 }
 
 impl Item {
-    fn from_row(row: &Row) -> rusqlite::Result<Self> {
-        let channel = sql::row_to_channel(row)?;
+    fn from_channel(channel: Channel, variant_count: u32) -> Self {
         let parts = search_text::name_parts(&channel.name);
-        Ok(Item {
+        Item {
             variant_label: parts.label(),
-            variant_count: row
-                .get::<_, Option<u32>>("variant_count")?
-                .unwrap_or(1)
-                .max(1),
+            variant_count: variant_count.max(1),
             channel,
             parts,
-        })
+        }
+    }
+
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        let variant_count = row.get::<_, Option<u32>>("variant_count")?.unwrap_or(1);
+        Ok(Item::from_channel(sql::row_to_channel(row)?, variant_count))
     }
 }
 
@@ -349,6 +350,10 @@ pub struct BrowsePage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
     pub offset: u64,
+    /// With `query`: the text as typed, when typo correction replaced one of
+    /// its words (same rule as `search_grouped`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corrected_from: Option<String>,
     pub items: Vec<Item>,
 }
 
@@ -365,6 +370,8 @@ struct Listing {
     covering: bool,
     /// Fold variants at query time.
     collapse: Option<Collapse>,
+    /// The query as typed, when typo correction changed it.
+    corrected_from: Option<String>,
 }
 
 /// Which form of a title stands for it when a listing is collapsed at query
@@ -503,6 +510,7 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
         order_values: Vec::new(),
         covering: false,
         collapse: None,
+        corrected_from: None,
     };
     let collapse = request.collapse_variants && request.view == view_type::ALL;
     // The index hints are needed because the statistics left by an import
@@ -563,6 +571,11 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
     let query = request.query.as_deref().unwrap_or_default().trim();
     if !query.is_empty() {
         let matcher = ChannelMatch::new(conn, query, false, false);
+        if let (Some(used), Some(typed)) = (matcher.search_query(), SearchQuery::parse(query))
+            && used.folded != typed.folded
+        {
+            listing.corrected_from = Some(query.to_string());
+        }
         listing
             .conditions
             .push(format!("({})", matcher.where_sql()));
@@ -593,6 +606,10 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
 /// One window of a listing (a media type, a category, favorites, history or
 /// the matches of a text query) addressed by offset, with the size of the
 /// whole listing so the UI can draw a real scrollbar.
+///
+/// With `query` and one media type this is the "show all" continuation of a
+/// `search_grouped` group: same matcher, same ranking, same collapsing, so
+/// offset N here is item N of that group, with no cap on the offset.
 pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
     let limit = request
         .limit
@@ -602,6 +619,7 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
         return Ok(BrowsePage {
             total: request.include_total.then_some(0),
             offset: request.offset,
+            corrected_from: None,
             items: Vec::new(),
         });
     }
@@ -615,6 +633,7 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
     Ok(BrowsePage {
         total,
         offset: request.offset,
+        corrected_from: listing.corrected_from,
         items,
     })
 }
@@ -663,6 +682,174 @@ pub fn get_variants(channel_id: i64) -> Result<Variants> {
         channel_id,
         variants,
     })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CategoriesRequest {
+    pub source_ids: Vec<i64>,
+    /// 0 live, 1 movie, 2 series.
+    pub media_type: u8,
+    /// Count titles instead of rows, like `browse` with the same flag.
+    #[serde(default)]
+    pub collapse_variants: bool,
+}
+
+/// A category of the sidebar.
+#[derive(Debug, Clone, Serialize)]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    pub source_id: i64,
+    /// What `browse` reports as `total` for this category, this media type
+    /// and the same `collapse_variants`.
+    pub item_count: u64,
+}
+
+/// Every visible category of one media type, in provider order, with its
+/// item count: one call for a whole sidebar. Categories of that media type
+/// are listed even when empty; categories without a media type (custom
+/// groups) only when they hold items of it.
+pub fn list_categories(request: CategoriesRequest) -> Result<Vec<Category>> {
+    if !MEDIA_TYPES.contains(&request.media_type) {
+        bail!("Invalid media type {}", request.media_type);
+    }
+    if request.source_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = sql::get_conn()?;
+    let sources = sql::generate_placeholders(request.source_ids.len());
+    // The same rows `browse` lists for a category, counted for all
+    // categories in one pass over a covering index (no table rows read).
+    let counted = format!(
+        r#"
+        FROM channels INDEXED BY index_channels_category
+        WHERE {LISTABLE}
+        AND media_type = ?
+        AND source_id IN ({sources})
+        AND group_id IS NOT NULL"#
+    );
+    let statement = if request.collapse_variants {
+        // The index delivers each category's rows ordered by variant key, so
+        // grouping needs no sort: one per key, plus every row without a key
+        // (those are never folded). Same result as `browse`'s folding.
+        format!(
+            r#"
+        SELECT group_id, SUM(titles) FROM (
+            SELECT group_id,
+                   CASE WHEN variant_key IS NULL THEN COUNT(*) ELSE 1 END AS titles
+            {counted}
+            GROUP BY group_id, media_type, source_id, variant_key
+        )
+        GROUP BY group_id"#
+        )
+    } else {
+        format!("SELECT group_id, COUNT(*) {counted} GROUP BY group_id")
+    };
+    let mut params = vec![Value::Integer(request.media_type.into())];
+    params.extend(int_values(&request.source_ids));
+    let counts = conn
+        .prepare_cached(&statement)?
+        .query_map(params_from_iter(params), |row: &Row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, u64>(1)?))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+
+    let statement = format!(
+        r#"
+        SELECT id, name, image, source_id, media_type
+        FROM groups
+        WHERE source_id IN ({sources})
+        AND hidden = 0
+        AND (media_type IS NULL OR media_type = ?)
+        ORDER BY id"#
+    );
+    let mut params: Vec<Value> = int_values(&request.source_ids).collect();
+    params.push(Value::Integer(request.media_type.into()));
+    let mut categories = Vec::new();
+    let mut stmt = conn.prepare_cached(&statement)?;
+    let mut rows = stmt.query(params_from_iter(params))?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get("id")?;
+        let typed = row.get::<_, Option<u8>>("media_type")?.is_some();
+        let item_count = counts.get(&id).copied().unwrap_or(0);
+        if !typed && item_count == 0 {
+            continue;
+        }
+        categories.push(Category {
+            id,
+            name: row.get::<_, Option<String>>("name")?.unwrap_or_default(),
+            image: row.get("image")?,
+            source_id: row.get("source_id")?,
+            item_count,
+        });
+    }
+    Ok(categories)
+}
+
+/// A Home row whose channels carry the parsed name and variant fields of
+/// [`Item`]; everything else is `history::HomeRow` unchanged.
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeRowItems {
+    pub kind: &'static str,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<u8>,
+    pub channels: Vec<Item>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Vec<crate::history::ContinueProgress>>,
+}
+
+/// The Home rows exactly as `history::get_home_rows` builds them, with each
+/// channel turned into an [`Item`] (clean title, prefix, year, quality, tags,
+/// variant label and count). The row logic is not touched; the only extra
+/// work is one primary-key lookup of `variant_count` for the shown channels.
+pub fn get_home_rows() -> Result<Vec<HomeRowItems>> {
+    let rows = crate::history::get_home_rows()?;
+    let ids: Vec<i64> = rows
+        .iter()
+        .flat_map(|row| row.channels.iter().filter_map(|channel| channel.id))
+        .collect();
+    let mut counts: HashMap<i64, u32> = HashMap::new();
+    if !ids.is_empty() {
+        let conn = sql::get_conn()?;
+        // Chunked: a statement takes a limited number of parameters.
+        for chunk in ids.chunks(500) {
+            let statement = format!(
+                "SELECT id, variant_count FROM channels WHERE id IN ({})",
+                sql::generate_placeholders(chunk.len())
+            );
+            let mut stmt = conn.prepare(&statement)?;
+            let mut found = stmt.query(params_from_iter(chunk.iter()))?;
+            while let Some(row) = found.next()? {
+                counts.insert(row.get(0)?, row.get::<_, Option<u32>>(1)?.unwrap_or(1));
+            }
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| HomeRowItems {
+            kind: row.kind,
+            title: row.title,
+            group_id: row.group_id,
+            media_type: row.media_type,
+            channels: row
+                .channels
+                .into_iter()
+                .map(|channel| {
+                    let count = channel
+                        .id
+                        .and_then(|id| counts.get(&id).copied())
+                        .unwrap_or(1);
+                    Item::from_channel(channel, count)
+                })
+                .collect(),
+            progress: row.progress,
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2007,5 +2194,371 @@ mod test_browse {
         assert!(result.index_ready);
         assert_eq!(result.mode, MatchMode::Words);
         assert_eq!(result.groups[0].total, 2);
+    }
+
+    fn categories_request(source_id: i64, media_type: u8, collapse: bool) -> CategoriesRequest {
+        CategoriesRequest {
+            source_ids: vec![source_id],
+            media_type,
+            collapse_variants: collapse,
+        }
+    }
+
+    /// Every count must be what `browse` reports as the category's total.
+    fn assert_counts_match_browse(source_ids: &[i64], media_type: u8, collapse: bool) -> usize {
+        let categories = list_categories(CategoriesRequest {
+            source_ids: source_ids.to_vec(),
+            media_type,
+            collapse_variants: collapse,
+        })
+        .unwrap();
+        for category in &categories {
+            let page = browse(BrowseRequest {
+                source_ids: source_ids.to_vec(),
+                group_id: Some(category.id),
+                limit: Some(1),
+                collapse_variants: collapse,
+                ..browse_request(0, &[media_type])
+            })
+            .unwrap();
+            assert_eq!(
+                Some(category.item_count),
+                page.total,
+                "category {} ({}), media type {media_type}, collapse {collapse}",
+                category.id,
+                category.name
+            );
+        }
+        categories.len()
+    }
+
+    #[test]
+    fn list_categories_counts_match_browse_totals() {
+        let _guard = db_test();
+        let source_id = seed_variants("categories-list");
+        let conn = sql::get_conn().unwrap();
+        let group = |name: &str, media_type: Option<u8>| -> i64 {
+            conn.execute(
+                "INSERT INTO groups (name, image, source_id, media_type) VALUES (?, 'http://example.invalid/g.png', ?, ?)",
+                params![name, source_id, media_type],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let assign = |group_id: i64, pattern: &str| {
+            conn.execute(
+                "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND name LIKE ?3",
+                params![group_id, source_id, pattern],
+            )
+            .unwrap();
+        };
+        let sports = group("AM | USA | SPORTS", Some(0));
+        let movies = group("VOD | ALL", Some(1));
+        let empty = group("VOD | EMPTY", Some(1));
+        let custom = group("My picks", None);
+        let hidden = group("VOD | HIDDEN", Some(1));
+        assign(sports, "%ESPN%");
+        assign(movies, "%Joker%");
+        assign(custom, "%Solo Film%");
+        conn.execute("UPDATE groups SET hidden = 1 WHERE id = ?", params![hidden])
+            .unwrap();
+        drop(conn);
+
+        let live = list_categories(categories_request(source_id, 0, false)).unwrap();
+        assert_eq!(
+            live.iter()
+                .map(|c| (c.id, c.name.as_str(), c.item_count))
+                .collect::<Vec<_>>(),
+            vec![(sports, "AM | USA | SPORTS", 5)]
+        );
+        assert_eq!(live[0].source_id, source_id);
+        assert_eq!(
+            live[0].image.as_deref(),
+            Some("http://example.invalid/g.png")
+        );
+        // Collapsed: three US forms count once.
+        let live = list_categories(categories_request(source_id, 0, true)).unwrap();
+        assert_eq!(live[0].item_count, 3);
+
+        // Movies: typed categories even when empty, the untyped one because
+        // it holds a movie, the hidden one never; provider (id) order.
+        let listed = |collapse: bool| -> Vec<(i64, u64)> {
+            list_categories(categories_request(source_id, 1, collapse))
+                .unwrap()
+                .iter()
+                .map(|c| (c.id, c.item_count))
+                .collect()
+        };
+        assert_eq!(listed(false), vec![(movies, 3), (empty, 0), (custom, 1)]);
+        assert_eq!(listed(true), vec![(movies, 2), (empty, 0), (custom, 1)]);
+        // The untyped category holds no series, so it is not a series category.
+        assert!(
+            list_categories(categories_request(source_id, 2, false))
+                .unwrap()
+                .is_empty()
+        );
+
+        // Hidden channels and episodes do not count.
+        sql::hide_channel(id_of(source_id, "EN - Joker - 1989"), true).unwrap();
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE channels SET series_id = 4 WHERE source_id = ? AND name = 'FR - Joker - 2019 [4K]'",
+                params![source_id],
+            )
+            .unwrap();
+        assert_eq!(listed(false)[0], (movies, 1));
+
+        for media_type in MEDIA_TYPES {
+            for collapse in [false, true] {
+                assert_counts_match_browse(&[source_id], media_type, collapse);
+            }
+        }
+        assert!(list_categories(categories_request(source_id, 5, false)).is_err());
+        assert!(
+            list_categories(CategoriesRequest {
+                source_ids: vec![],
+                media_type: 0,
+                collapse_variants: false
+            })
+            .unwrap()
+            .is_empty()
+        );
+        let json = serde_json::to_value(listed_json(source_id)).unwrap();
+        assert_eq!(json[0]["id"], sports);
+        assert_eq!(json[0]["item_count"], 5);
+        assert_eq!(json[0]["name"], "AM | USA | SPORTS");
+    }
+
+    fn listed_json(source_id: i64) -> Vec<Category> {
+        list_categories(categories_request(source_id, 0, false)).unwrap()
+    }
+
+    #[test]
+    fn home_rows_carry_parsed_item_fields() {
+        let _guard = db_test();
+        let source_id = seed_variants("home-items");
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE channels SET favorite = 1 WHERE source_id = ? AND (name LIKE '%Joker%' OR name = 'US - ESPN FHD')",
+                params![source_id],
+            )
+            .unwrap();
+        let rows = get_home_rows().unwrap();
+        // Same rows, same order, same channels as the history module builds.
+        let plain = crate::history::get_home_rows().unwrap();
+        assert_eq!(rows.len(), plain.len());
+        for (row, plain) in rows.iter().zip(&plain) {
+            assert_eq!((row.kind, &row.title), (plain.kind, &plain.title));
+            assert_eq!(
+                (row.group_id, row.media_type),
+                (plain.group_id, plain.media_type)
+            );
+            assert_eq!(row.progress, plain.progress);
+            assert_eq!(
+                row.channels.iter().map(|i| &i.channel).collect::<Vec<_>>(),
+                plain.channels.iter().collect::<Vec<_>>()
+            );
+        }
+        let favorites = rows.iter().find(|r| r.kind == "favorites").unwrap();
+        let joker = favorites
+            .channels
+            .iter()
+            .find(|i| i.channel.id == Some(id_of(source_id, "FR - Joker - 2019 [4K]")))
+            .unwrap();
+        assert_eq!(joker.parts.title, "Joker");
+        assert_eq!(joker.parts.year, Some(2019));
+        assert_eq!(joker.parts.prefix.as_deref(), Some("FR"));
+        assert_eq!(joker.parts.quality, vec!["4K"]);
+        assert_eq!(joker.variant_label, "FR · 4K");
+        assert_eq!(joker.variant_count, 2);
+        let espn = favorites
+            .channels
+            .iter()
+            .find(|i| i.channel.id == Some(id_of(source_id, "US - ESPN FHD")))
+            .unwrap();
+        assert_eq!((espn.parts.title.as_str(), espn.variant_count), ("ESPN", 3));
+
+        // Old fields stay where the current frontend reads them.
+        let json = serde_json::to_value(favorites).unwrap();
+        assert_eq!(json["kind"], "favorites");
+        let item = json["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "FR - Joker - 2019 [4K]")
+            .unwrap();
+        assert_eq!(item["favorite"], true);
+        assert_eq!(item["media_type"], 1);
+        assert!(item["url"].is_string());
+        assert_eq!(item["title"], "Joker");
+        assert_eq!(item["variant_count"], 2);
+    }
+
+    #[test]
+    fn browse_continues_a_search_group_in_rank_order() {
+        let _guard = db_test();
+        let source_id = crate::sql::test_sql::test_source("paging-rank");
+        sql::do_tx(|tx| {
+            for i in 0..260 {
+                // Two forms of 130 titles, in an order unrelated to rank.
+                let name = format!("US - RANKED SHOW {} {}", 130 - i / 2, ["HD", "FHD"][i % 2]);
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(
+                        &name,
+                        &format!("http://example.invalid/paging-rank/{i}.ts"),
+                        source_id,
+                        0,
+                    ),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        for collapse in [false, true] {
+            let grouped = search_grouped(GroupedSearchRequest {
+                scope: Some(0),
+                limit: Some(200),
+                collapse_variants: collapse,
+                ..request(source_id, "ranked show")
+            })
+            .unwrap();
+            let group = &grouped.groups[0];
+            assert_eq!(group.total, if collapse { 130 } else { 260 });
+            // Walk the whole listing in windows of 50, past the 200 cap.
+            let mut all: Vec<i64> = Vec::new();
+            for offset in (0..group.total).step_by(50) {
+                let page = browse(BrowseRequest {
+                    query: Some("ranked show".to_string()),
+                    offset,
+                    limit: Some(50),
+                    collapse_variants: collapse,
+                    ..browse_request(source_id, &[0])
+                })
+                .unwrap();
+                assert_eq!(page.total, Some(group.total));
+                all.extend(page.items.iter().map(|i| i.channel.id.unwrap()));
+            }
+            let grouped_ids: Vec<i64> = group.items.iter().map(|i| i.channel.id.unwrap()).collect();
+            assert_eq!(all.len() as u64, group.total);
+            assert_eq!(&all[..grouped_ids.len()], &grouped_ids[..]);
+            let mut unique = all.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), all.len(), "a row was returned twice");
+        }
+        // Typo correction is reported by browse as well.
+        let page = browse(BrowseRequest {
+            query: Some("rankde show".to_string()),
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(page.total, Some(260));
+        assert_eq!(page.corrected_from.as_deref(), Some("rankde show"));
+        let page = browse(BrowseRequest {
+            query: Some("ranked show".to_string()),
+            ..browse_request(source_id, &[0])
+        })
+        .unwrap();
+        assert_eq!(page.corrected_from, None);
+    }
+
+    /// Manual timing against a COPY of a real database:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_categories_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_categories_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        for collapse in [false, true] {
+            for media_type in MEDIA_TYPES {
+                let request = CategoriesRequest {
+                    source_ids: source_ids.clone(),
+                    media_type,
+                    collapse_variants: collapse,
+                };
+                let mut categories = Vec::new();
+                let ms = median_ms(|| categories = list_categories(request.clone()).unwrap());
+                let items: u64 = categories.iter().map(|c| c.item_count).sum();
+                let bytes = serde_json::to_string(&categories).unwrap().len();
+                let checked = assert_counts_match_browse(&source_ids, media_type, collapse);
+                println!(
+                    "list_categories media_type {media_type} collapse {collapse}: {ms:.2} ms, {} categories, {items} items, {bytes} bytes json, {checked} counts equal to browse totals",
+                    categories.len()
+                );
+            }
+        }
+        // Home rows: the plain rows of the history module vs the enriched ones.
+        let mut plain = Vec::new();
+        let plain_ms = median_ms(|| plain = crate::history::get_home_rows().unwrap());
+        let mut rows = Vec::new();
+        let ms = median_ms(|| rows = get_home_rows().unwrap());
+        println!(
+            "get_home_rows: plain {plain_ms:.2} ms, with item fields {ms:.2} ms, rows {:?}",
+            rows.iter()
+                .map(|r| format!("{} ({})", r.kind, r.channels.len()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(plain.len(), rows.len());
+
+        // "Show all": browse continues search_grouped in the same order.
+        for (query, media_type) in [
+            ("espn", 0u8),
+            ("sport", 0),
+            ("john wick", 1),
+            ("the", 1),
+            ("star", 2),
+        ] {
+            for collapse in [false, true] {
+                let grouped = search_grouped(GroupedSearchRequest {
+                    query: query.to_string(),
+                    source_ids: source_ids.clone(),
+                    scope: Some(media_type),
+                    limit: Some(200),
+                    collapse_variants: collapse,
+                })
+                .unwrap();
+                let group = &grouped.groups[0];
+                let mut all: Vec<i64> = Vec::new();
+                let mut page_ms: Vec<f64> = Vec::new();
+                for offset in (0..group.total.min(600)).step_by(200) {
+                    let request = BrowseRequest {
+                        source_ids: source_ids.clone(),
+                        query: Some(query.to_string()),
+                        offset,
+                        limit: Some(200),
+                        include_total: offset == 0,
+                        collapse_variants: collapse,
+                        ..browse_request(0, &[media_type])
+                    };
+                    let mut page = None;
+                    page_ms.push(median_ms(|| page = Some(browse(request.clone()).unwrap())));
+                    let page = page.unwrap();
+                    if offset == 0 {
+                        assert_eq!(page.total, Some(group.total));
+                    }
+                    all.extend(page.items.iter().map(|i| i.channel.id.unwrap()));
+                }
+                let grouped_ids: Vec<i64> =
+                    group.items.iter().map(|i| i.channel.id.unwrap()).collect();
+                assert_eq!(&all[..grouped_ids.len()], &grouped_ids[..]);
+                let mut unique = all.clone();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(unique.len(), all.len());
+                println!(
+                    "show all {query:?} type {media_type} collapse {collapse}: total {}, {} rows walked in pages of 200, same order as search_grouped, page times {:?} ms",
+                    group.total,
+                    all.len(),
+                    page_ms
+                        .iter()
+                        .map(|m| format!("{m:.1}"))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }

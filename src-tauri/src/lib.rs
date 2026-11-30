@@ -70,6 +70,7 @@ pub fn run() {
             browse,
             get_variants,
             search_index_status,
+            list_categories,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -266,6 +267,11 @@ fn browse(request: browse::BrowseRequest) -> Result<browse::BrowsePage, String> 
 #[tauri::command(async)]
 fn get_variants(channel_id: i64) -> Result<browse::Variants, String> {
     browse::get_variants(channel_id).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn list_categories(request: browse::CategoriesRequest) -> Result<Vec<browse::Category>, String> {
+    browse::list_categories(request).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -573,8 +579,8 @@ fn add_last_watched(id: i64) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn get_home_rows() -> Result<Vec<history::HomeRow>, String> {
-    history::get_home_rows().map_err(map_err_frontend)
+fn get_home_rows() -> Result<Vec<browse::HomeRowItems>, String> {
+    browse::get_home_rows().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
