@@ -7,6 +7,8 @@ import { ActivationService } from "../activation.service";
 import { DownloadsService } from "../data/downloads.service";
 import { FavoritesService } from "../data/favorites.service";
 import { LibraryService } from "../data/library.service";
+import { LivePrefsService, teamsOf } from "../data/live-prefs.service";
+import { familyLabel, tidyCase } from "../ui/describe";
 import { DetailsService } from "../details/details.service";
 import { MemoryService } from "../../memory.service";
 import { ItemContext } from "./action-menu.service";
@@ -35,6 +37,7 @@ export class ItemActionsService {
   private player = inject(PlayerService);
   private downloads = inject(DownloadsService);
   private library = inject(LibraryService);
+  private livePrefs = inject(LivePrefsService);
   private details = inject(DetailsService);
   private memory = inject(MemoryService);
 
@@ -79,6 +82,27 @@ export class ItemActionsService {
     // A series has no address of its own; its episodes do.
     if (kind !== "series" && item.url) {
       actions.push({ id: "copy-url", label: "Copy address", run: () => this.copyUrl(item) });
+    }
+    // Following, from anywhere an event is shown.
+    const event = kind === "live" ? item.event : undefined;
+    if (event?.title) {
+      for (const side of teamsOf(event.title)) {
+        const followed = this.livePrefs.followsTeam(side);
+        actions.push(
+          followed
+            ? { id: "unfollow-" + side, label: `Unfollow ${tidyCase(followed)}`, run: () => this.livePrefs.unfollowTeam(followed) }
+            : { id: "follow-" + side, label: `Follow ${tidyCase(side)}`, run: () => this.livePrefs.followTeam(side) },
+        );
+      }
+    }
+    const family = event?.slot.replace(/\s*\d+\s*$/, "").trim();
+    if (family) {
+      const followed = this.livePrefs.followsFamily(family);
+      actions.push({
+        id: "family",
+        label: `${followed ? "Unfollow" : "Follow"} ${familyLabel(family)}`,
+        run: () => this.livePrefs.setFamily(family, !followed),
+      });
     }
     if (context.history) {
       actions.push({ id: "unwatch", label: "Remove from history", warn: true, run: () => this.library.removeFromHistory(item) });

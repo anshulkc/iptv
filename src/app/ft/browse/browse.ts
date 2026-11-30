@@ -9,6 +9,7 @@ import { NavLineComponent } from "../ui/items";
 import { LivePrefsService } from "../data/live-prefs.service";
 import { FocusService } from "../focus/focus.service";
 import { familyLabel, tidyCategory } from "../ui/describe";
+import { PickerComponent, PickerOption } from "../ui/picker";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
@@ -346,10 +347,16 @@ const FAMILY_CHOICES = 6;
 @Component({
   selector: "ft-events-list",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
+  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent, PickerComponent],
   template: `
     <ft-group label="Live and soon" [sub]="total() == null ? '' : total()!.toLocaleString() + ' events'">
       <button ftNav k="bk" (click)="up()">← Back</button>
+      @if (!livePrefs.unset()) {
+        <div class="ft-kinds ft-kinds-small" role="group" aria-label="Which events">
+          <button type="button" data-f data-k="evmine" class="ft-kn" [attr.aria-pressed]="personal()" (click)="personal.set(true)">For you</button>
+          <button type="button" data-f data-k="evall" class="ft-kn" [attr.aria-pressed]="!personal()" (click)="personal.set(false)">Everything</button>
+        </div>
+      }
       @if (families().length) {
         <div class="ft-nar ft-nar-top">
           @for (chip of families(); track chip.name) {
@@ -357,7 +364,13 @@ const FAMILY_CHOICES = 6;
               {{ chip.label }}
             </button>
           }
+          @if (known().length > families().length) {
+            <button type="button" data-f data-k="efmore" class="ft-fc ft-fc-plain" [attr.aria-expanded]="picking()" (click)="picking.set(!picking())">More…</button>
+          }
         </div>
+        @if (picking()) {
+          <ft-picker placeholder="Type to find a sport or channel family" [options]="familyOptions()" (pick)="choose($event)" (done)="picking.set(false)" />
+        }
       }
       <ft-virtual-collection [load]="loader()" layout="lines" k="v" (totalChange)="total.set($event)">
         <p empty class="ft-fix">Nothing is on or starting soon{{ family() ? " in this family" : "" }}.</p>
@@ -375,7 +388,14 @@ export class EventsListComponent {
   protected readonly family = toSignal(this.route.queryParamMap.pipe(map((params) => params.get("f"))), {
     initialValue: this.route.snapshot.queryParamMap.get("f"),
   });
-  private readonly known = signal<EventFamily[]>([]);
+  protected readonly known = signal<EventFamily[]>([]);
+  protected livePrefs = inject(LivePrefsService);
+  /** The user's teams, families and countries first, or everything in start order. */
+  protected readonly personal = signal(true);
+  protected readonly picking = signal(false);
+  protected readonly familyOptions = computed<PickerOption[]>(() =>
+    this.known().map((family) => ({ key: family.name, label: familyLabel(family.name), on: family.name === this.family(), note: family.live ? `${family.live} live` : "" })),
+  );
   /** The chosen family first, then the busiest. */
   protected readonly families = computed(() => {
     const chosen = this.family();
@@ -385,13 +405,19 @@ export class EventsListComponent {
   });
   protected readonly loader = computed<RangeLoader>(() => {
     const family = this.family();
+    const personalise = this.personal();
+    this.livePrefs.revision();
     return async (offset, limit) => {
-      const page = await this.catalog.events(offset, limit, { family });
+      const page = await this.catalog.events(offset, limit, { family, personalise });
       // Families are counted before the family filter, so the chips stay put.
       if (offset === 0) this.known.set(page.families);
       return { items: page.items, total: page.total };
     };
   });
+
+  constructor() {
+    this.livePrefs.load();
+  }
 
   protected choose(family: string) {
     this.router.navigate([], { relativeTo: this.route, queryParams: { f: family === this.family() ? null : family }, replaceUrl: true });

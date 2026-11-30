@@ -227,8 +227,10 @@ export class SetupViewComponent {
         await this.catalog.addSource(source);
       }
       this.toast.success(`"${name || "Source"}" added`);
+      // After the very first import, ask once what the user watches.
+      const first = !this.additional();
       this.memory.AddingAdditionalSource.set(false);
-      this.router.navigateByUrl("/");
+      this.router.navigateByUrl(first ? "/welcome" : "/");
     } catch (e) {
       console.error(e);
       this.failure.set(

@@ -1847,6 +1847,42 @@ html.ft body[data-kbd] input[data-f]:focus {
     }
   }
 
+  /* Something learned from the history, offered once in a line. */
+  .ft-offer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 1.1rem;
+    margin-bottom: 1.4rem;
+    border-left: 0.14rem solid var(--ft-accent);
+    padding: 0.2rem 0 0.2rem 0.9rem;
+    font: italic 400 1rem/1.4 var(--ft-serif);
+  }
+
+  .ft-offer .ft-act,
+  .ft-help-line .ft-act {
+    font: 500 0.86rem var(--ft-sans);
+  }
+
+  .ft-help-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 0.9rem;
+    max-width: none;
+    padding: 0.2rem 0 0.4rem;
+  }
+
+  /* A small pair of tabs inside a group: For you / Everything. */
+  .ft-kinds-small {
+    margin: 0;
+    padding-top: 0.45rem;
+  }
+
+  .ft-kinds-small .ft-kn {
+    font-size: 0.8rem;
+  }
+
   /* "More…": a field and the matching choices, opened under the chips. */
   .ft-pk {
     display: block;

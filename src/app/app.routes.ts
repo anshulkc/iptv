@@ -1,4 +1,5 @@
 import { Routes } from "@angular/router";
+import { WelcomeComponent } from "./ft/welcome/welcome.component";
 import { BrowseCategoriesComponent, BrowseItemsComponent, EventsListComponent, HiddenListComponent } from "./ft/browse/browse";
 import { HomeListComponent } from "./ft/home/home-list.component";
 import { SettingsViewComponent } from "./ft/settings/settings-view.component";
@@ -16,6 +17,7 @@ export const routes: Routes = [
   { path: "legacy/settings", component: SettingsComponent },
   { path: "legacy", component: HomeComponent },
   // Developer page for the design tokens and spartan/ui setup; not linked from the app.
+  { path: "welcome", component: WelcomeComponent },
   {
     path: "ui-kit",
     loadComponent: () => import("./ui-kit/ui-kit.component").then((m) => m.UiKitComponent),
