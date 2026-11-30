@@ -278,6 +278,13 @@ export class VirtualCollectionComponent implements OnDestroy {
     }
   }
 
+  /** The focusable element of the item at this position, once it is rendered and loaded. */
+  elementAt(index: number): HTMLElement | null {
+    const columns = this.columns();
+    const row = this.body()?.nativeElement.querySelector<HTMLElement>(`[data-row="${Math.floor(index / columns)}"]`);
+    return row?.children[index % columns]?.querySelector<HTMLElement>("[data-f]") ?? null;
+  }
+
   protected retry() {
     this.restart(this.load());
   }

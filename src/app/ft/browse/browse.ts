@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, viewChild } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked, viewChild } from "@angular/core";
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Router } from "@angular/router";
 import { map } from "rxjs";
@@ -196,17 +196,23 @@ export class BrowseCategoriesComponent {
 @Component({
   selector: "ft-browse-items",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent],
+  imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent, PickerComponent],
   template: `
     <ft-group [label]="title()" [sub]="countLine()">
       <button ftNav k="bk" (click)="up()">← {{ kindLabel() }} by category</button>
       <button ftNav k="sel" (click)="select()">Select several…</button>
       @if ((total() ?? 0) > 60 && letters().length > 1) {
         <div class="ft-az" role="group" aria-label="Jump to a letter">
-          @for (entry of letters(); track entry.letter) {
+          @for (entry of latin(); track entry.letter) {
             <button type="button" data-f [attr.data-k]="'az' + entry.letter" class="ft-kn" (click)="jump(entry.offset)">{{ entry.letter }}</button>
           }
+          @if (others().length) {
+            <button type="button" data-f data-k="azother" class="ft-kn" [attr.aria-expanded]="pickingLetter()" (click)="pickingLetter.set(!pickingLetter())">Other</button>
+          }
         </div>
+        @if (pickingLetter()) {
+          <ft-picker placeholder="Type a letter" [options]="otherOptions()" (pick)="jumpTo($event)" (done)="closeLetters()" />
+        }
       }
       <ft-virtual-collection #list [load]="loader()" [layout]="layout()" k="b" (totalChange)="total.set($event)">
         <p empty class="ft-fix">
@@ -256,7 +262,10 @@ export class BrowseItemsComponent {
     return async (offset, limit, includeTotal) => {
       const range = await this.catalog.browseRange(kind, selection, offset, limit, includeTotal, filters);
       // They come with the first page of a listing, once.
-      if (includeTotal) this.letters.set(range.letters ?? []);
+      if (includeTotal) {
+        this.letters.set(range.letters ?? []);
+        this.pickingLetter.set(false);
+      }
       return range;
     };
   });
@@ -279,8 +288,39 @@ export class BrowseItemsComponent {
   protected readonly letters = signal<LetterOffset[]>([]);
   private readonly list = viewChild<VirtualCollectionComponent>("list");
 
+  /** "#" and A to Z, of those the list has. */
+  protected readonly latin = computed(() => this.letters().filter((entry) => /^[#A-Z]$/.test(entry.letter)));
+  /** Initials in other scripts (Greek, Cyrillic, Arabic, CJK…): there can be a hundred, so they sit behind "Other". */
+  protected readonly others = computed(() => this.letters().filter((entry) => !/^[#A-Z]$/.test(entry.letter)));
+  protected readonly otherOptions = computed<PickerOption[]>(() => this.others().map((entry) => ({ key: entry.letter, label: entry.letter })));
+  protected readonly pickingLetter = signal(false);
+  private focus = inject(FocusService);
+
   protected jump(offset: number) {
     this.list()?.scrollToIndex(offset);
+  }
+
+  protected jumpTo(letter: string) {
+    const entry = this.letters().find((candidate) => candidate.letter === letter);
+    if (!entry) return;
+    this.pickingLetter.set(false);
+    // Once the picker is gone (it sat above the list), go there and put focus on the first title of that letter.
+    requestAnimationFrame(() => {
+      this.jump(entry.offset);
+      this.focusItemAt(entry.offset, 25);
+    });
+  }
+
+  /** The rows at a far offset arrive a moment after the jump; wait for them briefly. */
+  private focusItemAt(index: number, tries: number) {
+    const element = this.list()?.elementAt(index);
+    if (element) element.focus({ preventScroll: true });
+    else if (tries > 0) setTimeout(() => this.focusItemAt(index, tries - 1), 60);
+  }
+
+  protected closeLetters() {
+    this.pickingLetter.set(false);
+    requestAnimationFrame(() => this.focus.focus(this.focus.byKey("azother")));
   }
 
   constructor() {
