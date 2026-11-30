@@ -9,8 +9,9 @@ import { MediaType } from "../../models/mediaType";
 import { SortType } from "../../models/sortType";
 import { ViewMode } from "../../models/viewMode";
 import { sanitizeFileName } from "../../utils";
-import { CatalogService, ItemRange, PAGE_SIZE } from "../data/catalog.service";
-import { Item } from "../models";
+import { BrowseSelection, CatalogService, ItemRange, PAGE_SIZE } from "../data/catalog.service";
+import { Item, MediaKind } from "../models";
+import { BULK_ACTION_CODE, BulkAction, bulkFilters } from "./bulk";
 
 const BROWSE_VIEW_HISTORY = 3;
 const EVERY_KIND = [0, 1, 2];
@@ -186,6 +187,18 @@ export class MoreDataService {
   /** Imports an exported channel (.otv) or category (.otvg) into a custom list. */
   async importInto(sourceId: number, path: string, nameOverride: string | undefined): Promise<void> {
     await invoke<void>("import", { sourceId, path, nameOverride });
+    this.catalog.invalidate();
+  }
+
+  // ---- many items at once ----
+
+  /**
+   * Hides or (un)favourites everything in a category, or in the favourites,
+   * of one kind: every row the filters match, so every version of a title.
+   */
+  async bulkUpdate(kind: MediaKind, selection: BrowseSelection, action: BulkAction): Promise<void> {
+    const filters = bulkFilters(await this.enabledSourceIds(), kind, selection);
+    await invoke<void>("bulk_update", { filters, action: BULK_ACTION_CODE[action] });
     this.catalog.invalidate();
   }
 }

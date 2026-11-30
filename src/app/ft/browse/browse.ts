@@ -199,6 +199,7 @@ export class BrowseCategoriesComponent {
   template: `
     <ft-group [label]="title()" [sub]="countLine()">
       <button ftNav k="bk" (click)="up()">← {{ kindLabel() }} by category</button>
+      <button ftNav k="sel" (click)="select()">Select several…</button>
       @if ((total() ?? 0) > 60 && letters().length > 1) {
         <div class="ft-az" role="group" aria-label="Jump to a letter">
           @for (entry of letters(); track entry.letter) {
@@ -295,6 +296,11 @@ export class BrowseItemsComponent {
 
   protected up() {
     this.router.navigateByUrl(`/browse/${this.kind()}`);
+  }
+
+  /** Selection mode for this list: hide or favourite many at once. */
+  protected select() {
+    this.router.navigate(["select"], { relativeTo: this.route, queryParamsHandling: "preserve" });
   }
 }
 
