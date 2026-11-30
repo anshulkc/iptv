@@ -136,6 +136,13 @@ export class FocusService {
       if (sideways && targetZone && name === "side") {
         target = targetZone.querySelector<HTMLElement>('[aria-current="true"]') ?? outOfZone;
       }
+      // Rows of chips are entered at the chosen chip of the nearest row, else at its first chip.
+      if (!sideways && targetZone && name === "filters") {
+        const rows = Array.from(targetZone.children) as HTMLElement[];
+        const row = direction === "down" ? rows[0] : rows[rows.length - 1];
+        const inRow = row ? this.focusables(row) : [];
+        target = inRow.find((el) => el.getAttribute("aria-pressed") === "true") ?? inRow[0] ?? outOfZone;
+      }
       if (sideways && targetZone && name === "content") {
         target =
           this.byKey(this.memory.get("content"), targetZone) ??

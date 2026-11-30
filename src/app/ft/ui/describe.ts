@@ -71,7 +71,8 @@ export function tidyCategory(name: string | undefined, dropKind = false): string
   if (!name) return "";
   const parts = name
     .split("|")
-    .map((part) => tidyCase(part))
+    // A short first part is a country code ("FR | SPORTS") and stays in capitals.
+    .map((part, index) => (index === 0 && /^\s*[A-Z]{2,3}\s*$/.test(part) ? part.trim() : tidyCase(part)))
     .filter(Boolean);
   // "VOD | Drama" on a line already marked Film: the first part says nothing.
   if (dropKind && parts.length > 1 && /^(vod|movies?|films?|series|tv shows?|shows)$/i.test(parts[0])) parts.shift();

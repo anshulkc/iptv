@@ -17,6 +17,8 @@
       />
     </label>
 
+    <ft-filters />
+
     <div data-zone="list">
       @if (search.active()) {
         <ft-search-view (goTo)="goTo($event)" />

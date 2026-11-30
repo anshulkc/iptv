@@ -1158,6 +1158,64 @@ html.ft body[data-kbd] input[data-f]:focus {
     color: var(--ft-warn);
   }
 
+  /* The chips under the search line: the kind, then ways to narrow it. */
+  .ft-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: -0.7rem 0 1.4rem;
+  }
+
+  .ft-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+
+  .ft-chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    border: 1px solid var(--ft-rule);
+    border-radius: 0.2rem !important;
+    padding: 0.2rem 0.6rem;
+    color: var(--ft-mut);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .ft-chip small {
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+  }
+
+  .ft-chip:hover {
+    border-color: var(--ft-mut);
+    color: var(--ft-ink);
+  }
+
+  /* Chosen: ink on the wash, with the accent as its edge. */
+  .ft-chip[aria-pressed="true"] {
+    border-color: var(--ft-accent);
+    background: var(--ft-wash);
+    color: var(--ft-ink);
+    font-weight: 500;
+  }
+
+  .ft-chip-x {
+    color: var(--ft-accent);
+    font-weight: 400;
+  }
+
+  .ft-chip-plain {
+    border-color: transparent;
+    text-decoration: underline;
+    text-decoration-color: var(--ft-rule);
+    text-underline-offset: 0.25em;
+  }
+
   /* A page's title, where the search line would be (Settings, Setup). */
   .ft-title {
     margin-bottom: 1.6rem;
@@ -1418,7 +1476,7 @@ html.ft body[data-kbd] .ft-poster:focus .ft-poster-title {
   color: var(--ft-accent);
 }
 
-html.ft body[data-kbd] :is(.ft-act, .ft-pick, .ft-lk):focus {
+html.ft body[data-kbd] :is(.ft-act, .ft-pick, .ft-lk, .ft-chip):focus {
   border-radius: 0.15rem;
   outline: 0.1rem solid var(--ft-accent);
   outline-offset: 0.15rem;

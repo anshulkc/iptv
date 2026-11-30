@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, inject, viewChild } from "@angular/core";
+import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, effect, inject, untracked, viewChild } from "@angular/core";
 import { Router, RouterOutlet } from "@angular/router";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ErrorService } from "../../error.service";
@@ -14,6 +14,8 @@ import { useFtLook } from "../ft-look";
 import { SearchService } from "../search/search.service";
 import { SearchViewComponent } from "../search/search-view.component";
 import { ViewPrefsService } from "../view-prefs.service";
+import { FiltersComponent } from "../filters/filters.component";
+import { FiltersService } from "../filters/filters.service";
 import { NowPlayingComponent } from "./now-playing.component";
 
 /** How long Enter is held before the action menu opens instead of the item. */
@@ -37,6 +39,7 @@ const ARROWS: Record<string, Direction> = {
   selector: "ft-shell",
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    FiltersComponent,
     RouterOutlet,
     SearchViewComponent,
     NowPlayingComponent,
@@ -60,6 +63,7 @@ export class ShellComponent implements OnDestroy {
   protected details = inject(DetailsService);
   protected search = inject(SearchService);
   protected prefs = inject(ViewPrefsService);
+  private filters = inject(FiltersService);
 
   private readonly box = viewChild.required<ElementRef<HTMLInputElement>>("q");
   private readonly scroller = viewChild.required<ElementRef<HTMLElement>>("scroller");
@@ -69,6 +73,26 @@ export class ShellComponent implements OnDestroy {
   constructor() {
     useFtLook();
     this.start();
+    // A search held in the address (a reload, a link) is taken up again.
+    const initial = this.filters.initialSearch();
+    if (initial.query) {
+      this.search.setQuery(initial.query);
+      this.search.scope.set(initial.kind);
+    }
+    // The address follows the search once it has settled, and forgets it when it ends.
+    let wasActive = !!initial.query;
+    effect(() => {
+      const active = this.search.active();
+      const settled = this.search.result()?.requested;
+      untracked(() => {
+        if (active !== wasActive) {
+          wasActive = active;
+          this.filters.searchToggled();
+        } else if (active && settled) {
+          this.filters.syncSearch();
+        }
+      });
+    });
   }
 
   ngOnDestroy() {
@@ -160,7 +184,7 @@ export class ShellComponent implements OnDestroy {
       return;
     }
     if (this.search.active()) {
-      if (this.search.scope()) this.search.scope.set(null);
+      if (this.search.scope()) this.filters.setKind(null);
       else this.setQuery("", true);
       return;
     }

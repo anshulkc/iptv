@@ -31,6 +31,37 @@ export interface Category {
   count: number | null;
 }
 
+/** Ways to narrow a list of one kind, besides its category. */
+export interface ItemFilters {
+  /** Country or label prefixes: "US", "UK". */
+  prefixes?: readonly string[];
+  /** Only 4K. */
+  uhd?: boolean;
+  /** Only events that are on now. */
+  liveNow?: boolean;
+  /** Only this category (used when searching; browsing has it in the selection). */
+  category?: number | null;
+}
+
+/**
+ * What a list of one kind can be narrowed by. The backend counts rows, not
+ * collapsed titles, so the counts are left out: they would not match the list.
+ */
+export interface Facets {
+  prefixes: string[];
+  categories: { id: number; name: string }[];
+  has4k: boolean;
+}
+
+function filterFields(filters: ItemFilters | undefined): Partial<BrowseRequest> {
+  if (!filters) return {};
+  return {
+    ...(filters.prefixes?.length ? { prefixes: [...filters.prefixes] } : {}),
+    ...(filters.uhd ? { quality: ["4K"] } : {}),
+    ...(filters.liveNow ? { event_states: ["live" as const] } : {}),
+  };
+}
+
 /** What a section page lists: everything, the favourites, or one category. */
 export type BrowseSelection = "*" | "fav" | number;
 
@@ -57,9 +88,20 @@ interface BrowseRequest {
   limit?: number | null;
   include_total?: boolean;
   collapse_variants?: boolean;
+  prefixes?: string[];
+  quality?: string[];
+  event_states?: ("live" | "upcoming" | "ended" | "empty")[];
+  include_facets?: boolean;
+}
+
+interface RawFacets {
+  prefixes: { prefix: string; count: number }[];
+  categories: { id: number; name: string; count: number }[];
+  has_4k: boolean;
 }
 
 interface BrowsePage {
+  facets?: RawFacets;
   total?: number;
   corrected_from?: string;
   offset: number;
@@ -146,6 +188,7 @@ export class CatalogService {
     this.library = undefined;
     this.categoryCache.clear();
     this.totalCache.clear();
+    this.facetCache.clear();
   }
 
   private async enabledSourceIds(): Promise<number[]> {
@@ -264,8 +307,10 @@ export class CatalogService {
     offset: number,
     limit: number,
     includeTotal: boolean,
+    filters?: ItemFilters,
   ): Promise<ItemRange> {
     const request: BrowseRequest = {
+      ...filterFields(filters),
       source_ids: await this.enabledSourceIds(),
       media_types: [KIND_TO_MEDIA_TYPE[kind]],
       view: selection === "fav" ? BROWSE_VIEW_FAVORITES : BROWSE_VIEW_ALL,
@@ -290,8 +335,11 @@ export class CatalogService {
     offset: number,
     limit: number,
     includeTotal: boolean,
+    filters?: ItemFilters,
   ): Promise<ItemRange> {
     const request: BrowseRequest = {
+      ...filterFields(filters),
+      group_id: filters?.category ?? null,
       source_ids: await this.enabledSourceIds(),
       media_types: [KIND_TO_MEDIA_TYPE[kind]],
       query,
@@ -302,6 +350,46 @@ export class CatalogService {
     };
     const page = await invoke<BrowsePage>("browse", { request });
     return { items: page.items ?? [], total: page.total };
+  }
+
+  private facetCache = new Map<string, Promise<Facets>>();
+
+  /**
+   * What a kind (or the results of a query in it) can be narrowed by. Not
+   * cheap on a whole kind, so it is asked once per kind and once per query,
+   * never per page.
+   */
+  facets(kind: MediaKind, query = ""): Promise<Facets> {
+    const key = `${kind}\n${query}`;
+    let cached = this.facetCache.get(key);
+    if (!cached) {
+      cached = this.loadFacets(kind, query);
+      // Whole-kind answers are kept; of the queries only the latest few.
+      const queries = [...this.facetCache.keys()].filter((k) => !k.endsWith("\n"));
+      if (query && queries.length >= 6) this.facetCache.delete(queries[0]);
+      this.facetCache.set(key, cached);
+      cached.catch(() => this.facetCache.delete(key));
+    }
+    return cached;
+  }
+
+  private async loadFacets(kind: MediaKind, query: string): Promise<Facets> {
+    const request: BrowseRequest = {
+      source_ids: await this.enabledSourceIds(),
+      media_types: [KIND_TO_MEDIA_TYPE[kind]],
+      query: query || null,
+      offset: 0,
+      limit: 1,
+      include_total: false,
+      collapse_variants: true,
+      include_facets: true,
+    };
+    const facets = (await invoke<BrowsePage>("browse", { request })).facets;
+    return {
+      prefixes: (facets?.prefixes ?? []).map((entry) => entry.prefix),
+      categories: (facets?.categories ?? []).map(({ id, name }) => ({ id, name })),
+      has4k: !!facets?.has_4k,
+    };
   }
 
   /** How many titles of one kind there are in all (versions collapsed). Counted once. */

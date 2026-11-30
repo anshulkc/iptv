@@ -7,6 +7,7 @@ import { Item, KIND_LABEL, KIND_WORD, MediaKind, isMediaKind } from "../models";
 import { GroupComponent, LinesSkeletonComponent, NoticeComponent } from "../ui/blocks";
 import { LayoutSwitchComponent, NavLineComponent } from "../ui/items";
 import { ViewPrefsService } from "../view-prefs.service";
+import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
 
 /** Path segment for "everything of this kind" and for the favourites. */
@@ -103,7 +104,7 @@ export class BrowseCategoriesComponent {
           @if (selection() === "fav") {
             Nothing here yet. Open an item's menu and add it.
           } @else {
-            Nothing in this category.
+            {{ narrowed() ? "Nothing matches these filters." : "Nothing in this category." }}
           }
         </p>
       </ft-virtual-collection>
@@ -117,6 +118,7 @@ export class BrowseItemsComponent {
   private catalog = inject(CatalogService);
 
   protected readonly prefs = inject(ViewPrefsService);
+  private filters = inject(FiltersService);
 
   protected readonly kind = kindOfRoute(this.route);
   protected readonly kindLabel = KIND_LABEL[this.kind];
@@ -134,10 +136,12 @@ export class BrowseItemsComponent {
   /** A new selection gives a new loader, which restarts the list. */
   protected readonly loader = computed<RangeLoader>(() => {
     const selection = this.selection();
-    return (offset, limit, includeTotal) => this.catalog.browseRange(this.kind, selection, offset, limit, includeTotal);
+    const filters = this.filters.itemFilters();
+    return (offset, limit, includeTotal) => this.catalog.browseRange(this.kind, selection, offset, limit, includeTotal, filters);
   });
   private readonly categories = signal<Category[]>([]);
   protected readonly total = signal<number | null>(null);
+  protected readonly narrowed = computed(() => this.filters.narrowed());
   protected readonly title = computed(() => {
     const selection = this.selection();
     if (selection === "*") return `All ${KIND_WORD[this.kind]}`;

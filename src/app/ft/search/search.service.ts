@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from "@angular/core";
 import { LatestGuard, searchDebounceMs } from "../../home/search-pipeline";
 import { CatalogService } from "../data/catalog.service";
 import { GroupedSearch, MediaKind } from "../models";
+import { nextEventChange } from "../ui/describe";
 import { queryTokens } from "./highlight";
 
 /** Queries this short match a large part of the catalogue and are the slow case. */
@@ -24,6 +25,7 @@ export class SearchService {
   private guard = new LatestGuard();
   private timer?: ReturnType<typeof setTimeout>;
   private lastQueryMs?: number;
+  private eventTimer?: ReturnType<typeof setTimeout>;
 
   /** The text in the search box, exactly as typed. */
   readonly query = signal("");
@@ -48,6 +50,7 @@ export class SearchService {
     clearTimeout(this.timer);
     const query = text.trim();
     if (!query) {
+      clearTimeout(this.eventTimer);
       this.guard.next();
       this.result.set(null);
       this.pending.set(false);
@@ -74,6 +77,23 @@ export class SearchService {
     this.run(query);
   }
 
+  /**
+   * The order of results depends on what is on air: when an event in them
+   * starts or ends, the same search is asked again, quietly.
+   */
+  private refreshAtNextEventChange(result: GroupedSearch) {
+    clearTimeout(this.eventTimer);
+    const now = Date.now() / 1000;
+    const changes = [result.top, ...result.groups.live.items]
+      .map((item) => nextEventChange(item?.event, now))
+      .filter((time): time is number => time != null);
+    if (!changes.length) return;
+    const wait = Math.min((Math.min(...changes) - now + 1) * 1000, 6 * 3_600_000);
+    this.eventTimer = setTimeout(() => {
+      if (this.query().trim() === result.requested) this.run(result.requested);
+    }, wait);
+  }
+
   private async run(query: string) {
     const token = this.guard.next();
     const started = performance.now();
@@ -83,6 +103,7 @@ export class SearchService {
       this.lastQueryMs = performance.now() - started;
       this.result.set(result);
       this.failed.set(null);
+      this.refreshAtNextEventChange(result);
     } catch (e) {
       if (!this.guard.isCurrent(token)) return;
       console.error(e);

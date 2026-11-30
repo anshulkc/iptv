@@ -1,0 +1,139 @@
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from "@angular/core";
+import { LatestGuard } from "../../home/search-pipeline";
+import { CatalogService, Facets } from "../data/catalog.service";
+import { MEDIA_KINDS, MediaKind } from "../models";
+import { SearchService } from "../search/search.service";
+import { tidyCategory } from "../ui/describe";
+import { FiltersService } from "./filters.service";
+
+const KIND_CHIP: Record<MediaKind, string> = { live: "Live", movie: "Films", series: "Series" };
+/** How many unselected choices of one sort are offered. */
+const PREFIX_CHOICES = 6;
+const CATEGORY_CHOICES = 8;
+
+interface Chip {
+  key: string;
+  label: string;
+  on: boolean;
+  toggle: () => void;
+}
+
+/**
+ * The chips under the search line: the kind of thing first, then, once a
+ * kind is chosen, what is most useful to narrow it by. A chosen chip shows
+ * a cross and is removed by choosing it again.
+ */
+@Component({
+  selector: "ft-filters",
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="ft-chips" role="group" aria-label="Kind">
+      @for (chip of kinds(); track chip.key) {
+        <button type="button" data-f [attr.data-k]="'fk' + chip.key" class="ft-chip" [attr.aria-pressed]="chip.on" (click)="chip.toggle()">
+          {{ chip.label }}
+          @if (chip.count != null) {
+            <small>{{ chip.count.toLocaleString() }}</small>
+          }
+        </button>
+      }
+    </div>
+    @if (narrowing().length) {
+      <div class="ft-chips" role="group" aria-label="Narrow down">
+        @for (chip of narrowing(); track chip.key) {
+          <button type="button" data-f [attr.data-k]="'fn' + chip.key" class="ft-chip" [class.ft-chip-on]="chip.on" [attr.aria-pressed]="chip.on" (click)="chip.toggle()">
+            {{ chip.label }}
+            @if (chip.on) {
+              <span class="ft-chip-x" aria-hidden="true">×</span>
+              <span class="sr-only">, remove</span>
+            }
+          </button>
+        }
+        @if (filters.narrowed()) {
+          <button type="button" data-f data-k="fclear" class="ft-chip ft-chip-plain" (click)="filters.clear()">Clear</button>
+        }
+      </div>
+    }
+  `,
+  host: { class: "ft-filters", "data-zone": "filters" },
+})
+export class FiltersComponent {
+  protected filters = inject(FiltersService);
+  private search = inject(SearchService);
+  private catalog = inject(CatalogService);
+  private guard = new LatestGuard();
+
+  private readonly facets = signal<Facets | null>(null);
+
+  /** All, Live, Films, Series; with how many match while searching. */
+  protected readonly kinds = computed(() => {
+    const result = this.search.active() ? this.search.result() : null;
+    const current = this.filters.kind();
+    const total = result ? MEDIA_KINDS.reduce((sum, kind) => sum + result.groups[kind].total, 0) : null;
+    return [
+      { key: "all", label: "All", on: current === null, count: total, toggle: () => this.filters.setKind(null) },
+      ...MEDIA_KINDS.map((kind) => ({
+        key: kind,
+        label: KIND_CHIP[kind],
+        on: current === kind,
+        count: result ? result.groups[kind].total : null,
+        toggle: () => this.filters.setKind(current === kind ? null : kind),
+      })),
+    ];
+  });
+
+  /** The second row: chosen chips first, then what else the list could be narrowed by. */
+  protected readonly narrowing = computed<Chip[]>(() => {
+    const kind = this.filters.kind();
+    if (!kind) return [];
+    const facets = this.facets();
+    const chips: Chip[] = [];
+    if (kind === "live") {
+      chips.push({ key: "live", label: "Live events now", on: this.filters.liveNow(), toggle: () => this.filters.toggleLiveNow() });
+    } else if (facets?.has4k || this.filters.uhd()) {
+      chips.push({ key: "uhd", label: "4K only", on: this.filters.uhd(), toggle: () => this.filters.toggleUhd() });
+    }
+    if (kind === "live") {
+      const chosen = this.filters.prefixes();
+      const offered = (facets?.prefixes ?? []).filter((prefix) => !chosen.includes(prefix)).slice(0, PREFIX_CHOICES);
+      for (const prefix of [...chosen, ...offered]) {
+        chips.push({ key: "p" + prefix, label: prefix, on: chosen.includes(prefix), toggle: () => this.filters.togglePrefix(prefix) });
+      }
+    }
+    const category = this.filters.category();
+    const names = this.catalog.categoryNames();
+    const drop = kind !== "live";
+    if (typeof category === "number") {
+      const name = facets?.categories.find((c) => c.id === category)?.name ?? names.get(category);
+      chips.push({ key: "c" + category, label: tidyCategory(name, drop) || "Category", on: true, toggle: () => this.filters.setCategory(null) });
+    }
+    for (const entry of (facets?.categories ?? []).filter((c) => c.id !== category).slice(0, CATEGORY_CHOICES)) {
+      chips.push({ key: "c" + entry.id, label: tidyCategory(entry.name, drop), on: false, toggle: () => this.filters.setCategory(entry.id) });
+    }
+    // Chosen first, in the order above.
+    return [...chips.filter((chip) => chip.on), ...chips.filter((chip) => !chip.on)];
+  });
+
+  constructor() {
+    // Once per kind, and once per settled query: never per keystroke or page.
+    effect(() => {
+      const kind = this.filters.kind();
+      const query = this.search.active() ? (this.search.result()?.query ?? null) : "";
+      untracked(() => this.load(kind, query));
+    });
+  }
+
+  private async load(kind: MediaKind | null, query: string | null) {
+    const token = this.guard.next();
+    if (!kind || query === null) {
+      this.facets.set(null);
+      return;
+    }
+    try {
+      const facets = await this.catalog.facets(kind, query);
+      if (this.guard.isCurrent(token)) this.facets.set(facets);
+    } catch (e) {
+      console.error(e);
+      if (this.guard.isCurrent(token)) this.facets.set(null);
+    }
+  }
+}

@@ -25,13 +25,15 @@
       </div>
     } @else if (search.scope(); as kind) {
       <ft-group [label]="labels[kind]">
-        <button ftNav k="xback" [meta]="scopedTotal().toLocaleString()" (click)="search.scope.set(null)">← All results</button>
+        <button ftNav k="xback" [meta]="scopedCount()" (click)="filters.setKind(null)">← All results</button>
         @if (scopedTotal() > 0) {
           @if (kind !== "live") {
             <ft-layout-switch [layout]="scopedLayout()" (layoutChange)="prefs.setTitleLayout($event)" />
           }
           @if (scopedLoader(); as load) {
-            <ft-virtual-collection [load]="load" [layout]="scopedLayout()" k="x" />
+            <ft-virtual-collection [load]="load" [layout]="scopedLayout()" k="x" (totalChange)="listed.set($event)">
+              <p empty class="ft-fix">Nothing matches these filters.</p>
+            </ft-virtual-collection>
           }
         } @else {
           <p class="ft-fix">No {{ words[kind] }} match “{{ typed() }}”.</p>
@@ -47,7 +49,7 @@
         <ft-group [label]="group.label">
           <ft-collection [items]="group.items" k="r" />
           @if (group.more) {
-            <button ftNav [k]="'x' + group.kind" (click)="search.scope.set(group.kind)">{{ group.more }}</button>
+            <button ftNav [k]="'x' + group.kind" (click)="filters.setKind(group.kind)">{{ group.more }}</button>
           }
         </ft-group>
       }

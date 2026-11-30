@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, output } from "@angular/core";
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, output, signal, untracked } from "@angular/core";
 import { CatalogService } from "../data/catalog.service";
 import { FT_OPTIONS } from "../ft-options";
 import { CategoryMatch, Item, KIND_LABEL, KIND_WORD, MEDIA_KINDS, MediaKind, kindOf } from "../models";
@@ -6,6 +6,7 @@ import { CollectionComponent, GroupComponent, LinesSkeletonComponent, NoticeComp
 import { HlComponent } from "../ui/hl.component";
 import { LayoutSwitchComponent, LineComponent, NavLineComponent, itemFacts } from "../ui/items";
 import { ViewPrefsService } from "../view-prefs.service";
+import { FiltersService } from "../filters/filters.service";
 import { RangeLoader, VirtualCollectionComponent } from "../ui/virtual-collection.component";
 import { SearchService } from "./search.service";
 
@@ -40,6 +41,7 @@ interface GroupView {
 export class SearchViewComponent {
   protected search = inject(SearchService);
   protected prefs = inject(ViewPrefsService);
+  protected filters = inject(FiltersService);
   private catalog = inject(CatalogService);
   /** Leave search for a place in the browse tree (a path). */
   readonly goTo = output<string>();
@@ -86,14 +88,15 @@ export class SearchViewComponent {
   private readonly scopedKey = computed(() => {
     const kind = this.search.scope();
     const requested = this.result()?.requested;
-    return kind && requested ? `${kind}\n${requested}` : null;
+    return kind && requested ? `${kind}\n${requested}\n${this.filters.key()}` : null;
   });
   /** Fetches ranges of the results of one kind: the whole list, however long. */
   protected readonly scopedLoader = computed<RangeLoader | null>(() => {
     const key = this.scopedKey();
     if (!key) return null;
     const [kind, requested] = key.split("\n") as [MediaKind, string];
-    return (offset, limit, includeTotal) => this.catalog.searchRange(requested, kind, offset, limit, includeTotal);
+    const filters = untracked(() => this.filters.itemFilters());
+    return (offset, limit, includeTotal) => this.catalog.searchRange(requested, kind, offset, limit, includeTotal, filters);
   });
   /** Channels are always lines; films and series follow the remembered choice. */
   protected readonly scopedLayout = computed(() =>
@@ -106,11 +109,14 @@ export class SearchViewComponent {
     inject(DestroyRef).onDestroy(() => this.prefs.wide.set(false));
   }
 
+  /** How many the scoped list holds, once it has said so (narrowing changes it). */
+  protected readonly listed = signal<number | null>(null);
   protected readonly scopedTotal = computed(() => {
     const kind = this.search.scope();
     const result = this.result();
     return kind && result ? result.groups[kind].total : 0;
   });
+  protected readonly scopedCount = computed(() => (this.listed() ?? this.scopedTotal()).toLocaleString());
 
   protected topMeta(top: Item): string {
     return kindOf(top) === "live" ? "Enter to watch" : "Enter to open";
