@@ -8,6 +8,7 @@ use rusqlite::{Connection, Row, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 
 use crate::event_slot::{self, EventState};
+use crate::live_prefs::{RankPrefs, Reason, ReasonKind};
 use crate::search_text::{self, NameParts, SearchQuery};
 use crate::sql::{self, ChannelMatch};
 use crate::types::Channel;
@@ -50,6 +51,14 @@ pub struct Item {
     /// WARRIORS` from tonight's Warriors game.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub always_on: bool,
+    /// Set by `list_events` when personal ranking moved the item up: why
+    /// (`team`, `family`, `history`, `country`, `big_event`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ReasonKind>,
+    /// The followed or learned name behind `reason` (`Warriors`, `NBA GAME`,
+    /// `US`); absent for `big_event`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_name: Option<String>,
 }
 
 /// The event a live event slot carries.
@@ -134,6 +143,8 @@ impl Item {
             event,
             channel,
             parts,
+            reason: None,
+            reason_name: None,
         }
     }
 
@@ -1243,6 +1254,20 @@ pub struct EventsRequest {
     /// One item per event, standing for all its feeds (default true).
     #[serde(default = "default_true")]
     pub collapse_variants: bool,
+    /// Order events inside "live" and inside "upcoming" by what the user
+    /// follows and watches (default true): followed team, followed family,
+    /// learned from history, preferred country. See `Item.reason`.
+    #[serde(default = "default_true")]
+    pub personalise: bool,
+    /// Also move up events carried on several feeds or by several services
+    /// at once (default true). This is a PROXY for "big event" computed
+    /// from the catalog, not popularity data; switch it off to compare.
+    #[serde(default = "default_true")]
+    pub big_events: bool,
+    /// Only events from the preferred prefixes (no effect while none is
+    /// preferred).
+    #[serde(default)]
+    pub only_preferred: bool,
 }
 
 /// A slot family with events in the listing, for chips like `NBA GAME · 6
@@ -1267,19 +1292,14 @@ pub struct EventsPage {
     pub families: Vec<EventFamily>,
 }
 
-/// The slot label without its number and quality, in the provider's
-/// spelling: `NBA GAME 09` -> `NBA GAME`.
-fn family_name(slot: &str) -> String {
-    slot.split_whitespace()
-        .filter(|word| !word.chars().all(|c| c.is_ascii_digit()))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// What is on now and what starts soon, across all event slots: live events
-/// first, the most recently started on top (most of it is still to come),
-/// then upcoming events by start time. Empty slots, ended events and
-/// permanent channels are never listed.
+/// first, then upcoming events. Inside each, events the user follows or
+/// watches come first (`personalise`), then "big" events by a catalog proxy
+/// (`big_events`), then the rest: live by most recent start (most of it is
+/// still to come), upcoming by soonest start. With both switches off, or
+/// with no preferences, no history and no multi-feed events, the order is
+/// purely by time. Empty slots, ended events and permanent channels are
+/// never listed.
 pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
     struct Candidate {
         id: i64,
@@ -1288,6 +1308,11 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
         feed: i64,
         live: bool,
         family: String,
+        /// Country prefix + slot family: who carries it.
+        service: String,
+        /// The fixture (or title) in a form equal across services.
+        fixture: String,
+        reason: Option<Reason>,
     }
     let limit = request
         .limit
@@ -1338,11 +1363,14 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
         values.push(Value::Integer(group_id));
     }
     let statement = format!(
-        "SELECT id, name, variant_key, event_start, event_feed
+        "SELECT id, name, variant_key, event_start, event_feed, prefix
          FROM channels INDEXED BY index_channels_event_start
          WHERE {}",
         conditions.join(" AND ")
     );
+    let prefs = RankPrefs::current(&conn)?;
+    let only_prefixes = (request.only_preferred && !prefs.preferred_prefixes().is_empty())
+        .then(|| prefs.preferred_prefixes());
     let mut candidates: Vec<Candidate> = Vec::new();
     {
         let mut stmt = conn.prepare_cached(&statement)?;
@@ -1353,25 +1381,104 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
             if (live && !want_live) || (!live && !want_upcoming) {
                 continue;
             }
+            let prefix: Option<String> = row.get(5)?;
+            if only_prefixes.is_some_and(|only| !prefix.as_ref().is_some_and(|p| only.contains(p)))
+            {
+                continue;
+            }
             let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-            let family = event_slot::parse(&name)
-                .map(|event| family_name(&event.slot))
+            let event = event_slot::parse(&name);
+            let (slot, title) = event
+                .as_ref()
+                .map(|event| (event.slot.as_str(), event.title.as_str()))
                 .unwrap_or_default();
+            let family = event_slot::family_label(slot);
+            let folded_title = search_text::fold(title);
+            let mut teams: Vec<String> = event_slot::teams(title)
+                .iter()
+                .map(|team| search_text::fold(team))
+                .collect();
+            teams.sort();
             candidates.push(Candidate {
                 id: row.get(0)?,
                 key: row.get(2)?,
                 start,
                 feed: row.get(4)?,
                 live,
+                reason: match request.personalise {
+                    true => prefs.reason(prefix.as_deref(), &family, &folded_title),
+                    false => None,
+                },
+                service: format!("{}|{family}", prefix.unwrap_or_default()),
+                fixture: if teams.len() >= 2 {
+                    teams.join(" @ ")
+                } else {
+                    folded_title
+                },
                 family,
             });
         }
     }
-    // Live: most recently started first. Upcoming: soonest first. Inside one
+    if request.big_events {
+        // Proxy for a big event: several feeds of it, or the same fixture on
+        // another service within half an hour.
+        let mut feeds: HashMap<&str, usize> = HashMap::new();
+        let mut carriers: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
+        for candidate in &candidates {
+            if let Some(key) = candidate.key.as_deref() {
+                *feeds.entry(key).or_default() += 1;
+            }
+            if !candidate.fixture.is_empty() {
+                carriers
+                    .entry(candidate.fixture.as_str())
+                    .or_default()
+                    .push((candidate.start, candidate.service.as_str()));
+            }
+        }
+        let big: Vec<bool> = candidates
+            .iter()
+            .map(|c| {
+                c.key.as_deref().is_some_and(|key| feeds[key] > 1)
+                    || carriers.get(c.fixture.as_str()).is_some_and(|others| {
+                        others.iter().any(|(start, service)| {
+                            *service != c.service && (start - c.start).abs() <= 1800
+                        })
+                    })
+            })
+            .collect();
+        for (candidate, big) in candidates.iter_mut().zip(big) {
+            if big && candidate.reason.is_none() {
+                candidate.reason = Some(Reason {
+                    kind: ReasonKind::BigEvent,
+                    name: None,
+                });
+            }
+        }
+    }
+    // The feeds of one event share its strongest reason, so they stay
+    // together and the main feed still stands for the event.
+    let mut strongest: HashMap<String, Reason> = HashMap::new();
+    for candidate in &candidates {
+        if let (Some(key), Some(reason)) = (&candidate.key, &candidate.reason)
+            && strongest
+                .get(key)
+                .is_none_or(|best| reason.kind > best.kind)
+        {
+            strongest.insert(key.clone(), reason.clone());
+        }
+    }
+    for candidate in &mut candidates {
+        if let Some(reason) = candidate.key.as_ref().and_then(|key| strongest.get(key)) {
+            candidate.reason = Some(reason.clone());
+        }
+    }
+    // Live before upcoming; inside each, the stronger reason first; then
+    // live by most recent start and upcoming by soonest start. Inside one
     // event the main feed leads, so it is the one kept when collapsing.
     candidates.sort_by_key(|c| {
         (
             !c.live,
+            std::cmp::Reverse(c.reason.as_ref().map(|reason| reason.kind)),
             if c.live { -c.start } else { c.start },
             c.key.clone(),
             c.feed,
@@ -1440,7 +1547,21 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
         .query_map(params_from_iter(ids.iter()), Item::from_row)?
         .map(|item| item.map(|item| (item.channel.id.unwrap_or_default(), item)))
         .collect::<rusqlite::Result<_>>()?;
-    page.items = ids.iter().filter_map(|id| by_id.remove(id)).collect();
+    let reasons: HashMap<i64, &Reason> = candidates
+        .iter()
+        .filter_map(|c| Some((c.id, c.reason.as_ref()?)))
+        .collect();
+    page.items = ids
+        .iter()
+        .filter_map(|id| {
+            let mut item = by_id.remove(id)?;
+            if let Some(reason) = reasons.get(id) {
+                item.reason = Some(reason.kind);
+                item.reason_name = reason.name.clone();
+            }
+            Some(item)
+        })
+        .collect();
     Ok(page)
 }
 
@@ -3687,6 +3808,9 @@ mod test_browse {
             offset: 0,
             limit: None,
             collapse_variants: true,
+            personalise: true,
+            big_events: true,
+            only_preferred: false,
         }
     }
 
@@ -4214,5 +4338,797 @@ mod test_browse {
             );
         }
         sql::set_test_now(0);
+    }
+
+    use crate::live_prefs::{
+        self, FollowableRequest, LivePreferences, SuggestRequest, set_live_preferences,
+    };
+
+    /// Restores "no preferences, no history" when a test ends, so the shared
+    /// test database does not leak personal ranking into other tests.
+    struct PersonalState(i64);
+
+    impl Drop for PersonalState {
+        fn drop(&mut self) {
+            let _ = set_live_preferences(LivePreferences::default());
+            if let Ok(conn) = sql::get_conn() {
+                let _ = conn.execute(
+                    "DELETE FROM watch_events WHERE source_id = ?",
+                    params![self.0],
+                );
+            }
+            sql::set_test_now(0);
+        }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    /// A Saturday night with several things on, imported at `REPORT_TIME`.
+    fn seed_evening(source_name: &str) -> i64 {
+        sql::set_test_now(REPORT_TIME);
+        let source_id = crate::sql::test_sql::test_source(source_name);
+        let names = [
+            // Live at 9:05 PM ET.
+            "US - NBA GAME 09 : GOLDEN STATE WARRIORS @ LA CLIPPERS NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            "US - NBA GAME 17 : WARRIORS @ LA CLIPPERS (LA CLIPPERS IN-ARENA) NOV 29 – 8:30 PM ET / NOV 30 – 1:30 AM UK",
+            "US - ESPN+ 100 : HAWKS @ KNICKS NOV 29 – 8:45 PM ET / NOV 30 – 1:45 AM UK",
+            "US - PEACOCK 12 : BULLS @ HEAT NOV 29 – 8:00 PM ET / NOV 30 – 1:00 AM UK",
+            "CA - TSN+ 24 : NBA ON TSN: BULLS @ HEAT NOV 29 – 8:00 PM ET / NOV 30 – 1:00 AM UK",
+            "SE - DAZN PPV 5 : MALMO @ AIK NOV 30 – 02:00 AM CET",
+            // Later tonight and tomorrow morning.
+            "US - UFC 03 : BFL 89 – NOV 29 – 11:00 PM ET / NOV 30 – 04:00 AM UK",
+            "US - ESPN+ 471 : WARRIORS @ KINGS NOV 30 – 1:00 AM ET / 6:00 AM UK",
+            "UK - PDC DARTS 1 : SMITH VS PRICE NOV 30 – 12:00 PM UK",
+            // Permanent channels and an empty slot.
+            "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD",
+            "US - ESPN HD",
+            "LAT - ESPN HD",
+            "US - NBA GAME 11 :",
+        ];
+        sql::do_tx(|tx| {
+            for (i, name) in names.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/{i}.ts");
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(name, &url, source_id, 0),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        source_id
+    }
+
+    fn watched(source_id: i64, name: &str, days_ago: i64, secs: i64, kind: i64) {
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO watch_events (source_id, kind, item_key, name, started_at, local_slot, watched_secs) VALUES (?1, ?5, 'n:' || ?2, ?2, ?3, 0, ?4)",
+                params![source_id, name, REPORT_TIME - days_ago * 24 * HOUR, secs, kind],
+            )
+            .unwrap();
+    }
+
+    fn with_reasons(items: &[Item]) -> Vec<(String, Option<String>)> {
+        items
+            .iter()
+            .map(|item| {
+                let slot = item
+                    .event
+                    .as_ref()
+                    .map(|e| e.slot.clone())
+                    .unwrap_or_default();
+                let reason = item.reason.map(|kind| {
+                    let kind = serde_json::to_value(kind).unwrap();
+                    match &item.reason_name {
+                        Some(name) => format!("{}:{name}", kind.as_str().unwrap()),
+                        None => kind.as_str().unwrap().to_string(),
+                    }
+                });
+                (slot, reason)
+            })
+            .collect()
+    }
+
+    fn pairs(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        list.iter()
+            .map(|(slot, reason)| (slot.to_string(), reason.map(str::to_string)))
+            .collect()
+    }
+
+    #[test]
+    fn live_preferences_are_stored_and_read_back() {
+        let _guard = db_test();
+        let _reset = PersonalState(0);
+        assert_eq!(
+            live_prefs::get_live_preferences().unwrap(),
+            LivePreferences::default()
+        );
+        let stored = set_live_preferences(LivePreferences {
+            preferred_prefixes: strings(&["us", " uk "]),
+            followed_families: strings(&["NBA GAME"]),
+            followed_teams: strings(&["Knicks", "knicks"]),
+        })
+        .unwrap();
+        assert_eq!(stored.preferred_prefixes, strings(&["US", "UK"]));
+        assert_eq!(stored.followed_teams, strings(&["Knicks"]));
+        assert_eq!(live_prefs::get_live_preferences().unwrap(), stored);
+        // The app settings do not see (or lose) the extra key.
+        crate::settings::get_settings().unwrap();
+        let json = serde_json::to_value(&stored).unwrap();
+        assert_eq!(json["preferred_prefixes"][1], "UK");
+        assert_eq!(json["followed_families"][0], "NBA GAME");
+    }
+
+    #[test]
+    fn list_events_without_preferences_is_ordered_by_time() {
+        let _guard = db_test();
+        let source_id = seed_evening("personal-none");
+        let _reset = PersonalState(source_id);
+        // Big-event proxy off: live by most recent start, upcoming by start.
+        let plain = list_events(EventsRequest {
+            big_events: false,
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(
+            with_reasons(&plain.items),
+            pairs(&[
+                ("ESPN+ 100", None),   // 8:45
+                ("NBA GAME 09", None), // 8:30
+                ("TSN+ 24", None),     // 8:00, by key
+                ("DAZN PPV 5", None),
+                ("PEACOCK 12", None),
+                ("UFC 03", None),      // 11:00 PM
+                ("ESPN+ 471", None),   // 1:00 AM
+                ("PDC DARTS 1", None), // 7:00 AM ET
+            ])
+        );
+        // Same with personalisation off as well.
+        let off = list_events(EventsRequest {
+            big_events: false,
+            personalise: false,
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(with_reasons(&off.items), with_reasons(&plain.items));
+
+        // Proxy on (the default): the game with two feeds and the fixture
+        // two services carry move ahead of single-feed events.
+        let proxied = list_events(events_request(source_id)).unwrap();
+        assert_eq!(
+            with_reasons(&proxied.items),
+            pairs(&[
+                ("NBA GAME 09", Some("big_event")),
+                ("TSN+ 24", Some("big_event")),
+                ("PEACOCK 12", Some("big_event")),
+                ("ESPN+ 100", None),
+                ("DAZN PPV 5", None),
+                ("UFC 03", None),
+                ("ESPN+ 471", None),
+                ("PDC DARTS 1", None),
+            ])
+        );
+        assert_eq!(proxied.total, plain.total);
+        let json = serde_json::to_value(&proxied.items[0]).unwrap();
+        assert_eq!(json["reason"], "big_event");
+        assert!(json.get("reason_name").is_none());
+        assert!(
+            serde_json::to_value(&proxied.items[3])
+                .unwrap()
+                .get("reason")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn list_events_puts_followed_and_watched_things_first() {
+        let _guard = db_test();
+        let source_id = seed_evening("personal-follow");
+        let _reset = PersonalState(source_id);
+        set_live_preferences(LivePreferences {
+            preferred_prefixes: strings(&["SE"]),
+            followed_families: strings(&["ufc"]),
+            followed_teams: strings(&["Knicks"]),
+        })
+        .unwrap();
+        // The user has been watching darts; one play was only zapping and
+        // one was a movie.
+        watched(
+            source_id,
+            "UK - PDC DARTS 2 : WRIGHT VS CLAYTON NOV 27 – 7:00 PM UK",
+            2,
+            3600,
+            0,
+        );
+        watched(
+            source_id,
+            "CA - TSN+ 9 : CURLING NOV 28 – 7:00 PM ET",
+            1,
+            20,
+            0,
+        );
+        watched(source_id, "EN - Heat - 1995", 1, 7000, 1);
+
+        let page = list_events(events_request(source_id)).unwrap();
+        assert_eq!(
+            with_reasons(&page.items),
+            pairs(&[
+                // Live.
+                ("ESPN+ 100", Some("team:Knicks")),
+                ("DAZN PPV 5", Some("country:SE")),
+                ("NBA GAME 09", Some("big_event")),
+                ("TSN+ 24", Some("big_event")),
+                ("PEACOCK 12", Some("big_event")),
+                // Upcoming: never ahead of live, whatever the reason.
+                ("UFC 03", Some("family:ufc")),
+                ("PDC DARTS 1", Some("history:PDC DARTS")),
+                ("ESPN+ 471", None),
+            ])
+        );
+        assert_eq!(page.total, 8);
+        let json = serde_json::to_value(&page.items[0]).unwrap();
+        assert_eq!(
+            (json["reason"].as_str(), json["reason_name"].as_str()),
+            (Some("team"), Some("Knicks"))
+        );
+
+        // Personalisation off: back to proxy + time.
+        let off = list_events(EventsRequest {
+            personalise: false,
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(off.items[0].event.as_ref().unwrap().slot, "NBA GAME 09");
+        assert_eq!(off.items[0].reason, Some(ReasonKind::BigEvent));
+        // Only the preferred country.
+        let only = list_events(EventsRequest {
+            only_preferred: true,
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(
+            with_reasons(&only.items),
+            pairs(&[("DAZN PPV 5", Some("country:SE"))])
+        );
+        assert_eq!(only.families.len(), 1);
+
+        // What was learned, as shown to the user.
+        let learned = live_prefs::learned(&sql::get_conn().unwrap(), REPORT_TIME).unwrap();
+        assert_eq!(
+            learned
+                .families
+                .iter()
+                .map(|w| (w.name.as_str(), w.score, w.plays))
+                .collect::<Vec<_>>(),
+            vec![("PDC DARTS", 100, 1)]
+        );
+        assert_eq!(
+            learned
+                .teams
+                .iter()
+                .map(|w| w.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["CLAYTON", "WRIGHT"]
+        );
+        assert_eq!(
+            learned
+                .prefixes
+                .iter()
+                .map(|w| w.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["UK"]
+        );
+        // With no preferred country, the watched one stands in.
+        set_live_preferences(LivePreferences::default()).unwrap();
+        let habits = list_events(EventsRequest {
+            states: vec![EventStateFilter::Upcoming],
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(
+            with_reasons(&habits.items),
+            pairs(&[
+                ("PDC DARTS 1", Some("history:PDC DARTS")),
+                ("UFC 03", None),
+                ("ESPN+ 471", None),
+            ])
+        );
+        // An old habit fades: after three months one play is not enough.
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE watch_events SET started_at = started_at - 100 * 86400 WHERE source_id = ?",
+                params![source_id],
+            )
+            .unwrap();
+        let faded = list_events(EventsRequest {
+            states: vec![EventStateFilter::Upcoming],
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(faded.items[0].event.as_ref().unwrap().slot, "UFC 03");
+        assert!(faded.items.iter().all(|i| i.reason.is_none()));
+    }
+
+    #[test]
+    fn preferences_break_ties_in_text_search_without_hiding_anything() {
+        let _guard = db_test();
+        let source_id = seed_evening("personal-search");
+        let _reset = PersonalState(source_id);
+        let espn = |collapse: bool| live_group(source_id, "espn", collapse);
+        // No preferences: provider order among the equally exact names.
+        assert_eq!(
+            short(&espn(false).items),
+            vec!["US - ESPN HD", "LAT - ESPN HD", "ESPN+ 100", "ESPN+ 471"]
+        );
+        let warriors_before = short(&live_group(source_id, "warriors", false).items);
+        assert_eq!(
+            warriors_before,
+            vec![
+                "NBA GAME 09",
+                "NBA GAME 17",
+                "ESPN+ 471",
+                "US - NBA TEAMS - GOLDEN STATE WARRIORS FHD"
+            ]
+        );
+
+        set_live_preferences(LivePreferences {
+            preferred_prefixes: strings(&["LAT"]),
+            followed_families: strings(&[]),
+            followed_teams: strings(&["Kings"]),
+        })
+        .unwrap();
+        // Equal relevance: the preferred country first. Nothing is hidden
+        // and the better matches still lead.
+        let after = espn(false);
+        assert_eq!(
+            short(&after.items),
+            vec!["LAT - ESPN HD", "US - ESPN HD", "ESPN+ 100", "ESPN+ 471"]
+        );
+        assert_eq!(after.total, 4);
+        // "warriors": live still first; the followed team does not lift an
+        // upcoming game over a live one.
+        assert_eq!(
+            short(&live_group(source_id, "warriors", false).items),
+            warriors_before
+        );
+        // Events of the same state: the followed team first. "nba game":
+        // both upcoming... here both are live, so use a later clock.
+        set_live_preferences(LivePreferences {
+            preferred_prefixes: strings(&[]),
+            followed_families: strings(&[]),
+            followed_teams: strings(&["Price"]),
+        })
+        .unwrap();
+        let upcoming = |query: &str| {
+            search_grouped(GroupedSearchRequest {
+                scope: Some(0),
+                limit: Some(50),
+                filters: ItemFilters {
+                    event_states: vec![EventStateFilter::Upcoming],
+                    ..ItemFilters::default()
+                },
+                ..request(source_id, query)
+            })
+            .unwrap()
+            .groups
+            .remove(0)
+        };
+        // Every upcoming event of the catalog matches "nov": by start time,
+        // except that the followed player's match comes first.
+        assert_eq!(
+            short(&upcoming("nov").items),
+            vec!["PDC DARTS 1", "UFC 03", "ESPN+ 471"]
+        );
+        set_live_preferences(LivePreferences::default()).unwrap();
+        assert_eq!(
+            short(&upcoming("nov").items),
+            vec!["UFC 03", "ESPN+ 471", "PDC DARTS 1"]
+        );
+        // The existing search command follows the same rule.
+        set_live_preferences(LivePreferences {
+            preferred_prefixes: strings(&["LAT"]),
+            ..LivePreferences::default()
+        })
+        .unwrap();
+        let legacy: Vec<String> = sql::search(crate::types::Filters {
+            query: Some("espn".to_string()),
+            source_ids: vec![source_id],
+            media_types: Some(vec![0]),
+            view_type: view_type::ALL,
+            page: 1,
+            series_id: None,
+            group_id: None,
+            use_keywords: false,
+            sort: sort_type::PROVIDER,
+            season: None,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .take(2)
+        .collect();
+        assert_eq!(legacy, vec!["LAT - ESPN HD", "US - ESPN HD"]);
+    }
+
+    #[test]
+    fn suggestions_and_followables_come_from_the_catalog() {
+        let _guard = db_test();
+        let source_id = seed_evening("personal-suggest");
+        let _reset = PersonalState(source_id);
+        let suggestions = live_prefs::suggest_live_preferences(SuggestRequest {
+            source_ids: vec![source_id],
+            country: Some("en-US".to_string()),
+        })
+        .unwrap();
+        assert_eq!(suggestions.country_prefixes, strings(&["US"]));
+        assert_eq!(
+            suggestions
+                .prefixes
+                .iter()
+                .map(|p| (p.prefix.as_str(), p.channels, p.events))
+                .collect::<Vec<_>>(),
+            vec![
+                ("US", 9, 5),
+                ("CA", 1, 1),
+                ("LAT", 1, 0),
+                ("SE", 1, 1),
+                ("UK", 1, 1)
+            ]
+        );
+        // US families by events in the stored schedule; the two NBA feeds
+        // are one event.
+        assert_eq!(
+            suggestions
+                .families
+                .iter()
+                .map(|f| (f.name.as_str(), f.events, f.live, f.upcoming))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ESPN+", 2, 1, 1),
+                ("NBA GAME", 1, 1, 0),
+                ("PEACOCK", 1, 1, 0),
+                ("UFC", 1, 0, 1)
+            ]
+        );
+        assert!(suggestions.learned.families.is_empty());
+        assert_eq!(suggestions.preferences, LivePreferences::default());
+        // A country the catalog does not have, and none given: all families.
+        for country in [Some("JP".to_string()), None] {
+            let all = live_prefs::suggest_live_preferences(SuggestRequest {
+                source_ids: vec![source_id],
+                country,
+            })
+            .unwrap();
+            assert!(all.country_prefixes.is_empty());
+            assert_eq!(all.families.len(), 7);
+        }
+        // The United Kingdom is spelled UK in the catalog.
+        let uk = live_prefs::suggest_live_preferences(SuggestRequest {
+            source_ids: vec![source_id],
+            country: Some("GB".to_string()),
+        })
+        .unwrap();
+        assert_eq!(uk.country_prefixes, strings(&["UK"]));
+        assert_eq!(
+            uk.families
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["PDC DARTS"]
+        );
+
+        let followable = |prefixes: &[&str], query: Option<&str>| {
+            live_prefs::list_followable(FollowableRequest {
+                source_ids: vec![source_id],
+                prefixes: strings(prefixes),
+                team_query: query.map(str::to_string),
+                limit: None,
+            })
+            .unwrap()
+        };
+        let all = followable(&[], None);
+        assert_eq!(all.prefixes.len(), 5);
+        assert_eq!(all.families.len(), 7);
+        let team = |name: &str| all.teams.iter().find(|t| t.name == name).cloned().unwrap();
+        // Teams with upcoming events first; the Kings game has not started.
+        assert_eq!(all.teams[0].upcoming, 1);
+        assert_eq!((team("KINGS").upcoming, team("KINGS").channels), (1, 0));
+        assert_eq!((team("WARRIORS").upcoming, team("KNICKS").upcoming), (1, 0));
+        assert_eq!(
+            (
+                team("GOLDEN STATE WARRIORS").upcoming,
+                team("GOLDEN STATE WARRIORS").channels
+            ),
+            (0, 1)
+        );
+        // Type-ahead: every word starts a word of the name.
+        let typed = followable(&[], Some("war"));
+        assert_eq!(
+            typed
+                .teams
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["WARRIORS", "GOLDEN STATE WARRIORS"]
+        );
+        assert_eq!(followable(&[], Some("state gold")).teams.len(), 1);
+        assert!(followable(&[], Some("zzq")).teams.is_empty());
+        // Narrowed to one country: its families and teams, all prefixes.
+        let uk = followable(&["uk"], None);
+        assert_eq!(uk.prefixes.len(), 5);
+        assert_eq!(
+            uk.families
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["PDC DARTS"]
+        );
+        assert_eq!(
+            uk.teams.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["PRICE", "SMITH"]
+        );
+        let json = serde_json::to_value(&typed).unwrap();
+        assert_eq!(json["teams"][0]["name"], "WARRIORS");
+        assert_eq!(json["teams"][0]["upcoming"], 1);
+        assert!(json["families"][0]["events"].is_u64());
+    }
+
+    /// Manual: personal ranking on a COPY of a real database, clock at
+    /// `REPORT_TIME`, with a sample preference set and synthetic history.
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_personal_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_personal_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        let _reset = PersonalState(source_ids[0]);
+        sql::set_test_now(REPORT_TIME);
+        let legacy = |query: &str| {
+            let filters = crate::types::Filters {
+                query: Some(query.to_string()),
+                source_ids: source_ids.clone(),
+                media_types: Some(vec![0, 1, 2]),
+                view_type: view_type::ALL,
+                page: 1,
+                series_id: None,
+                group_id: None,
+                use_keywords: false,
+                sort: sort_type::PROVIDER,
+                season: None,
+            };
+            let mut rows = Vec::new();
+            let ms = median_ms(|| rows = sql::search(filters.clone()).unwrap());
+            (
+                ms,
+                rows.iter()
+                    .take(10)
+                    .map(|c| tag(&Item::from_channel(c.clone(), 1, (None, None))))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let events = |request: EventsRequest| {
+            let mut page = None;
+            let ms = median_ms(|| page = Some(list_events(request.clone()).unwrap()));
+            let page = page.unwrap();
+            (
+                ms,
+                page.total,
+                page.items
+                    .iter()
+                    .take(10)
+                    .map(|i| {
+                        format!(
+                            "{} <{}{}>",
+                            tag(i),
+                            i.reason
+                                .map(|k| serde_json::to_value(k)
+                                    .unwrap()
+                                    .as_str()
+                                    .unwrap()
+                                    .to_string())
+                                .unwrap_or_default(),
+                            i.reason_name
+                                .as_ref()
+                                .map(|n| format!(":{n}"))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let base = EventsRequest {
+            source_ids: source_ids.clone(),
+            ..events_request(0)
+        };
+        let queries = ["nba", "warriors", "football", "sport"];
+        for query in queries {
+            let (ms, rows) = legacy(query);
+            println!(
+                "BEFORE search {query:?} ({ms:.2} ms): {}",
+                rows.join(" || ")
+            );
+        }
+        let (ms, total, rows) = events(EventsRequest {
+            big_events: false,
+            ..base.clone()
+        });
+        println!(
+            "BEFORE list_events, proxy off ({ms:.2} ms, total {total}): {}",
+            rows.join(" || ")
+        );
+        let (ms, total, rows) = events(base.clone());
+        println!(
+            "BEFORE list_events, proxy on ({ms:.2} ms, total {total}): {}",
+            rows.join(" || ")
+        );
+
+        // A sample user: follows the NBA and two teams, prefers the US and
+        // the UK, and has been watching hockey on ESPN+ and Sky Sports.
+        set_live_preferences(LivePreferences {
+            preferred_prefixes: strings(&["US", "UK"]),
+            followed_families: strings(&["NBA GAME"]),
+            followed_teams: strings(&["Warriors", "Arsenal"]),
+        })
+        .unwrap();
+        let conn = sql::get_conn().unwrap();
+        let watched_names: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM channels WHERE media_type = 0 AND (name LIKE 'US - ESPN+ % : HOCKEY%' OR name LIKE 'UK - SKY SPORTS%' OR name LIKE 'US - NHL%') LIMIT 400",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for (i, name) in watched_names.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO watch_events (source_id, kind, item_key, name, started_at, local_slot, watched_secs) VALUES (?1, 0, 'n:' || ?2, ?2, ?3, 0, 1800)",
+                params![source_ids[0], name, REPORT_TIME - (i as i64 % 60) * 24 * HOUR - 3600],
+            )
+            .unwrap();
+        }
+        // Plus a year of other viewing, to size the history realistically.
+        for i in 0..3000_i64 {
+            conn.execute(
+                "INSERT INTO watch_events (source_id, kind, item_key, name, started_at, local_slot, watched_secs) SELECT ?1, 0, 'n:' || name, name, ?2, 0, 900 FROM channels WHERE id = ?3 AND media_type = 0",
+                params![source_ids[0], REPORT_TIME - (i % 360) * 24 * HOUR - 7200, 1 + (i * 7) % 28000],
+            )
+            .unwrap();
+        }
+        let history: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM watch_events WHERE kind = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let started = std::time::Instant::now();
+        let learned = live_prefs::learned(&conn, REPORT_TIME).unwrap();
+        println!(
+            "learned from {history} live plays in {:?}: prefixes {:?}; families {:?}; teams {:?}",
+            started.elapsed(),
+            learned
+                .prefixes
+                .iter()
+                .take(5)
+                .map(|w| format!("{} {}", w.name, w.score))
+                .collect::<Vec<_>>(),
+            learned
+                .families
+                .iter()
+                .take(5)
+                .map(|w| format!("{} {}", w.name, w.score))
+                .collect::<Vec<_>>(),
+            learned
+                .teams
+                .iter()
+                .take(6)
+                .map(|w| format!("{} {}", w.name, w.score))
+                .collect::<Vec<_>>(),
+        );
+        drop(conn);
+        for query in queries {
+            let (ms, rows) = legacy(query);
+            println!("AFTER search {query:?} ({ms:.2} ms): {}", rows.join(" || "));
+        }
+        let (ms, total, rows) = events(base.clone());
+        println!(
+            "AFTER list_events ({ms:.2} ms, total {total}): {}",
+            rows.join(" || ")
+        );
+        let (ms, total, rows) = events(EventsRequest {
+            only_preferred: true,
+            states: vec![EventStateFilter::Upcoming],
+            ..base.clone()
+        });
+        println!(
+            "AFTER list_events upcoming, only preferred ({ms:.2} ms, total {total}): {}",
+            rows.join(" || ")
+        );
+        let reasons = list_events(EventsRequest {
+            limit: Some(200),
+            ..base.clone()
+        })
+        .unwrap();
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for item in &reasons.items {
+            let key = item
+                .reason
+                .map(|k| {
+                    serde_json::to_value(k)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .unwrap_or_else(|| "none".to_string());
+            *counts.entry(key).or_default() += 1;
+        }
+        println!(
+            "reasons across the {} listed events: {counts:?}",
+            reasons.items.len()
+        );
+
+        let suggest = SuggestRequest {
+            source_ids: source_ids.clone(),
+            country: Some("en-US".to_string()),
+        };
+        let mut suggestions = None;
+        let ms = median_ms(|| {
+            suggestions = Some(live_prefs::suggest_live_preferences(suggest.clone()).unwrap())
+        });
+        let suggestions = suggestions.unwrap();
+        println!(
+            "suggest_live_preferences en-US ({ms:.2} ms): country_prefixes {:?}; {} prefixes, top {:?}; families {:?}",
+            suggestions.country_prefixes,
+            suggestions.prefixes.len(),
+            suggestions
+                .prefixes
+                .iter()
+                .take(6)
+                .map(|p| format!("{} {}/{}", p.prefix, p.channels, p.events))
+                .collect::<Vec<_>>(),
+            suggestions
+                .families
+                .iter()
+                .take(8)
+                .map(|f| format!(
+                    "{} {} ({} live, {} upcoming)",
+                    f.name, f.events, f.live, f.upcoming
+                ))
+                .collect::<Vec<_>>(),
+        );
+        for (label, prefixes, query) in [
+            ("all", vec![], None),
+            ("US, 'war'", strings(&["US"]), Some("war")),
+            ("all, 'man'", vec![], Some("man")),
+        ] {
+            let request = FollowableRequest {
+                source_ids: source_ids.clone(),
+                prefixes,
+                team_query: query.map(str::to_string),
+                limit: None,
+            };
+            let mut found = None;
+            let ms =
+                median_ms(|| found = Some(live_prefs::list_followable(request.clone()).unwrap()));
+            let found = found.unwrap();
+            println!(
+                "list_followable {label} ({ms:.2} ms): {} prefixes, {} families, teams {:?}",
+                found.prefixes.len(),
+                found.families.len(),
+                found
+                    .teams
+                    .iter()
+                    .take(8)
+                    .map(|t| format!("{} {}/{}", t.name, t.upcoming, t.channels))
+                    .collect::<Vec<_>>(),
+            );
+        }
     }
 }

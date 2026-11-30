@@ -1244,6 +1244,9 @@ pub(crate) enum ChannelMatch {
         /// The query is not the name of a permanent live channel, so live
         /// and upcoming events lead the results (see `rank_order`).
         events_first: bool,
+        /// What the user follows and watches: breaks ties between equally
+        /// relevant rows and orders events of the same state.
+        prefs: Arc<crate::live_prefs::RankPrefs>,
     },
 }
 
@@ -1295,6 +1298,10 @@ impl ChannelMatch {
             substring_match: parsed.substring_match(),
             query: parsed,
             events_first,
+            prefs: crate::live_prefs::RankPrefs::current(conn).unwrap_or_else(|e| {
+                log(format!("live preferences skipped: {e:?}"));
+                Arc::default()
+            }),
         }
     }
 
@@ -1378,6 +1385,8 @@ impl ChannelMatch {
     ///    live now comes right after the exact-name channels (tier 0.6
     ///    below).
     ///    Ended events and empty slots go to the back for every query.
+    ///    Events in the same state are ordered by what the user follows
+    ///    (`live_prefs::RankPrefs`) before time.
     /// 3. Match tier on the core name (for an event slot: the event title):
     ///    exact (0), an event that is live now (0.6), followed by more words
     ///    (1), prefix of a longer word (2),
@@ -1386,28 +1395,47 @@ impl ChannelMatch {
     ///    recently watched channels get a boost that is deliberately smaller
     ///    than one tier, so an exact match always outranks a boosted weaker
     ///    match.
-    /// 4. Among live events the main feed before alternate feeds; then live
+    /// 4. Rows of equal relevance: what the user follows first (preferences
+    ///    never remove a row and never outrank a better match).
+    /// 5. Among live events the main feed before alternate feeds; then live
     ///    channels before movies before series, shorter names first.
     fn rank_order(&self) -> Option<(String, Vec<rusqlite::types::Value>)> {
         use rusqlite::types::Value;
-        let (query, in_word_index, events_first) = match self {
+        let (query, in_word_index, events_first, preference) = match self {
             // One or two letters say nothing about an event.
-            ChannelMatch::CorePrefix { query, .. } => (query, None, None),
+            ChannelMatch::CorePrefix { query, .. } => (query, None, None, None),
             ChannelMatch::Words {
                 query,
                 fts_match,
                 substring_match,
                 events_first,
+                prefs,
             } => (
                 query,
                 substring_match.as_ref().map(|_| fts_match),
                 Some(*events_first),
+                prefs.score_sql(),
             ),
             ChannelMatch::All | ChannelMatch::Like(_) => return None,
         };
-        let text = |value: &str| Value::Text(value.to_string());
         // Whether event rows may be moved to the front.
         let about_event = if events_first == Some(true) { "1" } else { "0" };
+        // The preference score is 0..4, higher = closer to what the user
+        // follows. Without preferences both terms are left out, so the
+        // statement is exactly what it was.
+        let personal = preference.is_some();
+        let (preference, preference_values) = preference.unwrap_or_default();
+        let (event_preference, tie_preference) = match personal {
+            true => (
+                format!(
+                    "CASE WHEN event_start IS NOT NULL AND (? >= event_end_estimate OR ({about_event}))
+             THEN -({preference}) ELSE 0 END,"
+                ),
+                format!("-({preference}),"),
+            ),
+            false => (String::new(), String::new()),
+        };
+        let text = |value: &str| Value::Text(value.to_string());
         let last_tier = match in_word_index {
             None => "ELSE 4",
             Some(_) => {
@@ -1424,6 +1452,7 @@ impl ChannelMatch {
             WHEN ? >= event_start THEN 0
             ELSE 1
         END,
+        {event_preference}
         CASE WHEN event_start IS NULL THEN 0
              WHEN ? >= event_end_estimate THEN -event_start
              WHEN ? < event_start AND ({about_event}) THEN event_start
@@ -1438,6 +1467,7 @@ impl ChannelMatch {
         END
         - (CASE WHEN favorite = 1 THEN 0.5 ELSE 0 END)
         - (CASE WHEN last_watched IS NOT NULL THEN 0.3 ELSE 0 END),
+        {tie_preference}
         CASE WHEN event_start IS NOT NULL AND ? >= event_start AND ? < event_end_estimate
              THEN event_feed ELSE 0 END,
         (row_kind = 1),
@@ -1446,13 +1476,19 @@ impl ChannelMatch {
         );
         // In the order the placeholders appear above.
         let now = Value::Integer(now_unix());
-        let mut values = vec![now.clone(); 4];
+        let mut values = vec![now.clone(); 2];
+        if personal {
+            values.push(now.clone());
+            values.extend(preference_values.iter().cloned());
+        }
+        values.extend([now.clone(), now.clone()]);
         values.push(text(&query.folded));
         values.extend([now.clone(), now.clone()]);
         values.extend(vec![text(&query.folded); 3]);
         if let Some(fts_match) = in_word_index {
             values.push(text(fts_match));
         }
+        values.extend(preference_values);
         values.extend([now.clone(), now]);
         Some((sql, values))
     }

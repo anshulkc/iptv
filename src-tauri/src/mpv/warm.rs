@@ -16,16 +16,14 @@
 use super::ipc::{self, IpcClient, UserOption};
 use super::{
     ARG_MSG_LEVEL, FILE_OPTIONS, GRACEFUL_EXIT_TIMEOUT, MPV_PATH, OPT_RECORD,
-    OPT_SAVE_POSITION_ON_QUIT, PlayPlan, collect_output_tail, exit_result, run_player,
+    OPT_SAVE_POSITION_ON_QUIT, PlayPlan, collect_output_tail, exit_result, run_player, runtime_dir,
     stop_gracefully,
 };
 use crate::log::log;
 use anyhow::{Context, Result, anyhow, bail};
-#[cfg(not(test))]
-use directories::ProjectDirs;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex as StdMutex};
@@ -49,6 +47,8 @@ const MAX_FAILURES: u32 = 3;
 const WATCHDOG_FILE: &str = "open-tv-standby.lua";
 const WATCHDOG_PING: &str = "open-tv-ping";
 const WATCHDOG_READY: &str = "user-data/open-tv-standby";
+const WATCHDOG_READY_ATTEMPTS: u32 = 75;
+const WATCHDOG_READY_RETRY: Duration = Duration::from_millis(20);
 /// An idle standby has no window, so nobody could ever close it. This script
 /// makes it quit by itself once the app stops pinging it (crash, forced quit).
 /// It never touches a player that has been given something to play.
@@ -329,20 +329,6 @@ async fn heartbeat() {
     }
 }
 
-/// A per-user directory for the IPC socket and the watchdog script.
-fn runtime_dir() -> Result<PathBuf> {
-    // Tests must not write into the real app's directories.
-    #[cfg(test)]
-    let dir = std::env::temp_dir().join(format!("otv-test-{}-runtime", std::process::id()));
-    #[cfg(not(test))]
-    let dir = ProjectDirs::from("dev", "fredol", "open-tv")
-        .context("can't find project folder")?
-        .cache_dir()
-        .to_owned();
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 /// Starts an idle mpv with the process-level arguments in `signature` and
 /// connects to it. The process is killed again if any part of that fails.
 async fn spawn_standby(dir: &Path, signature: Vec<String>) -> Result<WarmPlayer> {
@@ -418,12 +404,17 @@ async fn connect(
     let mut ipc = IpcClient::connect(endpoint, CONNECT_TIMEOUT).await?;
     // Without the watchdog (mpv built without Lua) an orphaned standby would
     // stay around forever, so warm players are not used at all.
-    if ipc
-        .command(json!(["get_property", WATCHDOG_READY]))
-        .await
-        .ok()
-        != Some(Value::Bool(true))
-    {
+    // mpv can accept IPC clients a moment before its scripts have run.
+    let mut watchdog_ready = false;
+    for _ in 0..WATCHDOG_READY_ATTEMPTS {
+        let ready = ipc.command(json!(["get_property", WATCHDOG_READY])).await;
+        if ready.ok() == Some(Value::Bool(true)) {
+            watchdog_ready = true;
+            break;
+        }
+        tokio::time::sleep(WATCHDOG_READY_RETRY).await;
+    }
+    if !watchdog_ready {
         bail!("mpv did not load the standby watchdog script");
     }
     let mut baseline = HashMap::new();
@@ -450,8 +441,9 @@ async fn connect(
 
 #[cfg(test)]
 mod test_warm {
-    use super::super::{OPT_TITLE, OPT_USER_AGENT};
+    use super::super::{OPT_TITLE, OPT_USER_AGENT, write_player_script_to};
     use super::*;
+    use std::path::PathBuf;
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("otv-test-{}-{name}", std::process::id()));
@@ -676,6 +668,371 @@ mod test_warm {
         if let Some(standby) = STANDBY.lock().await.take() {
             standby.stop().await;
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A player with the bundled player script loaded, playing `media`.
+    async fn audio_player(name: &str, media: &str) -> (WarmPlayer, PathBuf) {
+        script_player(name, &[media], &[]).await
+    }
+
+    /// Like `audio_player`, with a playlist and extra mpv arguments.
+    async fn script_player(name: &str, urls: &[&str], extra: &[String]) -> (WarmPlayer, PathBuf) {
+        let media = urls[0];
+        let dir = test_dir(name);
+        let mut signature = signature();
+        signature.extend(extra.iter().cloned());
+        signature.push(format!(
+            "--script={}",
+            write_player_script_to(&dir).unwrap()
+        ));
+        let mut player = spawn_standby(&dir, signature.clone()).await.unwrap();
+        let mut plan = plan(media, "Audio");
+        plan.urls = urls.iter().map(|url| url.to_string()).collect();
+        plan.file_opts.retain(|(name, _)| *name != "loop-playlist");
+        plan.process_args = signature;
+        player.load(&plan, &HashMap::new()).await.unwrap();
+        wait_until_playing(&mut player).await;
+        (player, dir)
+    }
+
+    /// What every click on the on-screen audio button runs.
+    async fn click_audio_button(player: &mut WarmPlayer) {
+        player
+            .ipc
+            .command(json!(["script-binding", "open_tv_player/select-audio"]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    /// What scrolling over the on-screen audio button runs.
+    async fn scroll_audio_button(player: &mut WarmPlayer, binding: &str) {
+        player
+            .ipc
+            .command(json!([
+                "script-binding",
+                format!("open_tv_player/{binding}")
+            ]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    async fn press(player: &mut WarmPlayer, key: &str) {
+        player.ipc.command(json!(["keypress", key])).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    async fn set_aid(player: &mut WarmPlayer, aid: Value) {
+        player
+            .ipc
+            .command(json!(["set_property", "aid", aid]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_audio_button_never_silences_a_single_track_stream() {
+        let (mut player, dir) = audio_player("audio1", &media()).await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // stock mpv would switch to "no audio" on the first click
+        for _ in 0..3 {
+            click_audio_button(&mut player).await;
+            assert_eq!(property(&mut player, "aid").await, json!(1));
+        }
+        // audio is off for whatever reason: a click brings it back
+        set_aid(&mut player, json!("no")).await;
+        assert_eq!(property(&mut player, "aid").await, json!(false));
+        click_audio_button(&mut player).await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // no selection list was opened that a later key press could act on
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // scrolling over the button cannot switch it off either
+        for binding in ["next-audio", "previous-audio", "next-audio"] {
+            scroll_audio_button(&mut player, binding).await;
+            assert_eq!(property(&mut player, "aid").await, json!(1));
+        }
+        set_aid(&mut player, json!("no")).await;
+        scroll_audio_button(&mut player, "previous-audio").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA_2AUDIO pointing at a local file with two audio tracks"]
+    async fn real_mpv_audio_button_lists_only_real_tracks() {
+        let media = std::env::var("MPV_TEST_MEDIA_2AUDIO").expect("MPV_TEST_MEDIA_2AUDIO not set");
+        let (mut player, dir) = audio_player("audio2", &media).await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // choosing the track that is already playing keeps it (mpv's own list
+        // would deselect it)
+        click_audio_button(&mut player).await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // choosing the other one switches
+        click_audio_button(&mut player).await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(2));
+        click_audio_button(&mut player).await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(2));
+        // the list has exactly the two tracks: one step past the last entry
+        // wraps or stays, but can never land on a "none" entry
+        click_audio_button(&mut player).await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_ne!(property(&mut player, "aid").await, json!(false));
+        // closing the list changes nothing
+        set_aid(&mut player, json!(2)).await;
+        click_audio_button(&mut player).await;
+        press(&mut player, "ESC").await;
+        assert_eq!(property(&mut player, "aid").await, json!(2));
+        // audio off: the list still only offers real tracks
+        set_aid(&mut player, json!("no")).await;
+        click_audio_button(&mut player).await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        // scrolling steps through the real tracks only, in both directions
+        let mut seen = Vec::new();
+        for binding in ["next-audio", "next-audio", "next-audio", "previous-audio"] {
+            scroll_audio_button(&mut player, binding).await;
+            seen.push(property(&mut player, "aid").await);
+        }
+        assert_eq!(seen, [json!(2), json!(1), json!(2), json!(1)]);
+        set_aid(&mut player, json!("no")).await;
+        scroll_audio_button(&mut player, "next-audio").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn open(player: &mut WarmPlayer, binding: &str) {
+        player
+            .ipc
+            .command(json!([
+                "script-binding",
+                format!("open_tv_player/{binding}")
+            ]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_menu_entries_never_silence_playback() {
+        let (mut player, dir) = audio_player("menu", &media()).await;
+        // walk every menu entry, accepting whatever it offers first
+        for entry in 0..5 {
+            open(&mut player, "menu").await;
+            for _ in 0..entry {
+                press(&mut player, "DOWN").await;
+            }
+            press(&mut player, "ENTER").await;
+            // a picker is open (ENTER takes its default) or a card (any key closes it)
+            press(&mut player, "ENTER").await;
+            assert_eq!(
+                property(&mut player, "aid").await,
+                json!(1),
+                "menu entry {entry}"
+            );
+            assert_eq!(
+                property(&mut player, "mute").await,
+                json!(false),
+                "menu entry {entry}"
+            );
+        }
+        // audio is off: Menu > Audio track brings it back
+        set_aid(&mut player, json!("no")).await;
+        open(&mut player, "menu").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+
+        // a card swallows the key that closes it, then gives the keys back
+        assert_eq!(property(&mut player, "pause").await, json!(false));
+        for card in ["shortcuts", "stream-details"] {
+            open(&mut player, card).await;
+            press(&mut player, "SPACE").await;
+            assert_eq!(
+                property(&mut player, "pause").await,
+                json!(false),
+                "{card} open"
+            );
+            press(&mut player, "SPACE").await;
+            assert_eq!(
+                property(&mut player, "pause").await,
+                json!(true),
+                "{card} closed"
+            );
+            press(&mut player, "SPACE").await;
+        }
+        // a stream without subtitles: the picker has nothing to switch
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "sid").await, json!(false));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA_SUBS pointing at a local file with two subtitle tracks"]
+    async fn real_mpv_subtitle_and_picture_pickers_do_what_they_say() {
+        let media = std::env::var("MPV_TEST_MEDIA_SUBS").expect("MPV_TEST_MEDIA_SUBS not set");
+        let (mut player, dir) = audio_player("subs", &media).await;
+        set_aid(&mut player, json!(1)).await;
+        player
+            .ipc
+            .command(json!(["set_property", "sid", 1]))
+            .await
+            .unwrap();
+        // list: Off, track 1 (current, preselected), track 2
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(
+            property(&mut player, "sid").await,
+            json!(1),
+            "current choice is kept"
+        );
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "sid").await, json!(2));
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "UP").await;
+        press(&mut player, "UP").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(
+            property(&mut player, "sid").await,
+            json!(false),
+            "Off is the first entry"
+        );
+        // with subtitles off, Off is preselected and stays off
+        open(&mut player, "select-subtitles").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "sid").await, json!(false));
+
+        // picture shape: Fit (current), 16:9, 4:3, Fill
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            open(&mut player, "picture-shape").await;
+            press(&mut player, "DOWN").await;
+            press(&mut player, "ENTER").await;
+            let aspect = property(&mut player, "video-aspect-override").await;
+            let panscan = property(&mut player, "panscan").await;
+            seen.push((
+                format!("{:.2}", aspect.as_f64().unwrap()),
+                panscan.as_f64().unwrap(),
+            ));
+        }
+        let expected = [("1.78", 0.0), ("1.33", 0.0), ("-2.00", 1.0), ("-2.00", 0.0)];
+        let expected: Vec<(String, f64)> =
+            expected.iter().map(|(a, p)| (a.to_string(), *p)).collect();
+        assert_eq!(seen, expected);
+        // none of this touched the audio
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const LAST_ACTION: &str = "user-data/open-tv-player/last-action";
+
+    async fn last_action(player: &mut WarmPlayer) -> Value {
+        // unset until the script has run its first action
+        let read = json!(["get_property", LAST_ACTION]);
+        let action = player.ipc.command(read).await.unwrap_or(json!(""));
+        let reset = json!(["set_property", LAST_ACTION, ""]);
+        player.ipc.command(reset).await.unwrap();
+        action
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_right_click_and_sharp_key_are_safe_by_default() {
+        let (mut player, dir) = audio_player("keys1", &media()).await;
+        // right click on the picture: our menu, not mpv's raw context menu
+        press(&mut player, "MBTN_RIGHT").await;
+        assert_eq!(last_action(&mut player).await, json!("menu"));
+        press(&mut player, "ESC").await;
+        // #: stock mpv cycles to "no audio" here
+        for _ in 0..3 {
+            press(&mut player, "SHARP").await;
+            assert_eq!(property(&mut player, "aid").await, json!(1));
+        }
+        assert_eq!(last_action(&mut player).await, json!("cycle-audio"));
+        set_aid(&mut player, json!("no")).await;
+        press(&mut player, "SHARP").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA_2AUDIO pointing at a local file with two audio tracks"]
+    async fn real_mpv_sharp_key_steps_through_real_tracks_only() {
+        let media = std::env::var("MPV_TEST_MEDIA_2AUDIO").expect("MPV_TEST_MEDIA_2AUDIO not set");
+        let (mut player, dir) = audio_player("keys2", &media).await;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            press(&mut player, "SHARP").await;
+            seen.push(property(&mut player, "aid").await);
+        }
+        assert_eq!(seen, [json!(2), json!(1), json!(2), json!(1)]);
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_user_input_conf_overrides_our_bindings() {
+        let conf = test_dir("keys3-conf").join("input.conf");
+        std::fs::write(&conf, "MBTN_RIGHT cycle pause\nSHARP cycle mute\n").unwrap();
+        let extra = [format!("--input-conf={}", conf.display())];
+        let (mut player, dir) = script_player("keys3", &[&media()], &extra).await;
+        last_action(&mut player).await;
+        press(&mut player, "MBTN_RIGHT").await;
+        assert_eq!(property(&mut player, "pause").await, json!(true));
+        press(&mut player, "SHARP").await;
+        assert_eq!(property(&mut player, "mute").await, json!(true));
+        // neither of our actions ran
+        assert_eq!(last_action(&mut player).await, json!(""));
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(conf.parent().unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file"]
+    async fn real_mpv_playlist_list_jumps_between_entries() {
+        let media = media();
+        let (mut player, dir) = script_player("queue", &[&media, &media, &media], &[]).await;
+        assert_eq!(property(&mut player, "playlist-count").await, json!(3));
+        assert_eq!(property(&mut player, "playlist-pos").await, json!(0));
+        // the list opens on the current entry; choosing it changes nothing
+        open(&mut player, "select-playlist").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "playlist-pos").await, json!(0));
+        open(&mut player, "select-playlist").await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "playlist-pos").await, json!(2));
+        assert_eq!(last_action(&mut player).await, json!("select-playlist"));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // a single stream has nothing to list, and no list is left open
+        let (mut single, dir) = audio_player("queue1", &media).await;
+        open(&mut single, "select-playlist").await;
+        press(&mut single, "SPACE").await;
+        assert_eq!(property(&mut single, "pause").await, json!(true));
+        single.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

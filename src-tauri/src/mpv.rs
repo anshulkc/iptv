@@ -85,15 +85,56 @@ const PLAYER_UI_ARGS: [&str; 6] = [
     "--osd-duration=1500",
 ];
 /// On-screen-controller options. Skipped when the user has their own osc.conf.
-const PLAYER_UI_OSC_OPTS: [&str; 5] = [
+const PLAYER_UI_OSC_OPTS: [&str; 4] = [
     "osc-layout=floating",
     "osc-hidetimeout=2000",
     "osc-timetotal=yes",
     "osc-idlescreen=no",
-    // The default left click cycles audio tracks, which on a single-track
-    // stream just switches the sound off. Open the track list instead.
-    "osc-audio_track_mbtn_left_command=script-binding select/select-aid",
 ];
+/// What the on-screen buttons run, all handled by the bundled player script.
+///
+/// Audio: mpv's own commands for the button can all end with no audio
+/// selected (left click, middle click and the wheel cycle through "no audio",
+/// and its track list deselects the track that is already playing).
+/// Subtitles: a list with a labelled "Off" instead of blind cycling.
+/// Menu: a short plain-language menu instead of mpv's raw lists of bindings,
+/// properties and options.
+/// Nothing an on-screen button does may print a stream address: for an
+/// Xtream source it contains the account's user name and password.
+const PLAYER_UI_OSC_SCRIPT_OPTS: [&str; 21] = [
+    "osc-audio_track_mbtn_left_command=script-binding open_tv_player/select-audio",
+    "osc-audio_track_mbtn_mid_command=script-binding open_tv_player/select-audio",
+    "osc-audio_track_mbtn_right_command=script-binding open_tv_player/select-audio",
+    "osc-audio_track_wheel_down_command=script-binding open_tv_player/next-audio",
+    "osc-audio_track_wheel_up_command=script-binding open_tv_player/previous-audio",
+    "osc-sub_track_mbtn_left_command=script-binding open_tv_player/select-subtitles; script-message-to osc osc-hide",
+    "osc-sub_track_mbtn_mid_command=script-binding open_tv_player/select-subtitles; script-message-to osc osc-hide",
+    "osc-sub_track_mbtn_right_command=script-binding open_tv_player/select-subtitles; script-message-to osc osc-hide",
+    "osc-menu_mbtn_left_command=script-binding open_tv_player/menu; script-message-to osc osc-hide",
+    "osc-menu_mbtn_mid_command=script-binding open_tv_player/menu; script-message-to osc osc-hide",
+    "osc-menu_mbtn_right_command=script-binding open_tv_player/menu; script-message-to osc osc-hide",
+    // The title: stock mpv opens a raw statistics page on left click, prints
+    // the stream URL (which can hold credentials) on middle click and opens
+    // the watch history on right click.
+    "osc-title_mbtn_left_command=script-binding open_tv_player/stream-details",
+    "osc-title_mbtn_mid_command=",
+    "osc-title_mbtn_right_command=",
+    // Playlist buttons: stock mpv prints the playlist, which is a list of
+    // stream URLs, on left and middle click. Left click now only steps;
+    // middle and right click list the entries by title.
+    "osc-playlist_prev_mbtn_left_command=playlist-prev",
+    "osc-playlist_prev_mbtn_mid_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    "osc-playlist_prev_mbtn_right_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    "osc-playlist_next_mbtn_left_command=playlist-next",
+    "osc-playlist_next_mbtn_mid_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    "osc-playlist_next_mbtn_right_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    // Volume: no audio-device list, where a wrong pick means silence.
+    "osc-volume_mbtn_right_command=",
+];
+const ARG_SCRIPT: &str = "--script=";
+/// The file name is what mpv derives the script name `open_tv_player` from.
+const PLAYER_SCRIPT_FILE: &str = "open-tv-player.lua";
+const PLAYER_SCRIPT: &str = include_str!("mpv/player.lua");
 /// A live stream has no meaningful seek range to draw.
 const PLAYER_UI_OSC_LIVE_OPT: &str = "osc-seekrangestyle=none";
 /// The on-screen-controller's own default, for when a live channel is followed
@@ -390,6 +431,8 @@ struct PlayArgsInput<'a> {
     ytdlp_path: Option<String>,
     /// True when the user's mpv config dir has script-opts/osc.conf.
     has_user_osc_conf: bool,
+    /// Path of the bundled player script, when it could be written.
+    player_script: Option<String>,
     /// User supplied mpv parameters, already split. Always emitted last.
     extra_params: Vec<String>,
 }
@@ -435,6 +478,7 @@ fn get_play_plan(
         record_path,
         ytdlp_path,
         has_user_osc_conf: user_has_osc_conf(),
+        player_script: write_player_script(),
         extra_params,
     })
 }
@@ -512,6 +556,7 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         record_path,
         ytdlp_path,
         has_user_osc_conf,
+        player_script,
         extra_params,
     } = input;
     let is_live = channel.media_type == media_type::LIVESTREAM;
@@ -582,6 +627,15 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
                     .iter()
                     .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}")),
             );
+            // Without the script the button keeps mpv's own commands.
+            if let Some(player_script) = player_script {
+                args.push(format!("{ARG_SCRIPT}{player_script}"));
+                args.extend(
+                    PLAYER_UI_OSC_SCRIPT_OPTS
+                        .iter()
+                        .map(|opt| format!("{ARG_SCRIPT_OPTS_APPEND}{opt}")),
+                );
+            }
             if is_live {
                 plan.file_script_opts.push(PLAYER_UI_OSC_LIVE_OPT);
             } else {
@@ -590,6 +644,43 @@ fn build_play_plan(input: PlayArgsInput) -> Result<PlayPlan> {
         }
     }
     Ok(plan)
+}
+
+/// A per-user directory for the files handed to mpv: bundled scripts and the
+/// IPC socket.
+fn runtime_dir() -> Result<PathBuf> {
+    // Tests must not write into the real app's directories.
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join(format!("otv-test-{}-runtime", std::process::id()));
+    #[cfg(not(test))]
+    let dir = directories::ProjectDirs::from("dev", "fredol", "open-tv")
+        .context("can't find project folder")?
+        .cache_dir()
+        .to_owned();
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Writes the bundled player script where mpv can load it. None when that is
+/// not possible; playback then goes on with mpv's default button behaviour.
+fn write_player_script() -> Option<String> {
+    let written = runtime_dir().and_then(|dir| write_player_script_to(&dir));
+    written
+        .map_err(|e| log::log(format!("player script unavailable: {e:#}")))
+        .ok()
+}
+
+fn write_player_script_to(dir: &Path) -> Result<String> {
+    let path = dir.join(PLAYER_SCRIPT_FILE);
+    // Rewritten only when missing or outdated, so a running mpv never sees
+    // a half-written file.
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(PLAYER_SCRIPT) {
+        std::fs::write(&path, PLAYER_SCRIPT)?;
+    }
+    Ok(path
+        .to_str()
+        .context("script path is not valid UTF-8")?
+        .to_string())
 }
 
 /// mpv's config directory, following mpv's own lookup order closely enough to
@@ -740,6 +831,7 @@ mod test_mpv {
             record_path: None,
             ytdlp_path: None,
             has_user_osc_conf: false,
+            player_script: Some("/cache/open-tv-player.lua".to_string()),
             extra_params: Vec::new(),
         }
     }
@@ -1148,5 +1240,145 @@ mod test_mpv {
         let movie = channel(media_type::MOVIE);
         let plan_movie = build_play_plan(input(&movie, &s, Some(&src))).unwrap();
         assert_eq!(plan_a.process_args, plan_movie.process_args);
+    }
+
+    #[test]
+    fn on_screen_buttons_run_the_bundled_script() {
+        let (c, s) = (channel(media_type::LIVESTREAM), settings());
+        let mut i = input(&c, &s, None);
+        i.extra_params = vec!["--scripts=mine.lua".to_string()];
+        let plan = build_play_plan(i).unwrap();
+        let args = plan.cli_args();
+        assert!(has(&args, "--script=/cache/open-tv-player.lua"));
+        for button in ["left", "mid", "right"] {
+            let opt = format!(
+                "--script-opts-append=osc-audio_track_mbtn_{button}_command=script-binding open_tv_player/select-audio"
+            );
+            assert!(has(&args, &opt), "missing {button} click");
+        }
+        for (wheel, binding) in [("down", "next-audio"), ("up", "previous-audio")] {
+            let opt = format!(
+                "--script-opts-append=osc-audio_track_wheel_{wheel}_command=script-binding open_tv_player/{binding}"
+            );
+            assert!(has(&args, &opt), "missing wheel {wheel}");
+            assert!(PLAYER_SCRIPT.contains(&format!(r#"mp.add_key_binding(nil, "{binding}""#)));
+        }
+        for (button, binding) in [("sub_track", "select-subtitles"), ("menu", "menu")] {
+            for click in ["left", "mid", "right"] {
+                let opt = format!(
+                    "--script-opts-append=osc-{button}_mbtn_{click}_command=script-binding open_tv_player/{binding}; script-message-to osc osc-hide"
+                );
+                assert!(has(&args, &opt), "missing {button} {click}");
+            }
+            assert!(PLAYER_SCRIPT.contains(&format!(r#"mp.add_key_binding(nil, "{binding}""#)));
+        }
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-title_mbtn_left_command=script-binding open_tv_player/stream-details"
+        ));
+        for button in ["playlist_prev", "playlist_next"] {
+            for click in ["mid", "right"] {
+                let opt = format!(
+                    "--script-opts-append=osc-{button}_mbtn_{click}_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide"
+                );
+                assert!(has(&args, &opt), "missing {button} {click}");
+            }
+        }
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-playlist_next_mbtn_left_command=playlist-next"
+        ));
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-playlist_prev_mbtn_left_command=playlist-prev"
+        ));
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-volume_mbtn_right_command="
+        ));
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-title_mbtn_mid_command="
+        ));
+        // no button command and nothing in the script may print an address
+        for leak in [
+            "${path}",
+            "${filename}",
+            "stream-open-filename",
+            "${playlist}",
+            "show-text",
+        ] {
+            assert!(!args.iter().any(|a| a.contains(leak)), "{leak} in args");
+            assert!(!PLAYER_SCRIPT.contains(leak), "{leak} in script");
+        }
+        for property in [r#""path""#, r#""filename""#, "entry.filename"] {
+            assert!(!PLAYER_SCRIPT.contains(property), "script reads {property}");
+        }
+        // weak bindings, so the user's input.conf still wins
+        assert!(PLAYER_SCRIPT.contains(r#"mp.add_key_binding("MBTN_RIGHT", "picture-menu""#));
+        assert!(PLAYER_SCRIPT.contains(r#"mp.add_key_binding("SHARP", "next-audio-key""#));
+        assert!(!PLAYER_SCRIPT.contains("add_forced_key_binding(\"MBTN_RIGHT\""));
+        // no on-screen button we manage leads to mpv's raw lists or stats pages
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("select/") || a.contains("stats/"))
+        );
+        // nothing may point the button at commands that can deselect audio
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("select-aid") || a.contains("cycle audio"))
+        );
+        // part of the process args, so the warm standby loads it as well
+        assert!(has(
+            &plan.process_args,
+            "--script=/cache/open-tv-player.lua"
+        ));
+        assert_eq!(args.last().unwrap(), "--scripts=mine.lua");
+        // the binding name must match the script name mpv derives from the file
+        assert_eq!(
+            PLAYER_SCRIPT_FILE
+                .replace('-', "_")
+                .trim_end_matches(".lua"),
+            "open_tv_player"
+        );
+        assert!(PLAYER_SCRIPT.contains(r#"mp.add_key_binding(nil, "select-audio""#));
+    }
+
+    #[test]
+    fn on_screen_buttons_are_left_alone_without_script_or_when_opted_out() {
+        let audio = |args: &[String]| {
+            args.iter()
+                .any(|a| a.contains("_command=") || a.starts_with(ARG_SCRIPT))
+        };
+        let (c, mut s) = (channel(media_type::LIVESTREAM), settings());
+        // the script could not be written: mpv's defaults, playback unaffected
+        let mut i = input(&c, &s, None);
+        i.player_script = None;
+        let args = build_play_args(i).unwrap();
+        assert!(!audio(&args));
+        assert!(has(&args, "--script-opts-append=osc-layout=floating"));
+        // the user has their own osc.conf
+        let mut i = input(&c, &s, None);
+        i.has_user_osc_conf = true;
+        assert!(!audio(&build_play_args(i).unwrap()));
+        // player UI switched off
+        s.enable_player_ui = Some(false);
+        assert!(!audio(&build_play_args(input(&c, &s, None)).unwrap()));
+    }
+
+    #[test]
+    fn player_script_is_written_once_and_refreshed_when_outdated() {
+        let dir = std::env::temp_dir().join(format!("otv-test-{}-audio", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_player_script_to(&dir).unwrap();
+        assert!(path.ends_with(PLAYER_SCRIPT_FILE));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), PLAYER_SCRIPT);
+        std::fs::write(&path, "old version").unwrap();
+        write_player_script_to(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), PLAYER_SCRIPT);
+        assert!(write_player_script_to(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
