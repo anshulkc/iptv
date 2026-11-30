@@ -1,15 +1,17 @@
-import { Component, OnInit } from "@angular/core";
+import { Component, OnInit, ChangeDetectionStrategy, inject } from "@angular/core";
 import { DownloadService } from "../download.service";
 import { Download } from "../models/download";
 
 @Component({
-  selector: "app-download-manager",
-  templateUrl: "./download-manager.component.html",
-  styleUrl: "./download-manager.component.css",
+    selector: "app-download-manager",
+    templateUrl: "./download-manager.component.html",
+    styleUrl: "./download-manager.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class DownloadManagerComponent implements OnInit {
+  downloadService = inject(DownloadService);
+
   isMinimized: boolean = false;
-  constructor(public downloadService: DownloadService) {}
 
   ngOnInit(): void {}
 

@@ -1,0 +1,76 @@
+<main class="mx-auto flex max-w-5xl flex-col gap-10 p-8">
+  <header>
+    <h1 class="text-ft-h1">UI kit</h1>
+    <p class="text-ft-meta text-ft-mut">Design tokens and spartan/ui components. Developer page, not part of the app.</p>
+  </header>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="text-ft-label uppercase text-ft-dim">Colours</h2>
+    <div class="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-3">
+      @for (color of colors; track color) {
+        <div class="flex flex-col gap-1">
+          <div class="h-14 rounded-ft-card border border-ft-line" [style.background]="'var(--ft-' + color + ')'"></div>
+          <span class="text-ft-sub text-ft-mut">--ft-{{ color }}</span>
+        </div>
+      }
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="text-ft-label uppercase text-ft-dim">Type</h2>
+    @for (row of type; track row.name) {
+      <div class="flex items-baseline gap-4">
+        <span class="w-24 flex-none text-ft-hint text-ft-dim">{{ row.name }}</span>
+        <span [class]="row.cls">{{ row.sample }}</span>
+      </div>
+    }
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="text-ft-label uppercase text-ft-dim">Radii and surfaces</h2>
+    <div class="flex flex-wrap gap-4">
+      @for (radius of radii; track radius) {
+        <div class="grid h-16 w-24 place-items-center border border-ft-line bg-ft-raise text-ft-sub text-ft-mut"
+          [style.border-radius]="'var(--radius-ft-' + radius + ')'">
+          {{ radius }}
+        </div>
+      }
+      <div class="grid h-16 w-40 place-items-center rounded-ft-pop border border-ft-line bg-ft-panel text-ft-sub text-ft-mut shadow-ft-pop">
+        popover
+      </div>
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="text-ft-label uppercase text-ft-dim">Focus ring (Tab to see it)</h2>
+    <div class="flex flex-wrap gap-4">
+      <button type="button" class="ft-focus rounded-ft-card bg-ft-raise px-4 py-2">Tile</button>
+      <button type="button" class="ft-focus rounded-ft-card bg-ft-raise-2 px-4 py-2">Current tab</button>
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-4">
+    <h2 class="text-ft-label uppercase text-ft-dim">spartan/ui components</h2>
+    <div class="flex flex-wrap items-center gap-3">
+      <button hlmBtn type="button" (click)="clicks.set(clicks() + 1)">Play</button>
+      <button hlmBtn variant="secondary" type="button">Favourite</button>
+      <button hlmBtn variant="outline" type="button">Details</button>
+      <button hlmBtn variant="ghost" type="button">More</button>
+      <button hlmBtn variant="destructive" type="button">Delete</button>
+      <span class="text-ft-sub text-ft-mut">Play pressed {{ clicks() }} times</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-4">
+      <input hlmInput class="w-72" placeholder="Search channels, movies, series" aria-label="Search" />
+      <kbd hlmKbd>Ctrl</kbd>
+      <kbd hlmKbd>K</kbd>
+      <hlm-switch aria-label="Example switch" />
+    </div>
+    <div class="flex items-center gap-3">
+      <hlm-skeleton class="size-11 rounded-ft-art" />
+      <div class="flex flex-col gap-2">
+        <hlm-skeleton class="h-3 w-56" />
+        <hlm-skeleton class="h-3 w-32" />
+      </div>
+    </div>
+  </section>
+</main>

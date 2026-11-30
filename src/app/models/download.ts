@@ -1,4 +1,4 @@
-import { UnlistenFn } from "@tauri-apps/api/event";
+import { UnlistenFn } from "../ipc";
 import { Subject } from "rxjs";
 import { Channel } from "./channel";
 

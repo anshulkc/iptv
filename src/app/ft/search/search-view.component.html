@@ -1,0 +1,71 @@
+<div [class.ft-stale]="search.pending() && !!result()">
+  @if (search.failed()) {
+    <ft-notice message="The search did not answer." (retry)="search.retry()" />
+  }
+
+  @if (result(); as r) {
+    @if (r.correctedFrom) {
+      <p class="ft-fix">Showing results for <b>{{ r.query }}</b>. Nothing matched “{{ r.correctedFrom }}”.</p>
+    }
+    @if (!r.indexReady) {
+      <p class="ft-fix">The search index is being rebuilt, so some results may be missing for a moment.</p>
+    }
+
+    @if (nothingFound()) {
+      <div class="ft-zero">
+        <h2>Nothing matches “{{ typed() }}”</h2>
+        <p>Try fewer words or another spelling. Or browse instead:</p>
+        <div class="ft-links">
+          @for (kind of kinds; track kind) {
+            <button type="button" data-f [attr.data-k]="'z' + kind" class="ft-link" (click)="goTo.emit('/browse/' + kind)">
+              {{ labels[kind] }}
+            </button>
+          }
+        </div>
+      </div>
+    } @else if (search.scope(); as kind) {
+      <ft-group [label]="labels[kind]">
+        <button ftNav k="xback" [meta]="scopedCount()" (click)="filters.setKind(null)">← All results</button>
+        @if (scopedTotal() > 0) {
+          @if (scopedLoader(); as load) {
+            <ft-virtual-collection [load]="load" [layout]="scopedLayout()" k="x" (totalChange)="listed.set($event)">
+              <p empty class="ft-fix">Nothing matches these filters.</p>
+            </ft-virtual-collection>
+          }
+        } @else {
+          <p class="ft-fix">No {{ words[kind] }} match “{{ typed() }}”.</p>
+        }
+      </ft-group>
+    } @else {
+      @if (r.top; as top) {
+        <ft-group label="Top result">
+          <ft-line [item]="top" k="t" [top]="true" />
+        </ft-group>
+      }
+      @for (group of groups(); track group.kind) {
+        <ft-group [label]="group.label" [sub]="group.total.toLocaleString() + ' found'">
+          <ft-collection [items]="group.items" k="r" />
+          @if (group.more) {
+            <button ftNav [k]="'x' + group.kind" (click)="filters.setKind(group.kind)">{{ group.more }}</button>
+          }
+        </ft-group>
+      }
+      @if (r.categories.length) {
+        <ft-group label="Categories">
+          <div class="ft-links">
+            @for (category of r.categories; track category.id; let i = $index) {
+              <button type="button" data-f [attr.data-k]="'rc' + i" class="ft-link" (click)="openCategory(category)">
+                <ft-hl [text]="category.name" />
+                @if (categoryCount(category)) {
+                  <small>{{ categoryCount(category) }}</small>
+                }
+              </button>
+            }
+          </div>
+        </ft-group>
+      }
+    }
+  } @else if (search.pending()) {
+    <ft-group label="Searching"><ft-lines-skeleton [count]="4" /></ft-group>
+  }
+</div>

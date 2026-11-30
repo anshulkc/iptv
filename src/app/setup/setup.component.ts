@@ -1,30 +1,36 @@
-import { Component, HostListener } from "@angular/core";
+import { Component, HostListener, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Router } from "@angular/router";
-import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
-import { ToastrService } from "ngx-toastr";
-import { invoke } from "@tauri-apps/api/core";
+import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
+import { ToastService } from "../toast/toast.service";
+import { invoke } from "../ipc";
 import { SourceType } from "../models/sourceType";
 import { Source } from "../models/source";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../ipc";
 import { ConfirmModalComponent } from "./confirm-modal/confirm-modal.component";
 import { MemoryService } from "../memory.service";
 import { ErrorService } from "../error.service";
 import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-delete-modal.component";
+import { NgClass } from "@angular/common";
+import { FormsModule } from "@angular/forms";
+import { SourceNameExistsValidator } from "./validators/source-name-exists-validator.directive";
+import { NotEmptyValidatorDirective } from "./validators/not-empty-validator.directive";
+import { LoadingComponent } from "../loading/loading.component";
 
 @Component({
-  selector: "app-setup",
-  templateUrl: "./setup.component.html",
-  styleUrl: "./setup.component.css",
+    selector: "app-setup",
+    templateUrl: "./setup.component.html",
+    styleUrl: "./setup.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [NgbTooltip, NgClass, FormsModule, SourceNameExistsValidator, NotEmptyValidatorDirective, LoadingComponent]
 })
 export class SetupComponent {
-  constructor(
-    private nav: Router,
-    private toastr: ToastrService,
-    private modalService: NgbModal,
-    public memory: MemoryService,
-    private error: ErrorService,
-    private modal: NgbModal,
-  ) { }
+  private nav = inject(Router);
+  private toastr = inject(ToastService);
+  private modalService = inject(NgbModal);
+  memory = inject(MemoryService);
+  private error = inject(ErrorService);
+  private modal = inject(NgbModal);
+
   loading = false;
   sourceTypeEnum = SourceType;
   source: Source = {
@@ -37,7 +43,7 @@ export class SetupComponent {
   onKeyDown(event: KeyboardEvent) {
     if (
       (event.key == "Escape" || event.key == "Backspace") &&
-      this.memory.AddingAdditionalSource &&
+      this.memory.AddingAdditionalSource() &&
       !this.isInputFocused()
     ) {
       this.goBack();

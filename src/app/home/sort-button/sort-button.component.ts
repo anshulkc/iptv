@@ -1,15 +1,19 @@
-import { Component, Input, ViewChild } from "@angular/core";
+import { Component, Input, ViewChild, ChangeDetectionStrategy, inject } from "@angular/core";
 import { MemoryService } from "../../memory.service";
-import { MatMenuTrigger } from "@angular/material/menu";
+import { MatMenuTrigger, MatMenu, MatMenuContent } from "@angular/material/menu";
 import { SORT_TYPES, SortType } from "../../models/sortType";
+import { SortItemComponent } from "./sort-item/sort-item.component";
 
 @Component({
-  selector: "app-sort-button",
-  templateUrl: "./sort-button.component.html",
-  styleUrl: "./sort-button.component.css",
+    selector: "app-sort-button",
+    templateUrl: "./sort-button.component.html",
+    styleUrl: "./sort-button.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [MatMenuTrigger, MatMenu, MatMenuContent, SortItemComponent]
 })
 export class SortButtonComponent {
-  constructor(private memory: MemoryService) {}
+  private memory = inject(MemoryService);
+
   menuTopLeftPosition = { x: 0, y: 0 };
   sortTypes = SORT_TYPES;
   @ViewChild(MatMenuTrigger, { static: true }) matMenuTrigger!: MatMenuTrigger;

@@ -1,0 +1,167 @@
+<main class="ft-col">
+  @if (importing()) {
+    <h1 class="ft-title">Importing {{ name().trim() || "your source" }}…</h1>
+    <p class="ft-fix ft-lead" role="status" aria-live="polite">
+      Channels, films and series are being read and indexed. A large provider can take a minute or more; the app opens as soon as it is done.
+    </p>
+    <div class="ft-busy" aria-hidden="true"></div>
+  } @else if (!kind()) {
+    @if (additional()) {
+      <button ftNav k="back" (click)="back()">← Back to settings</button>
+    }
+    <h1 class="ft-title">{{ additional() ? "Add another source" : "How do you get your TV?" }}</h1>
+    <ft-group label="Choose one">
+      @for (option of mainKinds; track option.kind) {
+        <button type="button" data-f [attr.data-k]="'kind' + option.kind" class="ft-ln ft-ln-two" (click)="choose(option.kind)">
+          <span class="ft-tt">{{ option.title }}</span>
+          <span class="ft-help">{{ option.text }}</span>
+        </button>
+      }
+    </ft-group>
+    <ft-group label="Other">
+      @for (option of otherKinds; track option.kind) {
+        <button type="button" data-f [attr.data-k]="'kind' + option.kind" class="ft-ln ft-ln-two" (click)="choose(option.kind)">
+          <span class="ft-tt">{{ option.title }}</span>
+          <span class="ft-help">{{ option.text }}</span>
+        </button>
+      }
+    </ft-group>
+    <p class="ft-foot">You can add more sources later in Settings.</p>
+  } @else {
+    <button ftNav k="back" (click)="back()">← Back</button>
+    <h1 class="ft-title">{{ info()?.title }}</h1>
+    <p class="ft-fix ft-lead">{{ info()?.text }}</p>
+
+    <form class="ft-form" novalidate (submit)="$event.preventDefault(); submit()">
+      @if (failure(); as message) {
+        <div class="ft-notice" role="alert">
+          <span>{{ message }}</span>
+          <button type="button" data-f data-k="details" class="ft-act" (click)="showFailureDetails()">Details</button>
+        </div>
+      }
+
+      <div>
+        <label class="ft-lbl" for="setup-name">{{ needsName() ? "Name" : "Name (optional)" }}</label>
+        <input
+          class="ft-field"
+          data-f
+          data-k="name"
+          id="setup-name"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="For example: Living room provider"
+          [value]="name()"
+          (input)="name.set($any($event.target).value)"
+          [attr.aria-invalid]="shown().name ? true : null"
+          [attr.aria-describedby]="shown().name ? 'setup-name-error' : null"
+        />
+        @if (shown().name; as message) {
+          <p id="setup-name-error" class="ft-err">{{ message }}</p>
+        }
+      </div>
+
+      @if (needsUrl()) {
+        <div>
+          <label class="ft-lbl" for="setup-url">{{ kind() === "xtream" ? "Server address" : "Playlist address" }}</label>
+          <input
+            class="ft-field"
+            data-f
+            data-k="url"
+            id="setup-url"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            [placeholder]="kind() === 'xtream' ? 'http://example.com:8080' : 'http://example.com/get.php?…'"
+            [value]="url()"
+            (input)="url.set($any($event.target).value)"
+            [attr.aria-invalid]="shown().url ? true : null"
+            [attr.aria-describedby]="shown().url ? 'setup-url-error' : null"
+          />
+          @if (shown().url; as message) {
+            <p id="setup-url-error" class="ft-err">{{ message }}</p>
+          }
+        </div>
+      }
+
+      @if (needsLogin()) {
+        <div>
+          <label class="ft-lbl" for="setup-username">Username</label>
+          <input
+            class="ft-field"
+            data-f
+            data-k="username"
+            id="setup-username"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            [value]="username()"
+            (input)="username.set($any($event.target).value)"
+            [attr.aria-invalid]="shown().username ? true : null"
+            [attr.aria-describedby]="shown().username ? 'setup-username-error' : null"
+          />
+          @if (shown().username; as message) {
+            <p id="setup-username-error" class="ft-err">{{ message }}</p>
+          }
+        </div>
+        <div>
+          <label class="ft-lbl" for="setup-password">Password</label>
+          <div class="ft-field-with">
+            <input
+              class="ft-field"
+              data-f
+              data-k="password"
+              id="setup-password"
+              [type]="showPassword() ? 'text' : 'password'"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              [value]="password()"
+              (input)="password.set($any($event.target).value)"
+              [attr.aria-invalid]="shown().password ? true : null"
+              [attr.aria-describedby]="shown().password ? 'setup-password-error' : null"
+            />
+            <button type="button" data-f data-k="showpw" class="ft-act" [attr.aria-pressed]="showPassword()" (click)="showPassword.set(!showPassword())">
+              {{ showPassword() ? "Hide" : "Show" }}
+            </button>
+          </div>
+          @if (shown().password; as message) {
+            <p id="setup-password-error" class="ft-err">{{ message }}</p>
+          }
+        </div>
+      }
+
+      @if (hasAdvanced()) {
+        <div>
+          <button type="button" data-f data-k="advanced" class="ft-pick" [attr.aria-expanded]="showAdvanced()" (click)="showAdvanced.set(!showAdvanced())">
+            {{ showAdvanced() ? "Hide advanced options" : "Advanced options" }}
+          </button>
+          @if (showAdvanced()) {
+            <div class="ft-form">
+              @if (kind() !== "file") {
+                <div>
+                  <label class="ft-lbl" for="setup-agent">User-Agent (optional)</label>
+                  <input class="ft-field" data-f data-k="agent" id="setup-agent" autocomplete="off" spellcheck="false" [value]="userAgent()" (input)="userAgent.set($any($event.target).value)" />
+                  <p class="ft-help">Only needed if your provider asks for a specific one when fetching the list.</p>
+                </div>
+              }
+              @if (kind() !== "xtream") {
+                <label class="ft-set-ctl ft-check">
+                  <hlm-switch data-f data-k="tvg" [checked]="useTvgId()" (checkedChange)="useTvgId.set($event)" />
+                  Use TVG-ID as the name when a channel has no TVG-NAME
+                </label>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      <div class="ft-acts ft-acts-end">
+        <button type="submit" data-f data-k="submit" class="ft-act ft-act-pri ft-act-big">{{ info()?.action }}</button>
+        @if (submitted() && !valid()) {
+          <span class="ft-help" role="status">Fill in the marked fields first.</span>
+        }
+      </div>
+    </form>
+  }
+</main>

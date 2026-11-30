@@ -12,15 +12,76 @@
     "sourceMap": true,
     "declaration": false,
     "experimentalDecorators": true,
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "importHelpers": true,
     "target": "ES2022",
     "module": "ES2022",
     "useDefineForClassFields": false,
-    "lib": [
-      "ES2022",
-      "dom"
-    ]
+    "paths": {
+      "@spartan-ng/helm/button": [
+        "./src/app/ui/button/src/index.ts"
+      ],
+      "@spartan-ng/helm/utils": [
+        "./src/app/ui/utils/src/index.ts"
+      ],
+      "@spartan-ng/helm/input": [
+        "./src/app/ui/input/src/index.ts"
+      ],
+      "@spartan-ng/helm/label": [
+        "./src/app/ui/label/src/index.ts"
+      ],
+      "@spartan-ng/helm/tabs": [
+        "./src/app/ui/tabs/src/index.ts"
+      ],
+      "@spartan-ng/helm/sheet": [
+        "./src/app/ui/sheet/src/index.ts"
+      ],
+      "@spartan-ng/helm/dialog": [
+        "./src/app/ui/dialog/src/index.ts"
+      ],
+      "@spartan-ng/helm/dropdown-menu": [
+        "./src/app/ui/dropdown-menu/src/index.ts"
+      ],
+      "@spartan-ng/helm/skeleton": [
+        "./src/app/ui/skeleton/src/index.ts"
+      ],
+      "@spartan-ng/helm/switch": [
+        "./src/app/ui/switch/src/index.ts"
+      ],
+      "@spartan-ng/helm/select": [
+        "./src/app/ui/select/src/index.ts"
+      ],
+      "@spartan-ng/helm/command": [
+        "./src/app/ui/command/src/index.ts"
+      ],
+      "@spartan-ng/helm/input-group": [
+        "./src/app/ui/input-group/src/index.ts"
+      ],
+      "@spartan-ng/helm/textarea": [
+        "./src/app/ui/textarea/src/index.ts"
+      ],
+      "@spartan-ng/helm/sonner": [
+        "./src/app/ui/sonner/src/index.ts"
+      ],
+      "@spartan-ng/helm/tooltip": [
+        "./src/app/ui/tooltip/src/index.ts"
+      ],
+      "@spartan-ng/helm/scroll-area": [
+        "./src/app/ui/scroll-area/src/index.ts"
+      ],
+      "@spartan-ng/helm/kbd": [
+        "./src/app/ui/kbd/src/index.ts"
+      ],
+      "@spartan-ng/helm/spinner": [
+        "./src/app/ui/spinner/src/index.ts"
+      ],
+      "@spartan-ng/helm/empty": [
+        "./src/app/ui/empty/src/index.ts"
+      ],
+      "@spartan-ng/helm/separator": [
+        "./src/app/ui/separator/src/index.ts"
+      ]
+    }
   },
   "angularCompilerOptions": {
     "enableI18nLegacyMessageIdFormat": false,

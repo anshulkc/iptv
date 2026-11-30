@@ -1,21 +1,31 @@
-import { Component, OnInit } from '@angular/core';
-import { NgbActiveModal, NgbTypeaheadSelectItemEvent } from '@ng-bootstrap/ng-bootstrap';
+import { Component, OnInit, ChangeDetectionStrategy, inject } from '@angular/core';
+import { NgbActiveModal, NgbTypeaheadSelectItemEvent, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { CustomChannel } from '../models/customChannel';
 import { MediaType } from '../models/mediaType';
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { invoke, refreshOnIpc } from "../ipc";
+import { Channel } from '@tauri-apps/api/core';
 import { MemoryService } from '../memory.service';
 import { ChannelHeaders } from '../models/channelHeaders';
 import { combineLatest, debounceTime, distinctUntilChanged, filter, from, map, Observable, OperatorFunction, Subject, Subscription, switchMap, tap } from 'rxjs';
 import { IdName } from '../models/idName';
 import { CustomChanelExtraData } from '../models/customChannelExtraData';
 import { ErrorService } from '../error.service';
+import { FormsModule } from '@angular/forms';
 
 @Component({
-  selector: 'app-edit-channel-modal',
-  templateUrl: './edit-channel-modal.component.html',
-  styleUrl: './edit-channel-modal.component.css'
+    selector: 'app-edit-channel-modal',
+    templateUrl: './edit-channel-modal.component.html',
+    styleUrl: './edit-channel-modal.component.css',
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [FormsModule, NgbTypeahead]
 })
 export class EditChannelModalComponent implements OnInit {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
+  activeModal = inject(NgbActiveModal);
+  private memory = inject(MemoryService);
+  private error = inject(ErrorService);
+
   channel: CustomChannel = {
     data: {},
     headers: {}
@@ -39,10 +49,6 @@ export class EditChannelModalComponent implements OnInit {
   nameSubject = new Subject<string>();
   urlSubject = new Subject<string>();
   subscriptions: Subscription[] = [];
-
-  constructor(public activeModal: NgbActiveModal, private memory: MemoryService, private error: ErrorService) {
-
-  }
 
   onNameChange(val: string) {
     this.nameSubject.next(val);

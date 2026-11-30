@@ -1,21 +1,25 @@
-import { Component } from "@angular/core";
+import { Component, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
-import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
+import { open, refreshOnIpc } from "../ipc";
+import { invoke } from "../ipc";
 import { MemoryService } from "../memory.service";
+import { FormsModule } from "@angular/forms";
 
 @Component({
-  selector: "app-import-modal",
-  templateUrl: "./import-modal.component.html",
-  styleUrl: "./import-modal.component.css",
+    selector: "app-import-modal",
+    templateUrl: "./import-modal.component.html",
+    styleUrl: "./import-modal.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [FormsModule]
 })
 export class ImportModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
+  activeModal = inject(NgbActiveModal);
+  memory = inject(MemoryService);
+
   source_id?: number;
   nameOverride?: string;
-  constructor(
-    public activeModal: NgbActiveModal,
-    public memory: MemoryService,
-  ) {}
 
   async selectFile() {
     const file = await open({

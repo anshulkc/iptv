@@ -1,5 +1,7 @@
 /** Width class requested from TMDB for the 50px tile image box. */
 export const TMDB_TILE_SIZE = "w92";
+/** Width class requested from TMDB for poster cards (about 120-190px wide). */
+export const TMDB_POSTER_SIZE = "w342";
 
 const TMDB_IMAGE = /^(https?:\/\/image\.tmdb\.org\/t\/p\/)[^\/?#]+(\/[^?#]+)/i;
 
@@ -9,12 +11,15 @@ const TMDB_IMAGE = /^(https?:\/\/image\.tmdb\.org\/t\/p\/)[^\/?#]+(\/[^?#]+)/i;
  * usually link the large ones (w500, w600_and_h900_bestv2, original), which
  * are far bigger than a tile needs. Any other URL is returned untouched.
  */
-export function tileImageUrl(url: string | undefined | null): string | undefined {
+export function tileImageUrl(
+  url: string | undefined | null,
+  size: string = TMDB_TILE_SIZE,
+): string | undefined {
   const trimmed = url?.trim();
   if (!trimmed) return undefined;
   const match = TMDB_IMAGE.exec(trimmed);
   if (!match) return trimmed;
-  return `${match[1]}${TMDB_TILE_SIZE}${match[2]}`;
+  return `${match[1]}${size}${match[2]}`;
 }
 
 /**

@@ -1,0 +1,43 @@
+<!-- Hidden copy of the layout, used only to read its columns and gaps. -->
+<div #probe class="ft-probe" [class]="gridClass()" aria-hidden="true">
+  @for (_ of probeSlots; track $index) {
+    <div></div>
+  }
+</div>
+
+@switch (status()) {
+  @case ("loading") {
+    <ft-lines-skeleton [count]="6" />
+  }
+  @case ("error") {
+    <ft-notice message="This list could not be loaded." (retry)="retry()" />
+  }
+  @case ("ready") {
+    @if (total() === 0) {
+      <ng-content select="[empty]" />
+    } @else {
+      <div #body class="ft-window" [style.height.px]="height()">
+        @for (row of rows(); track row) {
+          <div class="ft-window-row" [class]="gridClass()" [style.top.px]="rowTop(row)" [attr.data-row]="row">
+            @for (cell of cells(row); track cell.index) {
+              @if (cell.item; as item) {
+                @if (layout() === "posters") {
+                  <ft-poster [item]="item" [k]="k()" />
+                } @else {
+                  <ft-line [item]="item" [k]="k()" />
+                }
+              } @else if (layout() === "posters") {
+                <div data-placeholder class="ft-poster-skeleton"></div>
+              } @else {
+                <div data-placeholder class="ft-ln ft-ln-skeleton"><span class="ft-th ft-th-ident"></span><span class="ft-tx"><span class="ft-skeleton-text"></span><span class="ft-skeleton-text ft-skeleton-short"></span></span></div>
+              }
+            }
+            @if (openIn(row); as open) {
+              <ft-item-details class="ft-ex-row" [opened]="open.item" [lineKey]="open.key" />
+            }
+          </div>
+        }
+      </div>
+    }
+  }
+}

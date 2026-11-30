@@ -1,22 +1,33 @@
-import { Component, ElementRef, HostListener, ViewChild } from "@angular/core";
+import { Component, ElementRef, HostListener, ViewChild, ChangeDetectionStrategy, inject } from "@angular/core";
 import { debounceTime, distinctUntilChanged, fromEvent, map, Subscription } from "rxjs";
 import { Settings } from "../models/settings";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../ipc";
 import { Router } from "@angular/router";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../ipc";
 import { Source } from "../models/source";
 import { MemoryService } from "../memory.service";
 import { ViewMode } from "../models/viewMode";
-import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
+import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { ConfirmDeleteModalComponent } from "../confirm-delete-modal/confirm-delete-modal.component";
 import { SORT_TYPES, SortType, getSortTypeText } from "../models/sortType";
+import { FormsModule } from "@angular/forms";
+import { NgClass } from "@angular/common";
+import { SourceTileComponent } from "./source-tile/source-tile.component";
+
 
 @Component({
-  selector: "app-settings",
-  templateUrl: "./settings.component.html",
-  styleUrl: "./settings.component.css",
+    selector: "app-settings",
+    templateUrl: "./settings.component.html",
+    styleUrl: "./settings.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [NgbTooltip, FormsModule, NgClass, SourceTileComponent]
 })
 export class SettingsComponent {
+  private router = inject(Router);
+  memory = inject(MemoryService);
+  private nav = inject(Router);
+  private modal = inject(NgbModal);
+
   subscriptions: Subscription[] = [];
   settings: Settings = {
     use_stream_caching: true,
@@ -36,13 +47,6 @@ export class SettingsComponent {
   expiries: Record<number, number> = {};
   sortTypes = SORT_TYPES;
   @ViewChild("mpvParams") mpvParams!: ElementRef;
-
-  constructor(
-    private router: Router,
-    public memory: MemoryService,
-    private nav: Router,
-    private modal: NgbModal,
-  ) { }
 
   _getSortTypeText(sortType: SortType) {
     return getSortTypeText(sortType);
@@ -101,7 +105,7 @@ export class SettingsComponent {
     invoke("get_sources").then((x) => {
       this.sources = x as Source[];
       if (this.sources.length == 0) {
-        this.memory.AddingAdditionalSource = false;
+        this.memory.AddingAdditionalSource.set(false);
         this.nav.navigateByUrl("setup");
       }
     });
@@ -135,7 +139,7 @@ export class SettingsComponent {
   }
 
   addSource() {
-    this.memory.AddingAdditionalSource = true;
+    this.memory.AddingAdditionalSource.set(true);
     this.nav.navigateByUrl("setup");
   }
 

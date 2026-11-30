@@ -18,7 +18,7 @@
         </div>
     </div>
     <div class="modal-footer">
-        <button [disabled]="!form.valid || memory.Loading" class="btn btn-primary d-inline-flex align-items-center"
+        <button [disabled]="!form.valid || memory.Loading()" class="btn btn-primary d-inline-flex align-items-center"
             type="submit">
             <span>Import</span>
             <svg fill="currentColor" class="import ms-1" viewBox="0 0 24 24">

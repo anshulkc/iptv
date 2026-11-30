@@ -1,0 +1,93 @@
+<div class="ft-acts">
+  @if (waiting()) {
+    <button type="button" data-f data-k="play" class="ft-btn-pri" (click)="engage()">Open</button>
+  } @else if (isSeries()) {
+    <button type="button" data-f data-k="play" class="ft-btn-pri" [disabled]="!firstEpisode()" (click)="firstEpisode() && playEpisode(firstEpisode()!)">
+      {{ firstEpisode() ? "Play first episode" : seasons().status === "error" || episodes().status === "error" ? "Play" : "Loading…" }}
+    </button>
+  } @else {
+    <button type="button" data-f data-k="play" class="ft-btn-pri" (click)="play()">{{ primaryLabel() }}</button>
+  }
+  <button type="button" data-f data-k="dfav" class="ft-act" [attr.aria-pressed]="favorite()" (click)="favorites.toggle(item())">
+    {{ isLive() ? (favorite() ? "Favourite ✓" : "Favourite") : favorite() ? "My list ✓" : "My list" }}
+  </button>
+  @for (action of more(); track action.id) {
+    <button type="button" data-f [attr.data-k]="'m-' + action.id" class="ft-act" [class.ft-act-warn]="action.warn" (click)="run(action)">{{ action.label }}</button>
+  }
+  <button type="button" data-f data-k="m-more" class="ft-act" aria-haspopup="menu" (click)="openMenu($event)">More</button>
+  @if (!pane()) {
+    <button type="button" data-f data-k="x" class="ft-act" (click)="close()">Close</button>
+  }
+</div>
+
+@if (variants().length > 1) {
+  <div class="ft-lbl" id="version-label">{{ opened().event ? "Feeds" : "Versions" }}</div>
+  <div class="ft-opts ft-opts-col" role="radiogroup" aria-labelledby="version-label">
+    @for (variant of variants(); track variant.id) {
+      <button type="button" role="radio" data-f [attr.data-k]="'v' + variant.id" class="ft-pick" [attr.aria-checked]="variant.id === item().id" (click)="chooseVariant(variant)">
+        <u></u>
+        <span>{{ variantLabel(variant) }}</span>
+        @for (chip of variantChips(variant); track chip) {
+          <span class="ft-q">{{ chip }}</span>
+        }
+        @if (variantNote(variant)) {
+          <small>{{ variantNote(variant) }}</small>
+        }
+      </button>
+    }
+  </div>
+}
+
+@if (waiting()) {
+  <p class="ft-fix ft-fix-below">Its seasons and episodes are fetched from the provider when you open it.</p>
+} @else if (isSeries()) {
+  @switch (seasons().status) {
+    @case ("loading") {
+      <p class="ft-fix ft-fix-below">Getting the episode list from the provider…</p>
+    }
+    @case ("error") {
+      <ft-notice class="ft-notice-below" message="The episode list could not be loaded." (retry)="retry()" />
+    }
+    @case ("ready") {
+      @if ($any(seasons()).value.length === 0) {
+        <p class="ft-fix ft-fix-below">The provider lists no episodes for this series.</p>
+      } @else {
+        <div class="ft-lbl">Season</div>
+        <div class="ft-opts">
+          @for (season of $any(seasons()).value; track season.id) {
+            <button type="button" data-f [attr.data-k]="'se' + season.id" class="ft-pick" [attr.aria-pressed]="season.id === seasonId()" (click)="selectSeason(season.id)">
+              {{ season.name }}
+            </button>
+          }
+        </div>
+        <div class="ft-lbl">Episodes</div>
+        @switch (episodes().status) {
+          @case ("loading") {
+            <p class="ft-fix ft-fix-below">Loading episodes…</p>
+          }
+          @case ("error") {
+            <ft-notice class="ft-notice-below" message="The episodes could not be loaded." (retry)="retry()" />
+          }
+          @case ("ready") {
+            <div class="ft-opts">
+              @for (episode of $any(episodes()).value; track episode.id) {
+                <button type="button" data-f [attr.data-k]="'ep' + episode.id" class="ft-pick" (click)="playEpisode(episode)">
+                  {{ episodeName(episode) }}
+                </button>
+              } @empty {
+                <p class="ft-fix ft-fix-below">No episodes in this season.</p>
+              }
+            </div>
+          }
+        }
+      }
+    }
+  }
+}
+
+<p class="ft-raw">
+  {{ rawName() }}
+  @if (sourceName()) {
+    · {{ sourceName() }}
+  }
+</p>

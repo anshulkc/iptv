@@ -1,21 +1,19 @@
-import { Injectable, NgZone } from "@angular/core";
+import { Injectable, NgZone, inject } from "@angular/core";
 import { Download } from "./models/download";
 import { Subject } from "rxjs";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { ErrorService } from "./error.service";
-import { listen } from "@tauri-apps/api/event";
+import { listen } from "./ipc";
 import { Channel } from "./models/channel";
 
 @Injectable({
   providedIn: "root",
 })
 export class DownloadService {
-  Downloads: Map<String, Download> = new Map();
+  private error = inject(ErrorService);
+  private ngZone = inject(NgZone);
 
-  constructor(
-    private error: ErrorService,
-    private ngZone: NgZone,
-  ) { }
+  Downloads: Map<String, Download> = new Map();
 
   async addDownload(id: string, channel: Channel): Promise<Download> {
     let download: Download = {

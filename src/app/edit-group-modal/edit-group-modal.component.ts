@@ -1,24 +1,30 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy, inject } from '@angular/core';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { Group } from '../models/group';
 import { ErrorService } from '../error.service';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, refreshOnIpc } from "../ipc";
 import { MemoryService } from '../memory.service';
+import { FormsModule } from '@angular/forms';
+import { GroupNameExistsValidator } from './validators/group-name-exists.directive';
 
 @Component({
-  selector: 'app-edit-group-modal',
-  templateUrl: './edit-group-modal.component.html',
-  styleUrl: './edit-group-modal.component.css'
+    selector: 'app-edit-group-modal',
+    templateUrl: './edit-group-modal.component.html',
+    styleUrl: './edit-group-modal.component.css',
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [FormsModule, GroupNameExistsValidator]
 })
 export class EditGroupModalComponent {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
+  activeModal = inject(NgbActiveModal);
+  private error = inject(ErrorService);
+  private memory = inject(MemoryService);
+
   editing: boolean = false;
   group: Group = {};
   loading = false;
   originalName?: string;
-
-  constructor(public activeModal: NgbActiveModal, private error: ErrorService, private memory: MemoryService) {
-
-  }
 
   save() {
     this.loading = true;

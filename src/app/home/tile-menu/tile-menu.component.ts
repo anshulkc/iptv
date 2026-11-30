@@ -1,5 +1,5 @@
-import { Component, ElementRef, ViewChild } from "@angular/core";
-import { MatMenuTrigger } from "@angular/material/menu";
+import { Component, ElementRef, ViewChild, ChangeDetectionStrategy, inject } from "@angular/core";
+import { MatMenuTrigger, MatMenu, MatMenuContent, MatMenuItem } from "@angular/material/menu";
 import { take } from "rxjs";
 import { MemoryService } from "../../memory.service";
 import { MediaType } from "../../models/mediaType";
@@ -18,10 +18,14 @@ export interface TileMenuRequest {
  * with a TileMenuRequest; the actions themselves still live on the tile.
  */
 @Component({
-  selector: "app-tile-menu",
-  templateUrl: "./tile-menu.component.html",
+    selector: "app-tile-menu",
+    templateUrl: "./tile-menu.component.html",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [MatMenuTrigger, MatMenu, MatMenuContent, MatMenuItem]
 })
 export class TileMenuComponent {
+  private memory = inject(MemoryService);
+
   @ViewChild(MatMenuTrigger, { static: true }) trigger!: MatMenuTrigger;
   @ViewChild("anchor", { static: true }) anchor!: ElementRef<HTMLElement>;
   readonly viewModeEnum = ViewMode;
@@ -29,8 +33,6 @@ export class TileMenuComponent {
   isFavorite = false;
   isHidden = false;
   downloading = false;
-
-  constructor(private memory: MemoryService) {}
 
   open(request: TileMenuRequest) {
     const current = this.memory.currentContextMenu;
@@ -46,7 +48,7 @@ export class TileMenuComponent {
   }
 
   private show(request: TileMenuRequest) {
-    const channel = request.tile.channel;
+    const channel = request.tile.channel();
     if (!channel) return;
     this.tile = request.tile;
     this.isFavorite = !!channel.favorite;
@@ -62,7 +64,7 @@ export class TileMenuComponent {
   }
 
   isGroupOrSeason(tile: ChannelTileComponent): boolean {
-    const type = tile.channel?.media_type;
+    const type = tile.channel()?.media_type;
     return type == MediaType.group || type == MediaType.season;
   }
 
@@ -70,7 +72,7 @@ export class TileMenuComponent {
     // Hand focus back to the tile so arrow keys continue from where they were.
     // Not when the chosen action opened a dialog, which manages its own focus.
     if (!this.tile || document.querySelector("ngb-modal-window")) return;
-    this.memory.SetFocus.next(this.tile.id);
+    this.memory.SetFocus.next(this.tile.id());
     this.tile.focusTile();
   }
 }

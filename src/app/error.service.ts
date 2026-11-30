@@ -1,6 +1,6 @@
-import { Injectable } from "@angular/core";
+import { Injectable, inject } from "@angular/core";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
-import { ToastrService } from "ngx-toastr";
+import { ToastService } from "./toast/toast.service";
 import { ErrorModalComponent } from "./error-modal/error-modal.component";
 import { take } from "rxjs";
 import { publicDir } from "@tauri-apps/api/path";
@@ -9,10 +9,9 @@ import { publicDir } from "@tauri-apps/api/path";
   providedIn: "root",
 })
 export class ErrorService {
-  constructor(
-    private toastr: ToastrService,
-    private modal: NgbModal,
-  ) {}
+  private toastr = inject(ToastService);
+  private modal = inject(NgbModal);
+
 
   public handleError(e: any, message?: string) {
     let error = e as string;

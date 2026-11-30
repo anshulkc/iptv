@@ -1,0 +1,48 @@
+<div #scroller class="ft-app" data-scroller>
+  <div class="ft-frame" [class.ft-frame-pane]="pane.enabled()">
+  <div class="ft-col" [class.ft-col-wide]="prefs.wide()">
+    <ft-now-playing />
+
+    <label class="ft-search" data-zone="search">
+      <input
+        #q
+        data-f
+        data-k="q"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="What do you want to watch?"
+        aria-label="Search everything"
+        [value]="search.query()"
+        (input)="onSearchInput(q.value)"
+      />
+    </label>
+
+    <ft-filters />
+
+    <div data-zone="list">
+      @if (search.active()) {
+        <ft-search-view (goTo)="goTo($event)" />
+      }
+      <!-- The page stays alive under the search results, so leaving search
+           returns to it exactly as it was. -->
+      <div [style.display]="search.active() ? 'none' : null">
+        <router-outlet />
+      </div>
+    </div>
+
+    <footer class="ft-foot">
+      <span>↑ ↓ move</span>
+      <span>Enter opens</span>
+      <span>Hold Enter for more</span>
+      <span>Esc goes back</span>
+      <span>or just type</span>
+    </footer>
+  </div>
+  @if (pane.enabled()) {
+    <ft-preview-pane />
+  }
+  </div>
+</div>
+
+<ft-action-menu />

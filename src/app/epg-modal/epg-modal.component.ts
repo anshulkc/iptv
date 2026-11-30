@@ -1,25 +1,30 @@
-import { Component, OnInit } from "@angular/core";
+import { Component, OnInit, ChangeDetectionStrategy, inject } from "@angular/core";
 import { NgbActiveModal } from "@ng-bootstrap/ng-bootstrap";
 import { EPG } from "../models/epg";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, refreshOnIpc } from "../ipc";
 import { MemoryService } from "../memory.service";
+import { NgClass } from "@angular/common";
+import { EpgModalItemComponent } from "./epg-modal-item/epg-modal-item.component";
 
 @Component({
-  selector: "app-epg-modal",
-  templateUrl: "./epg-modal.component.html",
-  styleUrl: "./epg-modal.component.css",
+    selector: "app-epg-modal",
+    templateUrl: "./epg-modal.component.html",
+    styleUrl: "./epg-modal.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [NgClass, EpgModalItemComponent]
 })
 export class EpgModalComponent implements OnInit {
+  // Zoneless: re-render this view tree after Tauri calls settle (see ipc.ts).
+  private readonly ipcRefresh = refreshOnIpc();
+  activeModal = inject(NgbActiveModal);
+  private memory = inject(MemoryService);
+
   name?: string;
   sourceId?: number;
   channelId?: number;
   epg: EPG[] = [];
   filteredEPGs: EPG[] = [];
   currentDate = new Date();
-  constructor(
-    public activeModal: NgbActiveModal,
-    private memory: MemoryService,
-  ) { }
 
   ngOnInit() {
     invoke("get_epg_ids").then((x) => {

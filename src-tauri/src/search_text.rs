@@ -446,6 +446,10 @@ pub struct Derived {
     pub event_feed: u8,
     /// Leading country / language tag, upper-cased (`US`, `EN`).
     pub prefix: Option<String>,
+    /// What title sorting orders by: see [`sort_title`].
+    pub sort_title: String,
+    /// Release year of a movie or series, when the name ends with one.
+    pub year: Option<u16>,
 }
 
 /// Derives the stored name columns. For live event slots (see
@@ -454,6 +458,78 @@ pub struct Derived {
 /// row, and the feeds of one event share a variant key. `reference` (unix
 /// seconds, normally the time of the import) anchors dates without a year.
 pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> Derived {
+    let mut derived = derive_columns(name, media_type, is_episode, reference);
+    derived.sort_title = sort_title(&derived.name_core, derived.prefix.as_deref());
+    derived.year = (media_type != 0).then(|| trailing_year(name)).flatten();
+    derived
+}
+
+/// Articles dropped from the front of a title for sorting, by the language
+/// the country / language prefix stands for. English `the` is dropped for
+/// every prefix (English titles are listed under all of them); English `a`
+/// and `an` are not dropped under the Romance-language prefixes, where a
+/// leading `a` is usually a preposition (`À bout de souffle`, `A ciegas`).
+const ARTICLES: [Language; 5] = [
+    Language {
+        prefixes: &["FR", "BE", "QC"],
+        articles: &["le", "la", "les", "l", "un", "une"],
+        english_a: false,
+    },
+    Language {
+        prefixes: &[
+            "ES", "LAT", "LATINO", "MX", "ARG", "COL", "CHL", "PER", "UY",
+        ],
+        articles: &["el", "la", "los", "las", "un", "una"],
+        english_a: false,
+    },
+    Language {
+        prefixes: &["DE", "GE", "AT"],
+        articles: &["der", "die", "das", "ein", "eine"],
+        english_a: true,
+    },
+    Language {
+        prefixes: &["IT"],
+        articles: &["il", "lo", "la", "gli", "le", "l", "un", "uno", "una"],
+        english_a: false,
+    },
+    Language {
+        prefixes: &["PT", "BR"],
+        articles: &["o", "a", "os", "as", "um", "uma"],
+        english_a: false,
+    },
+];
+
+struct Language {
+    prefixes: &'static [&'static str],
+    articles: &'static [&'static str],
+    /// Whether English `a` / `an` are also dropped under these prefixes.
+    english_a: bool,
+}
+
+/// The key title sorting orders by: the core name (folded, lower-case,
+/// without prefix, quality, tags and year) without a leading article, so
+/// `EN - The Matrix - 1999` sorts under M. Digits sort before letters, which
+/// puts titles starting with a number first. A title that is only an
+/// article keeps it.
+pub fn sort_title(core: &str, prefix: Option<&str>) -> String {
+    let Some((first, rest)) = core.split_once(' ') else {
+        return core.to_string();
+    };
+    let prefix = prefix.unwrap_or_default().to_uppercase();
+    let language = ARTICLES
+        .iter()
+        .find(|language| language.prefixes.contains(&prefix.as_str()));
+    let is_article = first == "the"
+        || language.is_some_and(|language| language.articles.contains(&first))
+        || (matches!(first, "a" | "an") && language.is_none_or(|language| language.english_a));
+    if is_article && !rest.is_empty() {
+        rest.to_string()
+    } else {
+        core.to_string()
+    }
+}
+
+fn derive_columns(name: &str, media_type: u8, is_episode: bool, reference: i64) -> Derived {
     // A numbered slot with text but no readable time (`NCAAF 01 : ESPN`,
     // a pointer to another channel) is left as an ordinary name: its text is
     // not known to be an event title.
@@ -472,6 +548,8 @@ pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> D
             event_end_estimate: None,
             event_feed: 0,
             prefix: prefix_tag(name).map(str::to_uppercase),
+            sort_title: String::new(),
+            year: None,
         };
     };
     let prefix = prefix_tag(name).unwrap_or_default();
@@ -486,6 +564,8 @@ pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> D
             event_end_estimate: None,
             event_feed: 0,
             prefix: prefix_tag(name).map(str::to_uppercase),
+            sort_title: String::new(),
+            year: None,
         };
     }
     let core = fold(&event.title);
@@ -504,6 +584,8 @@ pub fn derive(name: &str, media_type: u8, is_episode: bool, reference: i64) -> D
         event_feed: u8::from(event.note.is_some()),
         name_core,
         prefix: prefix_tag(name).map(str::to_uppercase),
+        sort_title: String::new(),
+        year: None,
     }
 }
 
@@ -937,6 +1019,75 @@ mod test_search_text {
         assert_eq!(
             (separator.row_kind, separator.event_start),
             (ROW_KIND_SEPARATOR, None)
+        );
+    }
+
+    #[test]
+    fn sort_title_drops_a_leading_article_by_language() {
+        let key = |name: &str| {
+            let derived = derive(name, 1, false, 0);
+            derived.sort_title
+        };
+        assert_eq!(key("EN - The Matrix - 1999"), "matrix");
+        assert_eq!(key("EN - A Quiet Place - 2018"), "quiet place");
+        assert_eq!(key("EN - An Education - 2009"), "education");
+        assert_eq!(key("EAR - The Hateful Eight - 2015 [4K]"), "hateful eight");
+        // English titles under other prefixes still lose "the".
+        assert_eq!(
+            key("DE - The Last Days on Mars - 2013"),
+            "last days on mars"
+        );
+        assert_eq!(key("FR - The Artist - 2011"), "artist");
+        // Each language's own articles, only under its own prefix.
+        assert_eq!(
+            key("FR - Le Fabuleux Destin d'Amélie Poulain - 2001"),
+            "fabuleux destin d amelie poulain"
+        );
+        assert_eq!(key("FR - L'Auberge espagnole - 2002"), "auberge espagnole");
+        assert_eq!(
+            key("ES - El Laberinto del Fauno - 2006"),
+            "laberinto del fauno"
+        );
+        assert_eq!(key("DE - Das Boot - 1981"), "boot");
+        assert_eq!(key("IT - La Vita è Bella - 1997"), "vita e bella");
+        assert_eq!(
+            key("PT - O Auto da Compadecida - 2000"),
+            "auto da compadecida"
+        );
+        assert_eq!(key("EN - Die Hard - 1988"), "die hard");
+        assert_eq!(key("EN - La La Land - 2016"), "la la land");
+        assert_eq!(key("EN - El Camino - 2019"), "el camino");
+        // "A" is not an article in French or Spanish titles.
+        assert_eq!(key("FR - À bout de souffle - 1960"), "a bout de souffle");
+        assert_eq!(key("ES - A Ciegas - 2018"), "a ciegas");
+        assert_eq!(key("DE - A Beautiful Mind - 2001"), "beautiful mind");
+        // Only one article, never the whole title, and nothing else.
+        assert_eq!(key("EN - The A-Team - 2010"), "a team");
+        assert_eq!(key("EN - The - 2020"), "the");
+        assert_eq!(key("EN - Them - 1954"), "them");
+        assert_eq!(key("EN - 12 Angry Men - 1957"), "12 angry men");
+        assert_eq!(key("Pokémon"), "pokemon");
+        // The year is kept on its own, for movies and series only.
+        assert_eq!(
+            derive("EN - The Matrix - 1999", 1, false, 0).year,
+            Some(1999)
+        );
+        assert_eq!(derive("EN - Doctor Who", 2, false, 0).year, None);
+        assert_eq!(derive("US - ESPN 2 HD", 0, false, 0).year, None);
+        // Live channels and events sort by their title too.
+        assert_eq!(
+            derive("US - THE WEATHER CHANNEL HD", 0, false, 0).sort_title,
+            "weather channel"
+        );
+        assert_eq!(
+            derive(
+                "US - NBA GAME 09 : GOLDEN STATE WARRIORS @ LA CLIPPERS NOV 29 – 8:30 PM ET",
+                0,
+                false,
+                0
+            )
+            .sort_title,
+            "golden state warriors la clippers"
         );
     }
 }

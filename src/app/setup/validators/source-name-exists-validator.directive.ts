@@ -1,17 +1,17 @@
 import { Directive, forwardRef } from '@angular/core';
 import { AbstractControl, AsyncValidator, NG_ASYNC_VALIDATORS, ValidationErrors } from '@angular/forms';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from "../../ipc";
 import { from, map, Observable, of, switchMap, timer } from 'rxjs';
 
 @Directive({
-  selector: '[source-name-exists]',
-  providers: [
-    {
-      provide: NG_ASYNC_VALIDATORS,
-      useExisting: forwardRef(() => SourceNameExistsValidator),
-      multi: true,
-    },
-  ],
+    selector: '[source-name-exists]',
+    providers: [
+        {
+            provide: NG_ASYNC_VALIDATORS,
+            useExisting: forwardRef(() => SourceNameExistsValidator),
+            multi: true,
+        },
+    ]
 })
 
 export class SourceNameExistsValidator implements AsyncValidator {

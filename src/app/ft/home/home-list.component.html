@@ -1,0 +1,88 @@
+@switch (state().status) {
+  @case ("loading") {
+    <ft-group label="Continue"><ft-lines-skeleton [count]="3" /></ft-group>
+  }
+  @case ("error") {
+    <ft-notice message="Your list could not be loaded." (retry)="load()" />
+  }
+  @case ("ready") {
+    @if (suggestion(); as offer) {
+      <p class="ft-offer" role="status">
+        You have watched {{ offer.label }} {{ offer.plays }} times. Follow {{ offer.label }}?
+        <button type="button" data-f data-k="sfollow" class="ft-act" (click)="follow()">Follow</button>
+        <button type="button" data-f data-k="sdecline" class="ft-act" (click)="decline()">Not now</button>
+      </p>
+    }
+    @for (group of groups(); track group.key) {
+      <ft-group [label]="group.label" [sub]="group.sub ?? ''">
+        @if (group.key === "e" && !livePrefs.unset()) {
+          <div class="ft-kinds ft-kinds-small" role="group" aria-label="Which events">
+            <button type="button" data-f data-k="evmine" class="ft-kn" [attr.aria-pressed]="personal()" (click)="setPersonal(true)">For you</button>
+            <button type="button" data-f data-k="evall" class="ft-kn" [attr.aria-pressed]="!personal()" (click)="setPersonal(false)">Everything</button>
+          </div>
+        }
+        @if (group.key === "e" && families().length) {
+          <div class="ft-nar ft-nar-top">
+            @for (family of families(); track family.name) {
+              <button type="button" data-f [attr.data-k]="'lg' + family.name" class="ft-fc" [class.ft-fc-live]="family.live" (click)="openEvents(family.name)">{{ family.label }}</button>
+            }
+            @if (moreFamilies()) {
+              <button type="button" data-f data-k="lgmore" class="ft-fc ft-fc-plain" (click)="openEvents()">More…</button>
+            }
+          </div>
+        }
+        @if (group.cards) {
+          <ft-cards [items]="group.items" [k]="group.key" />
+        } @else {
+          <ft-collection [items]="group.items" [k]="group.key" />
+        }
+        @if (group.key === "e") {
+          <button ftNav k="allev" (click)="openEvents()">All {{ liveTotal().toLocaleString() }} events live or starting soon</button>
+          @if (livePrefs.unset()) {
+            <p class="ft-help ft-help-line">
+              These are the events with most going on. Say what you watch and it comes first.
+              <button type="button" data-f data-k="setup" class="ft-act" (click)="setUp()">Choose</button>
+            </p>
+          }
+        }
+      </ft-group>
+    } @empty {
+      <p class="ft-fix">Nothing watched yet. Type to search, or start below.</p>
+    }
+  }
+}
+
+@if (downloads.active()) {
+  <ft-group label="Downloads">
+    @for (download of downloads.downloads(); track download.id) {
+      <div class="ft-ln ft-ln-static">
+        <span class="ft-tt">{{ download.name }}</span>
+        <span class="ft-mm" role="status">{{ download.progress }}%</span>
+        <button type="button" data-f [attr.data-k]="'dl' + download.id" class="ft-act" (click)="downloads.cancel(download.id)">Cancel</button>
+        <span class="ft-progress" [style.width.%]="download.progress" aria-hidden="true"></span>
+      </div>
+    }
+  </ft-group>
+}
+
+<ft-group label="Everything else">
+  @for (kind of kinds; track kind) {
+    <div class="ft-br">
+      <button type="button" data-f [attr.data-k]="'br' + kind" class="ft-brh" (click)="browse(kind)">
+        <span class="ft-tt">{{ entryLabels[kind] }}</span>
+        <span class="ft-mm">{{ count(kind) }}</span>
+        <span class="ft-go">Browse all</span>
+      </button>
+      <div class="ft-nar">
+        @for (category of top()[kind] ?? []; track category.id) {
+          <button type="button" data-f [attr.data-k]="'tc' + category.id" class="ft-fc" (click)="openCategory(kind, category.id)">{{ category.label }}</button>
+        }
+        <button type="button" data-f [attr.data-k]="'cats' + kind" class="ft-fc ft-fc-plain" (click)="openCategories(kind)">All categories…</button>
+      </div>
+    </div>
+  }
+  <button ftNav k="history" (click)="go('/history')">History</button>
+  <button ftNav k="hidden" (click)="openHidden()">Hidden</button>
+  <button ftNav k="hiddencats" (click)="go('/hidden-categories')">Hidden categories</button>
+  <button ftNav k="settings" (click)="openSettings()">Settings</button>
+</ft-group>

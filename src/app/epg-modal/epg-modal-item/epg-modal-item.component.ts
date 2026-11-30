@@ -1,7 +1,7 @@
-import { Component, Input, NgZone, OnDestroy } from "@angular/core";
+import { Component, NgZone, OnDestroy, ChangeDetectionStrategy, inject, input } from "@angular/core";
 import { EPG } from "../../models/epg";
 import { MemoryService } from "../../memory.service";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../ipc";
 import { EPGNotify } from "../../models/epgNotify";
 import { ErrorService } from "../../error.service";
 import { Channel } from "../../models/channel";
@@ -9,29 +9,28 @@ import { MediaType } from "../../models/mediaType";
 import { DownloadService } from "../../download.service";
 import { Subscription, take } from "rxjs";
 import { Download } from "../../models/download";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save } from "../../ipc";
 import { getDateFormatted, getExtension, sanitizeFileName } from "../../utils";
+import { NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
+import { NgClass } from "@angular/common";
 
 @Component({
-  selector: "app-epg-modal-item",
-  templateUrl: "./epg-modal-item.component.html",
-  styleUrl: "./epg-modal-item.component.css",
+    selector: "app-epg-modal-item",
+    templateUrl: "./epg-modal-item.component.html",
+    styleUrl: "./epg-modal-item.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [NgbTooltip, NgClass]
 })
 export class EpgModalItemComponent implements OnDestroy {
-  constructor(
-    public memory: MemoryService,
-    private error: ErrorService,
-    private download: DownloadService,
-    private ngZone: NgZone,
-  ) { }
-  @Input()
-  epg?: EPG;
-  @Input()
-  name?: string;
-  @Input()
-  sourceId?: number;
-  @Input()
-  channelId?: number;
+  memory = inject(MemoryService);
+  private error = inject(ErrorService);
+  private download = inject(DownloadService);
+  private ngZone = inject(NgZone);
+
+  readonly epg = input<EPG>();
+  readonly name = input<string>();
+  readonly sourceId = input<number>();
+  readonly channelId = input<number>();
   playing: boolean = false;
   progress: number = 0;
   subscriptions: Subscription[] = [];
@@ -44,34 +43,34 @@ export class EpgModalItemComponent implements OnDestroy {
   }
 
   notificationOn(): boolean {
-    return this.memory.Watched_epgs.has(this.epg!.epg_id);
+    return this.memory.Watched_epgs.has(this.epg()!.epg_id);
   }
 
   async toggleNotification() {
-    if (this.memory.LoadingNotification || !this.memory.trayEnabled) return;
-    this.memory.LoadingNotification = true;
+    if (this.memory.LoadingNotification() || !this.memory.trayEnabled) return;
+    this.memory.LoadingNotification.set(true);
     if (!this.notificationOn()) {
       try {
-        await invoke("add_epg", { epg: this.epg_to_epgNotify(this.epg!) });
+        await invoke("add_epg", { epg: this.epg_to_epgNotify(this.epg()!) });
         this.error.success("Added notification successfully");
       } catch (e) {
         this.error.handleError(e);
       }
     } else {
       try {
-        await invoke("remove_epg", { epgId: this.epg?.epg_id });
+        await invoke("remove_epg", { epgId: this.epg()?.epg_id });
         this.error.success("Removed notification successfully");
       } catch (e) {
         this.error.handleError(e);
       }
     }
     await this.memory.get_epg_ids();
-    this.memory.LoadingNotification = false;
+    this.memory.LoadingNotification.set(false);
   }
 
   epg_to_epgNotify(epg: EPG): EPGNotify {
     return {
-      channel_name: this.name!,
+      channel_name: this.name()!,
       epg_id: epg.epg_id,
       start_timestamp: epg.start_timestamp,
       title: epg.title,
@@ -81,14 +80,15 @@ export class EpgModalItemComponent implements OnDestroy {
   async timeshift() {
     if (this.playing) return;
     this.playing = true;
+    const epg = this.epg();
     let channel: Channel = {
       id: -1,
-      url: this.epg?.timeshift_url,
-      name: this.epg?.title,
+      url: epg?.timeshift_url,
+      name: epg?.title,
       media_type: MediaType.movie,
 
       favorite: false,
-      source_id: this.sourceId,
+      source_id: this.sourceId(),
     };
     try {
       await invoke("play", {
@@ -108,16 +108,18 @@ export class EpgModalItemComponent implements OnDestroy {
   }
 
   getDownloadId() {
-    return `${this.channelId}-${this.epg?.epg_id}`;
+    return `${this.channelId()}-${this.epg()?.epg_id}`;
   }
 
   async downloadTimeshift() {
     let file = undefined;
+    const epg = this.epg();
     if (this.memory.IsContainer || this.memory.AlwaysAskSave) {
+      const epg = this.epg();
       file = await save({
         canCreateDirectories: true,
         title: "Select where to save catchback",
-        defaultPath: `${sanitizeFileName(this.epg?.title!)}_${getDateFormatted()}.${getExtension(this.epg?.timeshift_url!)}`,
+        defaultPath: `${sanitizeFileName(epg?.title!)}_${getDateFormatted()}.${getExtension(epg?.timeshift_url!)}`,
       });
       if (!file) {
         return;
@@ -125,12 +127,12 @@ export class EpgModalItemComponent implements OnDestroy {
     }
     if (this.downloading()) return;
     let channel: Channel = {
-      id: this.channelId,
-      url: this.epg?.timeshift_url,
-      name: this.epg?.title,
+      id: this.channelId(),
+      url: epg?.timeshift_url,
+      name: epg?.title,
       media_type: MediaType.movie,
       favorite: false,
-      source_id: this.sourceId,
+      source_id: this.sourceId(),
     };
     let download = await this.download.addDownload(
       this.getDownloadId(),

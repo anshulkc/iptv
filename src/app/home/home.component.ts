@@ -1,24 +1,14 @@
-import {
-  AfterViewInit,
-  Component,
-  ElementRef,
-  HostListener,
-  NgZone,
-  OnDestroy,
-  QueryList,
-  ViewChild,
-  ViewChildren,
-} from "@angular/core";
+import { AfterViewInit, Component, ElementRef, HostListener, OnDestroy, QueryList, ViewChild, ViewChildren, ChangeDetectionStrategy, inject, signal } from "@angular/core";
 import { Router } from "@angular/router";
-import { AllowIn, ShortcutInput } from "ng-keyboard-shortcuts";
+import { Shortcut, findShortcut, isTextEntry } from "../shortcuts/shortcuts";
 import { Subscription, debounce, filter, fromEvent, map, skip, tap, timer } from "rxjs";
 import { MemoryService } from "../memory.service";
 import { Channel } from "../models/channel";
 import { ViewMode } from "../models/viewMode";
 import { MediaType } from "../models/mediaType";
-import { ToastrService } from "ngx-toastr";
+import { ToastService } from "../toast/toast.service";
 import { FocusArea, FocusAreaPrefix } from "../models/focusArea";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, getVersion, requestViewRefresh } from "../ipc";
 import { Source } from "../models/source";
 import { Filters } from "../models/filters";
 import { SourceType } from "../models/sourceType";
@@ -27,7 +17,6 @@ import { ErrorService } from "../error.service";
 import { Settings } from "../models/settings";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { SortType } from "../models/sortType";
-import { getVersion } from "@tauri-apps/api/app";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
 import { WhatsNewModalComponent } from "../whats-new-modal/whats-new-modal.component";
 import { LAST_SEEN_VERSION } from "../models/localStorage";
@@ -39,41 +28,50 @@ import { Stack } from "../models/stack";
 import { BulkActionType } from '../models/bulkActionType';
 import { LatestGuard, searchDebounceMs } from "./search-pipeline";
 import { ChannelTileComponent } from "../channel-tile/channel-tile.component";
+import { ShortcutHelpComponent } from "../shortcuts/shortcut-help.component";
+import { MatMenuTrigger, MatMenu, MatMenuItem } from "@angular/material/menu";
+import { SortButtonComponent } from "./sort-button/sort-button.component";
+import { NgClass } from "@angular/common";
+import { FormsModule } from "@angular/forms";
+import { TileMenuComponent } from "./tile-menu/tile-menu.component";
+
 
 @Component({
-  selector: "app-home",
-  templateUrl: "./home.component.html",
-  styleUrl: "./home.component.css",
-  animations: [
-    trigger("fadeInOut", [
-      transition(":enter", [
-        style({ opacity: 0, height: 0, padding: "0", margin: "0" }),
-        animate("250ms", style({ opacity: 1, height: "*", padding: "*", margin: "*" })),
-      ]),
-      transition(":leave", [
-        style({ opacity: 1, height: "*", padding: "*", margin: "*" }),
-        animate("250ms", style({ opacity: 0, height: 0, padding: "0", margin: "0" })),
-      ]),
-    ]),
-    trigger("fade", [
-      state(
-        "visible",
-        style({
-          opacity: 1,
-        }),
-      ),
-      state(
-        "hidden",
-        style({
-          opacity: 0,
-        }),
-      ),
-      transition("visible => hidden", [animate("250ms ease-out")]),
-      transition("hidden => visible", [animate("250ms ease-in")]),
-    ]),
-  ],
+    selector: "app-home",
+    templateUrl: "./home.component.html",
+    styleUrl: "./home.component.css",
+    animations: [
+        trigger("fadeInOut", [
+            transition(":enter", [
+                style({ opacity: 0, height: 0, padding: "0", margin: "0" }),
+                animate("250ms", style({ opacity: 1, height: "*", padding: "*", margin: "*" })),
+            ]),
+            transition(":leave", [
+                style({ opacity: 1, height: "*", padding: "*", margin: "*" }),
+                animate("250ms", style({ opacity: 0, height: 0, padding: "0", margin: "0" })),
+            ]),
+        ]),
+        trigger("fade", [
+            state("visible", style({
+                opacity: 1,
+            })),
+            state("hidden", style({
+                opacity: 0,
+            })),
+            transition("visible => hidden", [animate("250ms ease-out")]),
+            transition("hidden => visible", [animate("250ms ease-in")]),
+        ]),
+    ],
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [ShortcutHelpComponent, MatMenuTrigger, MatMenu, MatMenuItem, SortButtonComponent, NgClass, FormsModule, ChannelTileComponent, TileMenuComponent]
 })
 export class HomeComponent implements AfterViewInit, OnDestroy {
+  private router = inject(Router);
+  memory = inject(MemoryService);
+  toast = inject(ToastService);
+  private error = inject(ErrorService);
+  private modal = inject(NgbModal);
+
   channels: Channel[] = [];
   readonly viewModeEnum = ViewMode;
   bulkActionType = BulkActionType;
@@ -89,7 +87,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   emptyMessage?: { title: string; hint?: string };
   private loadMoreObserver?: IntersectionObserver;
   private topObserver?: IntersectionObserver;
-  shortcuts: ShortcutInput[] = [];
+  shortcuts: Shortcut[] = [];
+  helpOpen = false;
   focus: number = 0;
   focusArea = FocusArea.Tiles;
   viewType = ViewMode.All;
@@ -106,10 +105,12 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private loadGuard = new LatestGuard();
   private lastQueryMs?: number;
   nodeStack: Stack = new Stack();
-  showScrollTop = false;
+  readonly showScrollTop = signal(false);
   /** Index of the focused toolbar icon, or null when focus is elsewhere. */
   private toolbarIndex: number | null = null;
   private readonly TOOLBAR_SIZE = 5;
+  /** How close to the viewport the end of the list gets before paging. */
+  private readonly LOAD_MORE_MARGIN_PX = 400;
 
   /** Keeps a tile alive when a reload returns the same item again. */
   trackChannel(_index: number, channel: Channel) {
@@ -120,14 +121,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  constructor(
-    private router: Router,
-    public memory: MemoryService,
-    public toast: ToastrService,
-    private error: ErrorService,
-    private modal: NgbModal,
-    private zone: NgZone,
-  ) {
+  constructor() {
     this.getSources();
   }
 
@@ -303,6 +297,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     };
     this.loading = true;
     this.loadError = undefined;
+    // Not every caller is an Angular event (debounced typing, observers).
+    requestViewRefresh();
     const started = performance.now();
     try {
       let channels: Channel[] = await invoke("search", { filters: request });
@@ -367,18 +363,23 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.loadMoreObserver = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
-        this.zone.run(() => {
-          if (this.reachedMax || this.loading || this.channels.length == 0) return;
-          this.loadMore();
-        });
+        // The entry describes the layout when it was observed; a page may
+        // have been added since, so measure again before asking for more.
+        const top = this.loadMoreSentinel.nativeElement.getBoundingClientRect().top;
+        if (top > window.innerHeight + this.LOAD_MORE_MARGIN_PX) return;
+        // Rows of the last page not rendered yet: the re-check that follows
+        // every page will ask again once they are.
+        if (this.tiles.length !== this.channels.length) return;
+        if (this.reachedMax || this.loading || this.channels.length == 0) return;
+        this.loadMore();
       },
-      { rootMargin: "0px 0px 400px 0px" },
+      { rootMargin: `0px 0px ${this.LOAD_MORE_MARGIN_PX}px 0px` },
     );
     this.loadMoreObserver.observe(this.loadMoreSentinel.nativeElement);
     this.topObserver = new IntersectionObserver(
       (entries) => {
         const atTop = entries[entries.length - 1].isIntersecting;
-        if (this.showScrollTop !== !atTop) this.zone.run(() => (this.showScrollTop = !atTop));
+        this.showScrollTop.set(!atTop);
       },
       { rootMargin: "300px 0px 0px 0px" },
     );
@@ -391,12 +392,15 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
    */
   private recheckLoadMore() {
     if (!this.loadMoreObserver || this.reachedMax) return;
-    setTimeout(() => {
-      const sentinel = this.loadMoreSentinel?.nativeElement;
-      if (!sentinel || !this.loadMoreObserver) return;
-      this.loadMoreObserver.unobserve(sentinel);
-      this.loadMoreObserver.observe(sentinel);
-    });
+    // After the next frame, so the new rows are laid out before measuring.
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        const sentinel = this.loadMoreSentinel?.nativeElement;
+        if (!sentinel || !this.loadMoreObserver) return;
+        this.loadMoreObserver.unobserve(sentinel);
+        this.loadMoreObserver.observe(sentinel);
+      }),
+    );
   }
 
   ngAfterViewInit(): void {
@@ -430,7 +434,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Search",
         description: "Go to search",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: (_) => this.focusSearch(),
       },
       {
@@ -463,7 +467,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Media Type Filters",
         description: "Enable/Disable livestreams",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => {
           this.chkLiveStream = !this.chkLiveStream;
           this.updateMediaTypes(MediaType.livestream);
@@ -474,7 +478,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Media Type Filters",
         description: "Enable/Disable movies",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => {
           this.chkMovie = !this.chkMovie;
           this.updateMediaTypes(MediaType.movie);
@@ -485,7 +489,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         label: "Media Type Filters",
         description: "Enable/Disable series",
         preventDefault: true,
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => {
           this.chkSerie = !this.chkSerie;
           this.updateMediaTypes(MediaType.serie);
@@ -502,21 +506,21 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         key: "left",
         label: "Navigation",
         description: "Go left",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => await this.nav("ArrowLeft"),
       },
       {
         key: "right",
         label: "Navigation",
         description: "Go right",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         command: async (_) => await this.nav("ArrowRight"),
       },
       {
         key: "up",
         label: "Navigation",
         description: "Go up",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         preventDefault: true,
         command: async (_) => await this.nav("ArrowUp"),
       },
@@ -524,7 +528,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         key: "down",
         label: "Navigation",
         description: "Go down",
-        allowIn: [AllowIn.Input],
+        allowInInput: true,
         preventDefault: true,
         command: async (_) => await this.nav("ArrowDown"),
       },
@@ -631,7 +635,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const match = /^tile-(\d+)$/.exec(document.activeElement?.id ?? "");
     if (!match) return;
     const index = parseInt(match[1]);
-    this.tiles.find((tile) => tile.id === index)?.openMenuFromKeyboard();
+    this.tiles.find((tile) => tile.id() === index)?.openMenuFromKeyboard();
   }
 
   private focusToolbar(index: number) {
@@ -775,9 +779,26 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     document.getElementById(id)?.focus();
   }
 
-  //Temporary solution because the ng-keyboard-shortcuts library doesn't seem to support ESC
   @HostListener("document:keydown", ["$event"])
   onKeyDown(event: KeyboardEvent) {
+    if (event.key == "F1") {
+      this.helpOpen = !this.helpOpen;
+      event.preventDefault();
+      return;
+    }
+    if (this.helpOpen) {
+      // The help overlay swallows keys; Escape or Back closes it.
+      if (event.key == "Escape" || event.key == "BrowserBack") {
+        this.helpOpen = false;
+        event.preventDefault();
+      }
+      return;
+    }
+    const shortcut = findShortcut(this.shortcuts, event, isTextEntry(event.target));
+    if (shortcut) {
+      if (shortcut.preventDefault) event.preventDefault();
+      shortcut.command(event);
+    }
     if (
       event.key == "Escape" ||
       event.key == "BrowserBack" ||

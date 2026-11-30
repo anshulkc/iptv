@@ -1,22 +1,31 @@
-import { Component, Input } from "@angular/core";
+import { Component, Input, ChangeDetectionStrategy, inject } from "@angular/core";
 import { Source } from "../../models/source";
 import { SourceType } from "../../models/sourceType";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../ipc";
 import { MemoryService } from "../../memory.service";
 import { EditChannelModalComponent } from "../../edit-channel-modal/edit-channel-modal.component";
-import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
+import { NgbModal, NgbTooltip } from "@ng-bootstrap/ng-bootstrap";
 import { EditGroupModalComponent } from "../../edit-group-modal/edit-group-modal.component";
 import { ImportModalComponent } from "../../import-modal/import-modal.component";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "../../ipc";
 import { CHANNEL_EXTENSION, FAVS_BACKUP, PLAYLIST_EXTENSION } from "../../models/extensions";
 import { sanitizeFileName } from "../../utils";
+import { NgClass } from "@angular/common";
+import { FormsModule } from "@angular/forms";
+import { TimeAgoPipe } from "../../pipes/time-ago.pipe";
+import { TimeUntilPipe } from "../../pipes/time-until.pipe";
 
 @Component({
-  selector: "app-source-tile",
-  templateUrl: "./source-tile.component.html",
-  styleUrl: "./source-tile.component.css",
+    selector: "app-source-tile",
+    templateUrl: "./source-tile.component.html",
+    styleUrl: "./source-tile.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager,
+    imports: [NgClass, FormsModule, NgbTooltip, TimeAgoPipe, TimeUntilPipe]
 })
 export class SourceTileComponent {
+  memory = inject(MemoryService);
+  private modal = inject(NgbModal);
+
   @Input("source")
   source?: Source;
   @Input("expiry")
@@ -28,11 +37,6 @@ export class SourceTileComponent {
   editing = false;
   editableSource: Source = {};
   defaultUserAgent = "Fred TV";
-
-  constructor(
-    public memory: MemoryService,
-    private modal: NgbModal,
-  ) { }
 
   get_source_type_name() {
     if (!this.source) return null;

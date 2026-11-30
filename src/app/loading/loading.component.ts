@@ -1,17 +1,17 @@
-import { Component, Input, OnDestroy, OnInit } from "@angular/core";
+import { Component, OnDestroy, OnInit, ChangeDetectionStrategy, input, signal } from "@angular/core";
 
 @Component({
-  selector: "app-loading",
-  templateUrl: "./loading.component.html",
-  styleUrl: "./loading.component.css",
+    selector: "app-loading",
+    templateUrl: "./loading.component.html",
+    styleUrl: "./loading.component.css",
+    changeDetection: ChangeDetectionStrategy.Eager
 })
 export class LoadingComponent implements OnInit, OnDestroy {
-  @Input()
-  center: boolean = false;
+  readonly center = input<boolean>(false);
   count = 0;
   texts: string[] = ["Consider donating to Fred TV", "Loading your channels..."];
 
-  currentText: string = "";
+  readonly currentText = signal("");
   private timer?: ReturnType<typeof setInterval>;
 
   ngOnInit() {
@@ -25,6 +25,6 @@ export class LoadingComponent implements OnInit, OnDestroy {
 
   displayRandomText() {
     if (this.count == this.texts.length) this.count = 0;
-    this.currentText = this.texts[this.count++];
+    this.currentText.set(this.texts[this.count++]);
   }
 }
