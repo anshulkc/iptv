@@ -1919,6 +1919,27 @@ html.ft body[data-kbd] input[data-f]:focus {
     margin: 0.3rem 0 0.7rem;
   }
 
+  /* The first row of a list: the way back, and a quiet link at the right. */
+  .ft-headrow {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .ft-headrow > .ft-ln {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .ft-act-quiet {
+    flex: none;
+    margin-right: 0.5rem;
+    color: var(--ft-mut);
+    font-size: 0.8rem;
+    font-weight: 400;
+  }
+
   /* Jump to a letter in a list sorted by name. */
   .ft-az {
     display: flex;

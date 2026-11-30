@@ -199,8 +199,10 @@ export class BrowseCategoriesComponent {
   imports: [GroupComponent, NavLineComponent, VirtualCollectionComponent, PickerComponent],
   template: `
     <ft-group [label]="title()" [sub]="countLine()">
-      <button ftNav k="bk" (click)="up()">← {{ kindLabel() }} by category</button>
-      <button ftNav k="sel" (click)="select()">Select several…</button>
+      <div class="ft-headrow">
+        <button ftNav k="bk" (click)="up()">← {{ kindLabel() }} by category</button>
+        <button type="button" data-f data-k="sel" class="ft-act ft-act-quiet" title="Select several, to hide or favourite them together" (click)="select()">Select</button>
+      </div>
       @if ((total() ?? 0) > 60 && letters().length > 1) {
         <div class="ft-az" role="group" aria-label="Jump to a letter">
           @for (entry of latin(); track entry.letter) {
