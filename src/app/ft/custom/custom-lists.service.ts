@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from "@angular/core";
 import { ErrorService } from "../../error.service";
-import { invoke, save } from "../../ipc";
+import { invoke, open, save } from "../../ipc";
 import { CustomChanelExtraData } from "../../models/customChannelExtraData";
 import { Channel } from "../../models/channel";
 import { CHANNEL_EXTENSION, GROUP_EXTENSION } from "../../models/extensions";
@@ -143,5 +143,24 @@ export class CustomListsService {
     } catch (e) {
       this.error.handleError(e, "Could not export the category");
     }
+  }
+
+  // ---- importing ----
+
+  /** Asks for a Fred TV export file of a channel or category. Null when cancelled. */
+  async chooseImportFile(): Promise<string | null> {
+    const file = await open({
+      multiple: false,
+      directory: false,
+      canCreateDirectories: false,
+      title: "Select Fred TV export file",
+      filters: [{ name: "Fred TV export", extensions: ["otv", "otvg"] }],
+    });
+    return typeof file === "string" ? file : null;
+  }
+
+  /** Adds what the file holds to the list, under another name if one is given. */
+  importFile(sourceId: number, path: string, nameOverride: string): Promise<void> {
+    return this.changed(invoke<void>("import", { sourceId, path, nameOverride: nameOverride.trim() || undefined }));
   }
 }

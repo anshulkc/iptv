@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, effect, inj
 import { Source } from "../../models/source";
 import { FocusService } from "../focus/focus.service";
 import { CategoriesPanelComponent } from "./categories-panel.component";
+import { ImportPanelComponent } from "./import-panel.component";
 import { ChannelFormComponent } from "./channel-form.component";
 import { CustomToolsService, ToolMode } from "./custom-tools.service";
 
@@ -12,11 +13,12 @@ import { CustomToolsService, ToolMode } from "./custom-tools.service";
 @Component({
   selector: "ft-custom-source-tools",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChannelFormComponent, CategoriesPanelComponent],
+  imports: [ChannelFormComponent, CategoriesPanelComponent, ImportPanelComponent],
   template: `
     <div class="ft-acts ft-acts-small">
       <button type="button" data-f [attr.data-k]="'tc' + id()" class="ft-act" [attr.aria-expanded]="tools.isOpen(id(), 'add-channel')" (click)="toggle('add-channel')">Add channel</button>
       <button type="button" data-f [attr.data-k]="'tg' + id()" class="ft-act" [attr.aria-expanded]="tools.isOpen(id(), 'categories')" (click)="toggle('categories')">Categories</button>
+      <button type="button" data-f [attr.data-k]="'ti' + id()" class="ft-act" [attr.aria-expanded]="tools.isOpen(id(), 'import')" (click)="toggle('import')">Import channels</button>
     </div>
     @if (tools.isOpen(id(), "add-channel")) {
       <div class="ft-tools">
@@ -28,6 +30,12 @@ import { CustomToolsService, ToolMode } from "./custom-tools.service";
       <div class="ft-tools">
         <p class="ft-lbl ft-lbl-first">Categories</p>
         <ft-categories-panel [sourceId]="id()" (closed)="done('categories')" />
+      </div>
+    }
+    @if (tools.isOpen(id(), "import")) {
+      <div class="ft-tools">
+        <p class="ft-lbl ft-lbl-first">Import channels</p>
+        <ft-import-panel [sourceId]="id()" (closed)="done('import')" />
       </div>
     }
   `,
