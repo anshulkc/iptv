@@ -19,6 +19,7 @@ use {
     },
 };
 
+pub mod browse;
 pub mod bulk_action_type;
 pub mod epg;
 pub mod history;
@@ -65,6 +66,11 @@ pub fn run() {
             get_settings,
             update_settings,
             search,
+            search_grouped,
+            browse,
+            get_variants,
+            search_index_status,
+            list_categories,
             bulk_update,
             get_xtream,
             refresh_source,
@@ -244,6 +250,33 @@ fn update_settings(settings: Settings) -> Result<(), String> {
 #[tauri::command(async)]
 fn search(filters: Filters) -> Result<Vec<Channel>, String> {
     sql::search(filters).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn search_grouped(
+    request: browse::GroupedSearchRequest,
+) -> Result<browse::GroupedSearchResult, String> {
+    browse::search_grouped(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn browse(request: browse::BrowseRequest) -> Result<browse::BrowsePage, String> {
+    browse::browse(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_variants(channel_id: i64) -> Result<browse::Variants, String> {
+    browse::get_variants(channel_id).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn list_categories(request: browse::CategoriesRequest) -> Result<Vec<browse::Category>, String> {
+    browse::list_categories(request).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn search_index_status() -> Result<browse::SearchIndexStatus, String> {
+    browse::search_index_status().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -546,8 +579,8 @@ fn add_last_watched(id: i64) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn get_home_rows() -> Result<Vec<history::HomeRow>, String> {
-    history::get_home_rows().map_err(map_err_frontend)
+fn get_home_rows() -> Result<Vec<browse::HomeRowItems>, String> {
+    browse::get_home_rows().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]
@@ -591,4 +624,147 @@ async fn cancel_play(
 #[tauri::command]
 async fn get_all_expiries() -> Result<HashMap<i64, i64>, String> {
     xtream::get_all_expiries().await.map_err(map_err_frontend)
+}
+
+#[cfg(test)]
+mod test_ipc {
+    use super::*;
+    use crate::sql::test_sql::{db_test, seed_variants};
+    use serde_json::{Value, json};
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
+    use tauri::webview::InvokeRequest;
+
+    /// Sends `payload` to `command` the way the webview does and returns the
+    /// JSON reply (or the error value).
+    fn invoke(
+        webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        command: &str,
+        payload: Value,
+    ) -> Result<Value, Value> {
+        get_ipc_response(
+            webview,
+            InvokeRequest {
+                cmd: command.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "http://tauri.localhost".parse().unwrap(),
+                body: InvokeBody::Json(payload),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    }
+
+    /// The exact payloads the frontend sends: a `request` object with
+    /// snake_case fields, and `channelId` (camelCase) for a bare argument.
+    #[test]
+    fn browse_commands_accept_the_frontend_payloads() {
+        let _guard = db_test();
+        let source_id = seed_variants("ipc");
+        let app = mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                search_grouped,
+                browse,
+                get_variants,
+                list_categories,
+                search_index_status,
+                get_home_rows,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+
+        let grouped = invoke(
+            &webview,
+            "search_grouped",
+            json!({ "request": {
+                "query": "joker",
+                "source_ids": [source_id],
+                "scope": 1,
+                "limit": 5,
+                "collapse_variants": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(grouped["groups"][0]["media_type"], 1);
+        assert_eq!(grouped["groups"][0]["total"], 2);
+        let first = &grouped["groups"][0]["items"][0];
+        assert_eq!(first["title"], "Joker");
+        assert_eq!(first["variant_count"], 2);
+        let channel_id = first["id"].as_i64().unwrap();
+
+        let page = invoke(
+            &webview,
+            "browse",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "media_types": [1],
+                "view": 0,
+                "group_id": null,
+                "query": "joker",
+                "sort": 2,
+                "offset": 1,
+                "limit": 50,
+                "include_total": true,
+                "collapse_variants": true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["offset"], 1);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        // Optional fields may simply be left out.
+        let page = invoke(
+            &webview,
+            "browse",
+            json!({ "request": { "source_ids": [source_id], "media_types": [0] } }),
+        )
+        .unwrap();
+        assert_eq!(page["total"], 5);
+
+        let variants =
+            invoke(&webview, "get_variants", json!({ "channelId": channel_id })).unwrap();
+        assert_eq!(variants["channel_id"], channel_id);
+        assert_eq!(variants["variants"].as_array().unwrap().len(), 2);
+        // The snake_case spelling is NOT accepted for a bare argument.
+        assert!(
+            invoke(
+                &webview,
+                "get_variants",
+                json!({ "channel_id": channel_id })
+            )
+            .is_err()
+        );
+
+        let categories = invoke(
+            &webview,
+            "list_categories",
+            json!({ "request": {
+                "source_ids": [source_id],
+                "media_type": 1,
+                "collapse_variants": false
+            }}),
+        )
+        .unwrap();
+        assert!(categories.is_array());
+
+        let status = invoke(&webview, "search_index_status", json!({})).unwrap();
+        assert!(status["state"].is_string());
+        let home = invoke(&webview, "get_home_rows", json!({})).unwrap();
+        assert!(home.is_array());
+
+        // A request that is not nested under `request` is rejected.
+        assert!(
+            invoke(
+                &webview,
+                "browse",
+                json!({ "source_ids": [source_id], "media_types": [0] })
+            )
+            .is_err()
+        );
+    }
 }
