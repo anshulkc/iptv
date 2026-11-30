@@ -26,7 +26,7 @@ pub const ROW_KIND_PLACEHOLDER: u8 = 1;
 pub const ROW_KIND_SEPARATOR: u8 = 2;
 
 /// Tokens that describe the stream, not the channel.
-const QUALITY_TOKENS: [&str; 11] = [
+pub(crate) const QUALITY_TOKENS: [&str; 11] = [
     "sd", "hd", "fhd", "uhd", "4k", "8k", "hevc", "raw", "hdr", "50fps", "60fps",
 ];
 
@@ -124,7 +124,7 @@ pub fn row_kind(name: &str) -> u8 {
 }
 
 /// Removes one leading `XX - ` tag (2-6 ASCII letters/digits/`+`).
-fn strip_prefix_tag(name: &str) -> &str {
+pub(crate) fn strip_prefix_tag(name: &str) -> &str {
     let trimmed = name.trim_start();
     let tag_len = trimmed
         .bytes()
