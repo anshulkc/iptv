@@ -665,6 +665,9 @@ async fn get_all_expiries() -> Result<HashMap<i64, i64>, String> {
 }
 
 #[cfg(test)]
+mod ipc_contract_tests;
+
+#[cfg(test)]
 mod test_ipc {
     use super::*;
     use crate::sql::test_sql::{db_test, seed_variants};
