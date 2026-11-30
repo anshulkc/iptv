@@ -1,8 +1,8 @@
-# Fred TV
+# IPTV
 
 A desktop IPTV player: import your channels, films and series from an M3U playlist or an Xtream account, find anything with one search line, and watch in mpv.
 
-This repository is a fork of [Fredolx/open-tv](https://github.com/Fredolx/open-tv) with a redesigned interface and faster search, import and playback. It is installed by building from source (below). The Microsoft Store, Flathub, AUR, App Store, Google Play and Docker builds are published by the original project and do not include the changes in this fork.
+Forked from [Fredolx/open-tv](https://github.com/Fredolx/open-tv) (GPL-2.0), with a redesigned interface and faster search, import and playback. Install it by building from source, as described below.
 
 ## Features
 
@@ -65,7 +65,7 @@ The first build compiles every dependency and takes several minutes. When it fin
 | Windows | an installer under `src-tauri\target\release\bundle\msi\` |
 | Linux | `.deb`, `.rpm` or AppImage under `src-tauri/target/release/bundle/` |
 
-On macOS, drag `Fred TV.app` into `/Applications`, replacing any older copy. The build does not install it for you.
+On macOS, drag the app into `/Applications`, replacing any older copy. The build does not install it for you.
 
 Only macOS has been built and run for this fork so far. The Windows and Linux builds are untested.
 
@@ -128,11 +128,3 @@ In the player window, the menu button (or a right-click on the picture) lists au
 - **Stream caching.** Turn it on if a slow connection or provider makes the stream pause often. Turn it off if the stream drops completely or you want lower delay.
 - **Cleaner player controls.** On by default; turn it off to get mpv's stock controls. Your own mpv parameters always take priority.
 - **Classic interface.** The previous interface is kept as a fallback under Settings > Advanced.
-
-## Credits
-
-Fred TV is created and maintained by [Fredolx](https://github.com/Fredolx). If you find it useful, consider supporting the original author through [GitHub Sponsors](https://github.com/sponsors/Fredolx) or [PayPal](https://paypal.me/fredolx); more options are listed in the [original README](https://github.com/Fredolx/open-tv#readme).
-
-## Disclaimer
-
-Fred TV is an independent open-source project created to provide a fast and powerful IPTV experience. The name "Fred TV" is used solely to represent this specific software and its purpose as described in the project documentation. Any other software, applications, or products bearing the same or similar name are unrelated to this project. Any resemblance to other software or applications is purely coincidental and unintended. We do not intend to cause confusion or imply affiliation with any other products or organizations that may share a similar name.
