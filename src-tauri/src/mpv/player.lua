@@ -3,7 +3,10 @@
 --   * audio button: can never leave playback without audio
 --   * subtitle button: a list with a clearly labelled "Off"
 --   * menu button: a short menu instead of mpv's raw command lists
--- mpv's own keyboard shortcuts are not touched.
+--   * playlist buttons: a list of titles, never of stream addresses
+-- Two default inputs are replaced with weak bindings, which a user's own
+-- input.conf still overrides: right click on the picture (our menu instead of
+-- mpv's raw context menu) and # (next real audio track, never "no audio").
 
 local has_input, input = pcall(require, "mp.input")
 local can_select = has_input and input.select ~= nil
@@ -14,6 +17,11 @@ local CODEC_NAMES = {
     eac3 = "Dolby Digital Plus", mp2 = "MP2", mp3 = "MP3", opus = "Opus",
     dts = "DTS", truehd = "Dolby TrueHD", flac = "FLAC", vorbis = "Vorbis",
 }
+
+-- Lets tests (and the curious) see which action ran last.
+local function note(action)
+    mp.set_property("user-data/open-tv-player/last-action", action)
+end
 
 local function tracks_of(kind)
     local tracks = {}
@@ -66,6 +74,7 @@ end
 
 -- Steps to the next or previous real track; "no audio" is never a stop.
 local function cycle_audio(step)
+    note("cycle-audio")
     local tracks = tracks_of("audio")
     if #tracks == 0 then
         mp.osd_message("No audio track")
@@ -78,9 +87,11 @@ local function cycle_audio(step)
 end
 
 local function select_audio()
+    note("select-audio")
     local tracks = tracks_of("audio")
     if #tracks < 2 or not can_select then
         cycle_audio(1)
+        note("select-audio")
         return
     end
     local current = selected_index(tracks)
@@ -101,6 +112,7 @@ end
 ------------------------------------------------------------ subtitles
 
 local function select_subtitles()
+    note("select-subtitles")
     local tracks = tracks_of("sub")
     if #tracks == 0 then
         mp.osd_message("This stream has no subtitles")
@@ -160,6 +172,7 @@ local function use_shape(index)
 end
 
 local function select_shape()
+    note("picture-shape")
     if not can_select then
         use_shape(current_shape() % #SHAPES + 1)
         return
@@ -249,6 +262,7 @@ local function show_card(title, rows)
 end
 
 local function show_shortcuts()
+    note("shortcuts")
     local rows = {
         { "Space", "Pause or play" },
         { "F", "Full screen on or off (or double-click the picture)" },
@@ -260,6 +274,9 @@ local function show_shortcuts()
     if duration and duration > 0 and mp.get_property_native("seekable") then
         rows[#rows + 1] = { "Left and Right", "Jump back or forward 5 seconds" }
         rows[#rows + 1] = { "Down and Up", "Jump back or forward 1 minute" }
+    end
+    if #tracks_of("audio") > 1 then
+        rows[#rows + 1] = { "#", "Next audio track" }
     end
     if #tracks_of("sub") > 0 then
         rows[#rows + 1] = { "J", "Next subtitles (cycles through off)" }
@@ -282,6 +299,7 @@ local function join(parts)
 end
 
 local function show_stream_details()
+    note("stream-details")
     local rows = {}
     local title = mp.get_property("media-title")
     if title and title ~= "" then rows[#rows + 1] = { "Playing", title } end
@@ -326,6 +344,39 @@ local function show_stream_details()
     show_card("Stream details", rows)
 end
 
+-------------------------------------------------------------- playlist
+
+-- Entries are named by title only. Their addresses are never shown: a
+-- stream address can contain the account's user name and password.
+local function select_playlist()
+    note("select-playlist")
+    local playlist = mp.get_property_native("playlist") or {}
+    if #playlist < 2 then
+        mp.osd_message("Nothing else is queued")
+        return
+    end
+    local items, current = {}, 1
+    for index, entry in ipairs(playlist) do
+        if entry.current or entry.playing then current = index end
+        local title = entry.title and entry.title ~= "" and entry.title or ("Item " .. index)
+        items[index] = mark(entry.current or entry.playing, index .. " of " .. #playlist .. "  " .. title)
+    end
+    if not can_select then
+        mp.osd_message("Playing " .. current .. " of " .. #playlist)
+        return
+    end
+    input.select({
+        prompt = "Up next:",
+        items = items,
+        default_item = current,
+        submit = function(index)
+            if index ~= current and playlist[index] then
+                mp.set_property_number("playlist-pos", index - 1)
+            end
+        end,
+    })
+end
+
 ------------------------------------------------------------------ menu
 
 local MENU = {
@@ -337,6 +388,7 @@ local MENU = {
 }
 
 local function open_menu()
+    note("menu")
     if not can_select then
         show_shortcuts()
         return
@@ -363,4 +415,10 @@ mp.add_key_binding(nil, "select-subtitles", select_subtitles)
 mp.add_key_binding(nil, "picture-shape", select_shape)
 mp.add_key_binding(nil, "shortcuts", show_shortcuts)
 mp.add_key_binding(nil, "stream-details", show_stream_details)
+mp.add_key_binding(nil, "select-playlist", select_playlist)
 mp.add_key_binding(nil, "menu", open_menu)
+
+-- Weak bindings: they replace mpv's built-in defaults for these inputs, and
+-- anything the user binds in their own input.conf replaces them in turn.
+mp.add_key_binding("MBTN_RIGHT", "picture-menu", open_menu)
+mp.add_key_binding("SHARP", "next-audio-key", function() cycle_audio(1) end)

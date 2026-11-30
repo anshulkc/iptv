@@ -673,14 +673,23 @@ mod test_warm {
 
     /// A player with the bundled player script loaded, playing `media`.
     async fn audio_player(name: &str, media: &str) -> (WarmPlayer, PathBuf) {
+        script_player(name, &[media], &[]).await
+    }
+
+    /// Like `audio_player`, with a playlist and extra mpv arguments.
+    async fn script_player(name: &str, urls: &[&str], extra: &[String]) -> (WarmPlayer, PathBuf) {
+        let media = urls[0];
         let dir = test_dir(name);
         let mut signature = signature();
+        signature.extend(extra.iter().cloned());
         signature.push(format!(
             "--script={}",
             write_player_script_to(&dir).unwrap()
         ));
         let mut player = spawn_standby(&dir, signature.clone()).await.unwrap();
         let mut plan = plan(media, "Audio");
+        plan.urls = urls.iter().map(|url| url.to_string()).collect();
+        plan.file_opts.retain(|(name, _)| *name != "loop-playlist");
         plan.process_args = signature;
         player.load(&plan, &HashMap::new()).await.unwrap();
         wait_until_playing(&mut player).await;
@@ -928,6 +937,102 @@ mod test_warm {
         // none of this touched the audio
         assert_eq!(property(&mut player, "aid").await, json!(1));
         player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const LAST_ACTION: &str = "user-data/open-tv-player/last-action";
+
+    async fn last_action(player: &mut WarmPlayer) -> Value {
+        // unset until the script has run its first action
+        let read = json!(["get_property", LAST_ACTION]);
+        let action = player.ipc.command(read).await.unwrap_or(json!(""));
+        let reset = json!(["set_property", LAST_ACTION, ""]);
+        player.ipc.command(reset).await.unwrap();
+        action
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_right_click_and_sharp_key_are_safe_by_default() {
+        let (mut player, dir) = audio_player("keys1", &media()).await;
+        // right click on the picture: our menu, not mpv's raw context menu
+        press(&mut player, "MBTN_RIGHT").await;
+        assert_eq!(last_action(&mut player).await, json!("menu"));
+        press(&mut player, "ESC").await;
+        // #: stock mpv cycles to "no audio" here
+        for _ in 0..3 {
+            press(&mut player, "SHARP").await;
+            assert_eq!(property(&mut player, "aid").await, json!(1));
+        }
+        assert_eq!(last_action(&mut player).await, json!("cycle-audio"));
+        set_aid(&mut player, json!("no")).await;
+        press(&mut player, "SHARP").await;
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA_2AUDIO pointing at a local file with two audio tracks"]
+    async fn real_mpv_sharp_key_steps_through_real_tracks_only() {
+        let media = std::env::var("MPV_TEST_MEDIA_2AUDIO").expect("MPV_TEST_MEDIA_2AUDIO not set");
+        let (mut player, dir) = audio_player("keys2", &media).await;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            press(&mut player, "SHARP").await;
+            seen.push(property(&mut player, "aid").await);
+        }
+        assert_eq!(seen, [json!(2), json!(1), json!(2), json!(1)]);
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file with one audio track"]
+    async fn real_mpv_user_input_conf_overrides_our_bindings() {
+        let conf = test_dir("keys3-conf").join("input.conf");
+        std::fs::write(&conf, "MBTN_RIGHT cycle pause\nSHARP cycle mute\n").unwrap();
+        let extra = [format!("--input-conf={}", conf.display())];
+        let (mut player, dir) = script_player("keys3", &[&media()], &extra).await;
+        last_action(&mut player).await;
+        press(&mut player, "MBTN_RIGHT").await;
+        assert_eq!(property(&mut player, "pause").await, json!(true));
+        press(&mut player, "SHARP").await;
+        assert_eq!(property(&mut player, "mute").await, json!(true));
+        // neither of our actions ran
+        assert_eq!(last_action(&mut player).await, json!(""));
+        assert_eq!(property(&mut player, "aid").await, json!(1));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(conf.parent().unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs mpv and MPV_TEST_MEDIA pointing at a local file"]
+    async fn real_mpv_playlist_list_jumps_between_entries() {
+        let media = media();
+        let (mut player, dir) = script_player("queue", &[&media, &media, &media], &[]).await;
+        assert_eq!(property(&mut player, "playlist-count").await, json!(3));
+        assert_eq!(property(&mut player, "playlist-pos").await, json!(0));
+        // the list opens on the current entry; choosing it changes nothing
+        open(&mut player, "select-playlist").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "playlist-pos").await, json!(0));
+        open(&mut player, "select-playlist").await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "DOWN").await;
+        press(&mut player, "ENTER").await;
+        assert_eq!(property(&mut player, "playlist-pos").await, json!(2));
+        assert_eq!(last_action(&mut player).await, json!("select-playlist"));
+        player.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // a single stream has nothing to list, and no list is left open
+        let (mut single, dir) = audio_player("queue1", &media).await;
+        open(&mut single, "select-playlist").await;
+        press(&mut single, "SPACE").await;
+        assert_eq!(property(&mut single, "pause").await, json!(true));
+        single.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -99,7 +99,9 @@ const PLAYER_UI_OSC_OPTS: [&str; 4] = [
 /// Subtitles: a list with a labelled "Off" instead of blind cycling.
 /// Menu: a short plain-language menu instead of mpv's raw lists of bindings,
 /// properties and options.
-const PLAYER_UI_OSC_SCRIPT_OPTS: [&str; 14] = [
+/// Nothing an on-screen button does may print a stream address: for an
+/// Xtream source it contains the account's user name and password.
+const PLAYER_UI_OSC_SCRIPT_OPTS: [&str; 21] = [
     "osc-audio_track_mbtn_left_command=script-binding open_tv_player/select-audio",
     "osc-audio_track_mbtn_mid_command=script-binding open_tv_player/select-audio",
     "osc-audio_track_mbtn_right_command=script-binding open_tv_player/select-audio",
@@ -117,6 +119,17 @@ const PLAYER_UI_OSC_SCRIPT_OPTS: [&str; 14] = [
     "osc-title_mbtn_left_command=script-binding open_tv_player/stream-details",
     "osc-title_mbtn_mid_command=",
     "osc-title_mbtn_right_command=",
+    // Playlist buttons: stock mpv prints the playlist, which is a list of
+    // stream URLs, on left and middle click. Left click now only steps;
+    // middle and right click list the entries by title.
+    "osc-playlist_prev_mbtn_left_command=playlist-prev",
+    "osc-playlist_prev_mbtn_mid_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    "osc-playlist_prev_mbtn_right_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    "osc-playlist_next_mbtn_left_command=playlist-next",
+    "osc-playlist_next_mbtn_mid_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    "osc-playlist_next_mbtn_right_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide",
+    // Volume: no audio-device list, where a wrong pick means silence.
+    "osc-volume_mbtn_right_command=",
 ];
 const ARG_SCRIPT: &str = "--script=";
 /// The file name is what mpv derives the script name `open_tv_player` from.
@@ -1263,6 +1276,48 @@ mod test_mpv {
             &args,
             "--script-opts-append=osc-title_mbtn_left_command=script-binding open_tv_player/stream-details"
         ));
+        for button in ["playlist_prev", "playlist_next"] {
+            for click in ["mid", "right"] {
+                let opt = format!(
+                    "--script-opts-append=osc-{button}_mbtn_{click}_command=script-binding open_tv_player/select-playlist; script-message-to osc osc-hide"
+                );
+                assert!(has(&args, &opt), "missing {button} {click}");
+            }
+        }
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-playlist_next_mbtn_left_command=playlist-next"
+        ));
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-playlist_prev_mbtn_left_command=playlist-prev"
+        ));
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-volume_mbtn_right_command="
+        ));
+        assert!(has(
+            &args,
+            "--script-opts-append=osc-title_mbtn_mid_command="
+        ));
+        // no button command and nothing in the script may print an address
+        for leak in [
+            "${path}",
+            "${filename}",
+            "stream-open-filename",
+            "${playlist}",
+            "show-text",
+        ] {
+            assert!(!args.iter().any(|a| a.contains(leak)), "{leak} in args");
+            assert!(!PLAYER_SCRIPT.contains(leak), "{leak} in script");
+        }
+        for property in [r#""path""#, r#""filename""#, "entry.filename"] {
+            assert!(!PLAYER_SCRIPT.contains(property), "script reads {property}");
+        }
+        // weak bindings, so the user's input.conf still wins
+        assert!(PLAYER_SCRIPT.contains(r#"mp.add_key_binding("MBTN_RIGHT", "picture-menu""#));
+        assert!(PLAYER_SCRIPT.contains(r#"mp.add_key_binding("SHARP", "next-audio-key""#));
+        assert!(!PLAYER_SCRIPT.contains("add_forced_key_binding(\"MBTN_RIGHT\""));
         // no on-screen button we manage leads to mpv's raw lists or stats pages
         assert!(
             !args
