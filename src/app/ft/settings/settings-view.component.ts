@@ -19,6 +19,7 @@ import { SettingsDataService } from "../data/settings-data.service";
 import { FocusService } from "../focus/focus.service";
 import { handlePageKey } from "../focus/page-keys";
 import { LivePrefsService } from "../data/live-prefs.service";
+import { DownloadsStore } from "../downloads/downloads.store";
 import { familyLabel, tidyCase } from "../ui/describe";
 import { useFtLook } from "../ft-look";
 import { ThemeChoice, ThemeService } from "../theme.service";
@@ -115,6 +116,7 @@ export class SettingsViewComponent {
   ];
 
   private livePrefs = inject(LivePrefsService);
+  private downloads = inject(DownloadsStore);
   /** What Live puts first, in a line. */
   protected readonly watchSummary = computed(() => {
     const p = this.livePrefs.preferences();
@@ -332,6 +334,8 @@ export class SettingsViewComponent {
     this.confirming.set(null);
     this.run(`src:${source.id}`, `"${source.name}" deleted`, `Could not delete "${source.name}"`, async () => {
       await this.data.deleteSource(source);
+      // Downloads from it lose their source without an event saying so.
+      this.downloads.reload();
       const left = await this.data.getSources();
       if (left.length === 0) {
         this.memory.AddingAdditionalSource.set(false);

@@ -96,6 +96,18 @@ export class ItemDetailsComponent {
   protected readonly seasons = signal<Load<Item[]>>({ status: "loading" });
   protected readonly seasonId = signal<number | null>(null);
   protected readonly episodes = signal<Load<Item[]>>({ status: "loading" });
+  /**
+   * The number of the selected season, read from its name ("Season 2"):
+   * the season row does not carry its number. Used to find an episode's
+   * download when it is not linked to the episode's row.
+   */
+  protected readonly seasonNumber = computed(() => {
+    const seasons = this.seasons();
+    if (seasons.status !== "ready") return null;
+    const name = seasons.value.find((season) => season.id === this.seasonId())?.name ?? "";
+    const number = /(\d+)/.exec(name)?.[1];
+    return number != null ? Number(number) : null;
+  });
   protected readonly firstEpisode = computed(() => {
     const episodes = this.episodes();
     return episodes.status === "ready" ? episodes.value[0] : undefined;

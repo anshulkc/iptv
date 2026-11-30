@@ -1,8 +1,6 @@
 import { NgTemplateOutlet } from "@angular/common";
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from "@angular/core";
 import { Router } from "@angular/router";
-import { ErrorService } from "../../error.service";
-import { CatalogService } from "../data/catalog.service";
 import { FocusService } from "../focus/focus.service";
 import { PlayerService } from "../player/player.service";
 import { GroupComponent } from "../ui/basics";
@@ -24,15 +22,12 @@ import { DownloadsStore } from "./downloads.store";
 export class DownloadsPageComponent {
   protected store = inject(DownloadsStore);
   private router = inject(Router);
-  private catalog = inject(CatalogService);
   private player = inject(PlayerService);
-  private error = inject(ErrorService);
   private focus = inject(FocusService);
 
   /** The finished download whose deletion is being confirmed, and whether its file goes too. */
   protected readonly confirming = signal<number | null>(null);
   protected readonly alsoFile = signal(true);
-  protected readonly starting = signal<number | null>(null);
 
   protected readonly empty = computed(() => this.store.loaded() && this.store.all().length === 0);
   /** "12 GB used · 180 GB free". */
@@ -99,25 +94,14 @@ export class DownloadsPageComponent {
     requestAnimationFrame(() => this.focus.focus(this.focus.byKey("bk")));
   }
 
-  /**
-   * Plays through the catalogue entry, which the backend answers from the
-   * local file. A download whose entry has left the catalogue cannot be
-   * started from here yet.
-   */
-  protected async play(download: Download) {
-    if (download.channel_id == null || this.starting() != null) return;
-    this.starting.set(download.id);
-    try {
-      const variants = await this.catalog.variants({ id: download.channel_id });
-      const item = variants.find((variant) => variant.id === download.channel_id) ?? variants[0];
-      if (!item) throw new Error("This title is no longer in the catalogue.");
-      this.starting.set(null);
-      await this.player.play(item, download.kind === 3 ? episodeCode(download) : undefined, download.kind === 3 ? download.series_title : undefined);
-    } catch (e) {
-      this.starting.set(null);
-      this.error.handleError(e, `Could not play "${download.title}"`);
-    }
+  /** Plays the saved file; no connection or catalogue entry is needed. */
+  protected play(download: Download) {
+    const episode = download.kind === 3;
+    this.player.playDownload(download, episode ? episodeCode(download) : undefined, episode ? download.series_title : undefined);
   }
+
+  /** The source it came from was deleted: nothing that needs the source is offered. */
+  protected orphan = (download: Download) => download.source_id < 0;
 
   protected up() {
     this.router.navigateByUrl("/");

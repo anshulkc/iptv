@@ -82,9 +82,38 @@ export class DownloadsStore {
     }
   }
 
-  /** The download of a catalogue item, if it has one. */
-  of(item: Pick<Channel, "id"> | undefined | null): Download | undefined {
-    return item?.id != null ? this.byChannel().get(item.id) : undefined;
+  /**
+   * The download of a catalogue item, if it has one.
+   *
+   * An episode's catalogue row is replaced whenever its series is fetched
+   * again, so most episode downloads carry no channel_id: those are found
+   * by series, season and episode number instead.
+   *
+   * @param season the number of the season the episode is listed under, when known
+   */
+  of(item: Pick<Channel, "id" | "series_id" | "episode_num" | "name"> | undefined | null, season?: number | null): Download | undefined {
+    if (!item) return undefined;
+    const linked = item.id != null ? this.byChannel().get(item.id) : undefined;
+    if (linked || item.series_id == null || item.episode_num == null) return linked;
+    return this.all().find(
+      (download) =>
+        download.kind === 3 &&
+        download.series_id === item.series_id &&
+        download.episode_num === item.episode_num &&
+        (season != null && download.season_number != null ? download.season_number === season : download.title === item.name),
+    );
+  }
+
+  /** Asks for the whole list again: after a source was deleted, its rows change without an event. */
+  async reload() {
+    if (!this.loaded()) return;
+    try {
+      const list = await invoke<Download[]>("list_downloads");
+      this.byId.set(new Map((list ?? []).map((download) => [download.id, download])));
+      this.refreshSummary();
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   /** Something is being fetched or waiting, or finished within the last day. */
@@ -98,7 +127,7 @@ export class DownloadsStore {
    * the settings say so; otherwise the downloads folder is used.
    */
   async enqueue(item: Channel): Promise<void> {
-    if (item.id == null || this.of(item)) return;
+    if (item.id == null) return;
     let path: string | null = null;
     if (this.memory.IsContainer || this.memory.AlwaysAskSave) {
       const chosen = await save({

@@ -73,6 +73,23 @@ export class PlayerService {
     return this.play(channel, undefined, undefined, path);
   }
 
+  /**
+   * Plays a finished download from its file. It is stopped like a stream,
+   * under its catalogue id, or the download's id negated when it has none.
+   */
+  async playDownload(download: { id: number; channel_id?: number; source_id: number; title: string }, detail?: string, title?: string): Promise<void> {
+    const channel: Channel = { id: download.channel_id ?? -download.id, source_id: download.source_id, name: download.title };
+    const entry: NowPlaying = { channel, detail, title };
+    this.current.set(entry);
+    try {
+      await invoke("play_download", { id: download.id });
+    } catch (e) {
+      this.error.handleError(e, `Could not play "${download.title}"`);
+    } finally {
+      if (this.current() === entry) this.current.set(null);
+    }
+  }
+
   async stop(): Promise<void> {
     const playing = this.current();
     if (!playing) return;

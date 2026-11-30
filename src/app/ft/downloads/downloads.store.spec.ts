@@ -48,6 +48,17 @@ describe("DownloadsStore", () => {
     expect(store.worthShowing()).toBeTrue();
   });
 
+  it("finds an episode's download by series, season and episode when it has no catalogue id", () => {
+    store.apply(d({ id: 7, kind: 3, title: "The Long Way", series_id: 1218, season_number: 2, episode_num: 3, state: "done" }));
+    const episode = { id: 555, series_id: 1218, episode_num: 3, name: "S02 E03" };
+    expect(store.of(episode, 2)?.id).toBe(7);
+    expect(store.of(episode, 1)).toBeUndefined();
+    // Without a season number, only the same title counts.
+    expect(store.of(episode)).toBeUndefined();
+    expect(store.of({ ...episode, name: "The Long Way" })?.id).toBe(7);
+    expect(store.of({ id: 556, series_id: 1218, episode_num: 4, name: "x" }, 2)).toBeUndefined();
+  });
+
   it("counts the newest download of an item downloaded twice", () => {
     store.apply(d({ id: 1, channel_id: 9, state: "missing", created_at: 10 }));
     store.apply(d({ id: 2, channel_id: 9, state: "done", created_at: 20 }));
