@@ -5,13 +5,8 @@ import { DetailsService } from "../details/details.service";
 import { FocusService } from "../focus/focus.service";
 import { Item } from "../models";
 import { messageOf } from "./custom-panel";
-import { RestreamService, restreamAddress } from "./restream.service";
-
-interface Address {
-  host: string;
-  label: string;
-  url: string;
-}
+import { RestreamAddress, restreamAddresses } from "./restream-addresses";
+import { RestreamService } from "./restream.service";
 
 /**
  * Re-streaming a live channel, expanded under its line: start and stop, the
@@ -73,8 +68,8 @@ interface Address {
             }
           </p>
           <div class="ft-opts ft-opts-col" role="radiogroup" aria-label="Address to share">
-            @for (address of addresses(); track address.host) {
-              <button type="button" role="radio" data-f [attr.data-k]="'rs-a-' + address.host" class="ft-pick" [attr.aria-checked]="address.host === chosen()" (click)="chosenHost.set(address.host)">
+            @for (address of addresses(); track address.url) {
+              <button type="button" role="radio" data-f [attr.data-k]="'rs-a-' + $index" class="ft-pick" [attr.aria-checked]="address.url === chosen()" (click)="chosenUrl.set(address.url)">
                 <u></u>
                 <span class="ft-rs-url">{{ address.url }}</span>
                 <small>{{ address.label }}</small>
@@ -126,27 +121,17 @@ export class RestreamPanelComponent {
   readonly opened = input.required<Item>();
   readonly lineKey = input.required<string>();
 
-  protected readonly chosenHost = signal<string | null>(null);
   protected readonly port = computed(() => this.service.network()?.port ?? 3000);
   /** Something else is being re-streamed. */
   protected readonly other = computed(() => {
     const busy = this.service.phase() !== "idle" && this.service.phase() !== "failed";
     return busy && this.service.channel()?.id !== this.opened().id;
   });
-  protected readonly addresses = computed<Address[]>(() => {
-    const network = this.service.network();
-    if (!network) return [];
-    const wan = network.wan_ip as unknown as string | string[];
-    const wans = (Array.isArray(wan) ? wan : [wan]).filter((host) => !!host);
-    return [
-      ...network.local_ips.map((host) => ({ host, label: "on your network", url: restreamAddress(host, network.port) })),
-      ...wans.map((host) => ({ host, label: "from the internet", url: restreamAddress(host, network.port) })),
-    ];
-  });
+  protected readonly addresses = computed<RestreamAddress[]>(() => restreamAddresses(this.service.network()));
+  protected readonly chosenUrl = signal<string | null>(null);
   protected readonly chosen = computed(() => {
     const addresses = this.addresses();
-    const host = this.chosenHost();
-    return addresses.find((a) => a.host === host)?.host ?? addresses[0]?.host ?? null;
+    return addresses.find((a) => a.url === this.chosenUrl())?.url ?? addresses[0]?.url ?? null;
   });
 
   constructor() {
@@ -172,7 +157,7 @@ export class RestreamPanelComponent {
   }
 
   protected async copy() {
-    const url = this.addresses().find((a) => a.host === this.chosen())?.url;
+    const url = this.chosen();
     if (!url) return;
     try {
       await writeText(url);
@@ -183,7 +168,7 @@ export class RestreamPanelComponent {
   }
 
   protected share() {
-    const url = this.addresses().find((a) => a.host === this.chosen())?.url;
+    const url = this.chosen();
     if (url) this.service.share(this.opened(), url);
   }
 

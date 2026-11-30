@@ -9,11 +9,6 @@ import { messageOf } from "./custom-panel";
 
 export type RestreamPhase = "idle" | "starting" | "running" | "stopping" | "failed";
 
-/** The address another device opens, for one of this computer's addresses. */
-export function restreamAddress(host: string, port: number): string {
-  return `http://${host.includes(":") ? `[${host}]` : host}:${port}/stream.m3u8`;
-}
-
 /**
  * The re-stream, which is one at a time for the whole app. `start_restream`
  * does not return until the stream has ended; `restream_started` says when it
