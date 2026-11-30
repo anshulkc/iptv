@@ -7,6 +7,7 @@ import { DownloadsService } from "../data/downloads.service";
 import { DetailsService } from "../details/details.service";
 import { FocusService } from "../focus/focus.service";
 import { Item } from "../models";
+import { RemindersService } from "../more/reminders.service";
 import { PlayerService } from "../player/player.service";
 import { NoticeComponent } from "../ui/basics";
 
@@ -49,6 +50,8 @@ export class GuidePanelComponent {
   private focus = inject(FocusService);
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   private guard = new LatestGuard();
+  /** "Remind me" on programmes that have not started. */
+  protected reminders = inject(RemindersService).refreshed();
 
   /** The channel whose line was expanded. */
   readonly opened = input.required<Item>();

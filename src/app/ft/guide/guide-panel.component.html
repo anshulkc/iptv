@@ -36,6 +36,11 @@
                 }
               </span>
             }
+            @if (reminders.offered(programme)) {
+              <span class="ft-pg-acts">
+                <button type="button" data-f [attr.data-k]="'gr' + programme.epg_id" class="ft-act" [class.ft-act-pri]="reminders.isOn(programme)" [attr.aria-pressed]="reminders.isOn(programme)" [attr.aria-busy]="reminders.busy() === programme.epg_id" (click)="reminders.toggle(programme, opened().name ?? '')">{{ reminders.isOn(programme) ? "Reminder on" : "Remind me" }}</button>
+              </span>
+            }
             @if (programme.now_playing && programme.description) {
               <p class="ft-pg-about">{{ programme.description }}</p>
             }
