@@ -4,6 +4,7 @@ import { ActionMenuService } from "../actions/action-menu.service";
 import { ActivationService } from "../activation.service";
 import { DetailsService } from "../details/details.service";
 import { ItemDetailsComponent } from "../details/item-details.component";
+import { CustomPanelComponent } from "../custom/custom-panel.component";
 import { GuidePanelComponent } from "../guide/guide-panel.component";
 import { LibraryService } from "../data/library.service";
 import { CatalogService } from "../data/catalog.service";
@@ -84,7 +85,7 @@ export class ThumbComponent {
 @Component({
   selector: "ft-line",
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ThumbComponent, HlComponent, ItemDetailsComponent, GuidePanelComponent],
+  imports: [ThumbComponent, HlComponent, ItemDetailsComponent, GuidePanelComponent, CustomPanelComponent],
   template: `
     <button
       type="button"
@@ -128,6 +129,9 @@ export class ThumbComponent {
         }
         @case ("guide") {
           <ft-guide-panel [opened]="open.item" [lineKey]="key()" />
+        }
+        @default {
+          <ft-custom-panel [panel]="$any(open.panel)" [opened]="open.item" [lineKey]="key()" />
         }
       }
     }

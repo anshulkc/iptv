@@ -899,9 +899,11 @@ html.ft body[data-kbd] input[data-f]:focus {
 
   .ft-set-ctl {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.8rem;
+    justify-content: flex-end;
+    gap: 0.3rem 0.8rem;
   }
 
   .ft-set-block {
@@ -1734,6 +1736,21 @@ html.ft body[data-kbd] input[data-f]:focus {
 
   .ft-raw {
     font-size: 0.68rem;
+  }
+
+  /* A sentence inside a panel keeps a readable measure. */
+  .ft-ex .ft-fix {
+    max-width: 32rem;
+    line-height: 1.4;
+  }
+
+  /* A choice drawn with a radio mark needs no underline as well. */
+  .ft-pick:has(u)[aria-checked="true"] {
+    box-shadow: none;
+  }
+
+  .ft-opts-col .ft-pick:has(u)[aria-checked="true"] {
+    box-shadow: inset 0 -1px 0 var(--ft-rule);
   }
 
   /* The preview pane: a full-height column with a hairline at its left. */

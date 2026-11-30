@@ -98,7 +98,10 @@
                     @if (source.source_type !== SourceType.Custom) {
                       <div>
                         <label class="ft-lbl" [for]="'max' + source.id">Streams at the same time</label>
-                        <input class="ft-field ft-field-short" data-f [attr.data-k]="'max' + source.id" [id]="'max' + source.id" type="number" min="1" step="1" [value]="d.max_streams ?? 1" (input)="patchDraft({ max_streams: $any($event.target).valueAsNumber })" />
+                        <input class="ft-field ft-field-short" data-f [attr.data-k]="'max' + source.id" [id]="'max' + source.id" type="number" min="1" max="255" step="1" inputmode="numeric" [value]="d.max_streams ?? 1" (input)="patchDraft({ max_streams: $any($event.target).valueAsNumber })" [attr.aria-invalid]="streamsError() ? true : null" [attr.aria-describedby]="streamsError() ? 'maxerr' + source.id : null" />
+                        @if (streamsError(); as message) {
+                          <p class="ft-err" [id]="'maxerr' + source.id">{{ message }}</p>
+                        }
                         <p class="ft-help">When the limit is reached, opening another stream closes the oldest one.</p>
                       </div>
                     }
@@ -109,7 +112,7 @@
                       </label>
                     }
                     <div class="ft-acts ft-acts-end">
-                      <button type="submit" data-f [attr.data-k]="'save' + source.id" class="ft-act ft-act-pri" [disabled]="!!busy()">Save</button>
+                      <button type="submit" data-f [attr.data-k]="'save' + source.id" class="ft-act ft-act-pri" [disabled]="!!busy() || !!streamsError()">Save</button>
                       <button type="button" data-f [attr.data-k]="'cancel' + source.id" class="ft-act" (click)="draft.set(null)">Cancel</button>
                     </div>
                   </form>
@@ -130,10 +133,12 @@
                       <button type="button" data-f [attr.data-k]="'res' + source.id" class="ft-act" [disabled]="!!busy()" (click)="restoreFavorites(source)">Restore favourites</button>
                     } @else {
                       <button type="button" data-f [attr.data-k]="'exp' + source.id" class="ft-act" [disabled]="!!busy()" (click)="exportSource(source)">Export list</button>
-                      <button type="button" data-f [attr.data-k]="'old' + source.id" class="ft-act" (click)="openOldTools()">Add or import channels (classic screen)</button>
                     }
                     <button type="button" data-f [attr.data-k]="'del' + source.id" class="ft-act ft-act-warn" [disabled]="!!busy()" (click)="confirming.set(source.id!)">Delete</button>
                   </div>
+                  @if (source.source_type === SourceType.Custom) {
+                    <ft-custom-source-tools [source]="source" />
+                  }
                 }
               </article>
             }
@@ -210,7 +215,7 @@
 
         @case ("advanced") {
           <ft-group label="Advanced">
-            <ft-setting label="Classic interface" labelId="l-classic" help="The earlier screens. Re-streaming, editing custom channels and categories, and acting on many items at once are still done there.">
+            <ft-setting label="Classic interface" labelId="l-classic" help="The previous interface, kept as a fallback. Everything it did can now be done here.">
               <button type="button" data-f data-k="classic" class="ft-act" aria-describedby="l-classic" (click)="openClassic()">Open</button>
             </ft-setting>
             <ft-setting label="Always ask where to save" labelId="l-ask" help="Opens the file dialog for every download and recording, instead of using the recording folder.">
@@ -221,8 +226,11 @@
             </ft-setting>
             <ft-setting label="Delete everything" labelId="l-reset" help="Removes all sources, favourites, history and settings. Use it only if an update did not fix a problem.">
               @if (confirming() === "everything") {
-                <button type="button" data-f data-k="resetyes" class="ft-act ft-act-warn" [disabled]="!!busy()" (click)="deleteEverything()">Delete it all</button>
+                <span class="ft-ask">Fred TV will close when it is done. Open it again to start fresh.</span>
+                <button type="button" data-f data-k="resetyes" class="ft-act ft-act-warn" [disabled]="!!busy()" (click)="deleteEverything()">Delete it all and close</button>
                 <button type="button" data-f data-k="resetno" class="ft-act" (click)="confirming.set(null)">Cancel</button>
+              } @else if (closing()) {
+                <span class="ft-ask" role="status">Deleting. Fred TV is closing…</span>
               } @else {
                 <button type="button" data-f data-k="reset" class="ft-act ft-act-warn" aria-describedby="l-reset" [disabled]="!!busy()" (click)="confirming.set('everything')">Delete everything…</button>
               }

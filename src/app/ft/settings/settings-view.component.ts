@@ -13,6 +13,8 @@ import { TimeAgoPipe } from "../../pipes/time-ago.pipe";
 import { TimeUntilPipe } from "../../pipes/time-until.pipe";
 import { ToastService } from "../../toast/toast.service";
 import { sanitizeFileName } from "../../utils";
+import { CustomSourceToolsComponent } from "../custom/custom-source-tools.component";
+import { CustomToolsService } from "../custom/custom-tools.service";
 import { SettingsDataService } from "../data/settings-data.service";
 import { FocusService } from "../focus/focus.service";
 import { handlePageKey } from "../focus/page-keys";
@@ -86,6 +88,7 @@ const DEFAULTS: Settings = {
     HlmSwitchImports,
     TimeAgoPipe,
     TimeUntilPipe,
+    CustomSourceToolsComponent,
   ],
   templateUrl: "./settings-view.component.html",
   host: {
@@ -102,6 +105,7 @@ export class SettingsViewComponent {
   private toast = inject(ToastService);
   private focus = inject(FocusService);
   private memory = inject(MemoryService);
+  private customTools = inject(CustomToolsService);
 
   protected readonly theme = inject(ThemeService);
   protected readonly themes: { id: ThemeChoice; label: string }[] = [
@@ -136,6 +140,8 @@ export class SettingsViewComponent {
   /** What a Delete button is asking to confirm: a source id or "everything". */
   protected readonly confirming = signal<number | "everything" | null>(null);
   protected readonly savedFlash = signal(false);
+  /** Everything is being deleted; the app is about to close. */
+  protected readonly closing = signal(false);
   private savedTimer?: ReturnType<typeof setTimeout>;
   private saveQueue: Promise<void> = Promise.resolve();
 
@@ -297,9 +303,17 @@ export class SettingsViewComponent {
     }
   }
 
+  /** The backend keeps the stream limit in one byte: a whole number from 1 to 255. */
+  protected readonly streamsError = computed(() => {
+    const draft = this.draft();
+    if (!draft || draft.source_type === SourceType.Custom) return "";
+    const value = draft.max_streams ?? 1;
+    return Number.isInteger(value) && value >= 1 && value <= 255 ? "" : "Enter a whole number from 1 to 255.";
+  });
+
   protected async saveDraft() {
     const draft = this.draft();
-    if (!draft) return;
+    if (!draft || this.streamsError()) return;
     const source: Source = {
       ...draft,
       url: draft.url?.trim(),
@@ -354,18 +368,14 @@ export class SettingsViewComponent {
     this.confirming.set(null);
     if (this.busy()) return;
     this.busy.set("reset");
-    try {
-      await this.data.deleteEverything();
-      this.memory.AddingAdditionalSource.set(false);
-      this.router.navigateByUrl("/setup");
-    } catch (e) {
+    this.closing.set(true);
+    // The backend deletes the data and then exits the app, so this call
+    // never answers on success: only a failure comes back.
+    this.data.deleteEverything().catch((e) => {
+      this.closing.set(false);
+      this.busy.set(null);
       this.error.handleError(e, "Could not delete the data");
-    }
-    this.busy.set(null);
-  }
-
-  protected openOldTools() {
-    this.router.navigateByUrl("/legacy/settings");
+    });
   }
 
   protected openWatch() {
@@ -389,6 +399,7 @@ export class SettingsViewComponent {
 
   /** Escape: cancel what is open, then from the panel to its tab, then leave. */
   protected back() {
+    if (this.customTools.dismiss()) return;
     if (this.confirming() !== null) {
       this.confirming.set(null);
       return;

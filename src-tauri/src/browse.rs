@@ -642,8 +642,11 @@ pub struct BrowseRequest {
     /// Only rows matching this text, ordered by relevance.
     #[serde(default)]
     pub query: Option<String>,
-    /// 0 name A-Z, 1 name Z-A, 2 provider order (default). Ignored by the
-    /// history view (most recent first); breaks ties when `query` is set.
+    /// 0 name A-Z, 1 name Z-A, 2 provider order (default), 3 title A-Z, 4
+    /// title Z-A. Name is the stored name with its `EN - ` prefix; title is
+    /// what `Item.title` shows, without a leading article, numbers first,
+    /// then year. Ignored by the history view (most recent first); breaks
+    /// ties when `query` is set.
     #[serde(default = "default_sort")]
     pub sort: u8,
     /// Rows to skip (default 0).
@@ -666,6 +669,10 @@ pub struct BrowseRequest {
     /// Also return `facets` for filter chips (extra queries; off by default).
     #[serde(default)]
     pub include_facets: bool,
+    /// Also return `letter_offsets` for an A to Z jump control (one extra
+    /// query; off by default). Only name-sorted listings have them.
+    #[serde(default)]
+    pub include_letter_offsets: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -683,6 +690,35 @@ pub struct BrowsePage {
     /// `prefixes`, `quality` and `event_states` filters) can be narrowed by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facets: Option<Facets>,
+    /// With `include_letter_offsets`, for a listing sorted by name: where
+    /// each initial first appears, in list order. Absent when the listing is
+    /// not sorted by name (provider order, history, or text matches).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_offsets: Option<Vec<LetterOffset>>,
+}
+
+/// Where an initial first appears in a name-sorted listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LetterOffset {
+    /// The initial of the sort key, upper-cased with accents folded (`É` ->
+    /// `E`), and `#` for digits, symbols and spaces. For the title sorts the
+    /// key is the title without a leading article (`The Matrix` is under
+    /// M); for the name sorts it is the stored name as it is, with its
+    /// `EN - ` style prefix and no article skipped.
+    pub letter: String,
+    /// Offset of the first item with that initial, for `browse` with the
+    /// same filters, collapse setting and sort direction.
+    pub offset: u64,
+}
+
+/// The jump-control letter for the first character of a name.
+fn initial_letter(first: Option<&str>) -> String {
+    search_text::fold(first.unwrap_or_default())
+        .chars()
+        .next()
+        .filter(|c| c.is_alphabetic())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "#".to_string())
 }
 
 /// The pieces of one listing statement.
@@ -700,6 +736,9 @@ struct Listing {
     collapse: Option<Collapse>,
     /// The query as typed, when typo correction changed it.
     corrected_from: Option<String>,
+    /// When the listing is in name or title order: the column its initials
+    /// come from, and whether it is descending.
+    letters: Option<(&'static str, bool)>,
 }
 
 /// Which form of a title stands for it when a listing is collapsed at query
@@ -754,7 +793,12 @@ impl Listing {
         } else if self.covering {
             // The inner query only reads the index; `c.` qualifies the same
             // ORDER BY for the handful of rows that are returned.
-            let outer_order = self.order.replace("name", "c.name").replace("id", "c.id");
+            let outer_order = self
+                .order
+                .split(", ")
+                .map(|term| format!("c.{term}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 r#"
             SELECT c.* FROM (
@@ -794,6 +838,54 @@ impl Listing {
         Ok(items)
     }
 
+    /// For a name-sorted listing: the offset of the first item of each
+    /// initial, in list order. One grouped pass over the same rows the
+    /// listing pages through (index-only for a whole media type).
+    ///
+    /// Names are sorted as stored, byte by byte, so the first characters
+    /// come out in sort order; several of them can fold to one letter (`E`,
+    /// `e`, `É`), and the letter then points at whichever comes first.
+    fn letter_offsets(&self, conn: &Connection) -> Result<Option<Vec<LetterOffset>>> {
+        let Some((column, descending)) = self.letters else {
+            return Ok(None);
+        };
+        let statement = match self.collapse {
+            None => format!(
+                "SELECT substr({column}, 1, 1) AS initial, COUNT(*) FROM channels {} WHERE {} GROUP BY initial ORDER BY initial",
+                self.index_hint,
+                self.where_sql()
+            ),
+            // Folded at query time: count the rows that stand for a title.
+            Some(Collapse::FirstById) => format!(
+                "SELECT substr({column}, 1, 1) AS initial, COUNT(*) FROM channels
+                 WHERE id IN (SELECT MIN(id) FROM channels {} WHERE {} GROUP BY {VARIANT_PARTITION})
+                 GROUP BY initial ORDER BY initial",
+                self.index_hint,
+                self.where_sql()
+            ),
+            Some(Collapse::FirstInOrder) => return Ok(None),
+        };
+        let mut initials = conn
+            .prepare_cached(&statement)?
+            .query_map(params_from_iter(self.values.iter()), |row| {
+                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, u64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if descending {
+            initials.reverse();
+        }
+        let mut offsets: Vec<LetterOffset> = Vec::new();
+        let mut offset = 0;
+        for (initial, count) in initials {
+            let letter = initial_letter(initial.as_deref());
+            if !offsets.iter().any(|known| known.letter == letter) {
+                offsets.push(LetterOffset { letter, offset });
+            }
+            offset += count;
+        }
+        Ok(Some(offsets))
+    }
+
     fn total(&self, conn: &Connection) -> Result<u64> {
         let statement = if self.collapse.is_some() {
             format!(
@@ -831,15 +923,22 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
     {
         bail!("Invalid media types {:?}", request.media_types);
     }
-    let descending = request.sort == sort_type::ALPHABETICAL_DESC;
+    let descending = matches!(
+        request.sort,
+        sort_type::ALPHABETICAL_DESC | sort_type::TITLE_DESC
+    );
     let direction = if descending { "DESC" } else { "ASC" };
-    let by_name = request.sort != sort_type::PROVIDER;
+    let by_title = matches!(request.sort, sort_type::TITLE_ASC | sort_type::TITLE_DESC);
+    let by_name = !by_title && request.sort != sort_type::PROVIDER;
 
     let mut listing = Listing {
         index_hint: "",
         conditions: Vec::new(),
         values: Vec::new(),
-        order: if by_name {
+        order: if by_title {
+            // Same title: by year, then id, so paging is stable.
+            format!("sort_title {direction}, year {direction}, id {direction}")
+        } else if by_name {
             format!("name {direction}, id {direction}")
         } else {
             "id ASC".to_string()
@@ -848,6 +947,11 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
         covering: false,
         collapse: None,
         corrected_from: None,
+        letters: if by_title {
+            Some(("sort_title", descending))
+        } else {
+            by_name.then_some(("name", descending))
+        },
     };
     let collapse = request.collapse_variants && request.view == view_type::ALL;
     // The index hints are needed because the statistics left by an import
@@ -872,7 +976,13 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
                     // out, so fold what is left at query time.
                     listing.collapse = Some(Collapse::FirstById);
                 }
-                listing.index_hint = if by_name {
+                listing.index_hint = if !request.filters.prefixes.is_empty() && !by_name {
+                    // Narrowed to prefixes: the index that leads with them
+                    // (it has no `name`, so name order keeps its own index).
+                    "INDEXED BY index_channels_browse_prefix"
+                } else if by_title {
+                    "INDEXED BY index_channels_browse_title"
+                } else if by_name {
                     "INDEXED BY index_channels_browse_name"
                 } else {
                     "INDEXED BY index_channels_browse_id"
@@ -891,6 +1001,7 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
                 .conditions
                 .push("last_watched IS NOT NULL AND url IS NOT NULL AND hidden = 0".to_string());
             listing.order = "last_watched DESC, id DESC".to_string();
+            listing.letters = None;
         }
         other => bail!("Invalid view {other}"),
     }
@@ -924,9 +1035,14 @@ fn listing(conn: &mut Connection, request: &BrowseRequest) -> Result<Listing> {
             .conditions
             .push(format!("({})", matcher.where_sql()));
         listing.values.extend(matcher.where_values());
+        // Text matches are not offered a letter jump: ranked ones are not in
+        // name order, and the literal fallback is a degraded mode.
+        listing.letters = None;
         if let Some(rank) = matcher.rank_order_sql() {
             // Relevance first; the requested sort only breaks ties.
-            listing.order = if by_name {
+            listing.order = if by_title {
+                format!("{rank}, sort_title {direction}, id ASC")
+            } else if by_name {
                 format!("{rank}, name {direction}, id ASC")
             } else {
                 format!("{rank}, id ASC")
@@ -966,6 +1082,7 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
             corrected_from: None,
             items: Vec::new(),
             facets: None,
+            letter_offsets: None,
         });
     }
     let mut conn = sql::get_conn()?;
@@ -990,12 +1107,17 @@ pub fn browse(request: BrowseRequest) -> Result<BrowsePage> {
         }
         false => None,
     };
+    let letter_offsets = match request.include_letter_offsets {
+        true => listing.letter_offsets(&conn)?,
+        false => None,
+    };
     Ok(BrowsePage {
         total,
         offset: request.offset,
         corrected_from: listing.corrected_from,
         items,
         facets,
+        letter_offsets,
     })
 }
 
@@ -1287,8 +1409,13 @@ pub struct EventsPage {
     pub total: u64,
     pub offset: u64,
     pub items: Vec<Item>,
-    /// Every slot family in the listing before the `family` filter, busiest
-    /// first. Counts follow `collapse_variants` (events or feeds).
+    /// Every slot family in the listing before the `family` filter. Counts
+    /// follow `collapse_variants` (events or feeds). Order: with
+    /// `personalise`, followed families first, then families carrying an
+    /// event of a followed or watched team, then families learned from the
+    /// history, then the rest; inside each group (and for everything when
+    /// `personalise` is off or nothing is followed or learned) most live
+    /// events first, then most upcoming, then by name.
     pub families: Vec<EventFamily>,
 }
 
@@ -1372,6 +1499,8 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
     let only_prefixes = (request.only_preferred && !prefs.preferred_prefixes().is_empty())
         .then(|| prefs.preferred_prefixes());
     let mut candidates: Vec<Candidate> = Vec::new();
+    // Families carrying an event of a followed or watched team (any feed).
+    let mut team_families: std::collections::HashSet<String> = std::collections::HashSet::new();
     {
         let mut stmt = conn.prepare_cached(&statement)?;
         let mut rows = stmt.query(params_from_iter(values))?;
@@ -1399,6 +1528,9 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
                 .map(|team| search_text::fold(team))
                 .collect();
             teams.sort();
+            if request.personalise && !family.is_empty() && prefs.names_a_team(&folded_title) {
+                team_families.insert(family.clone());
+            }
             candidates.push(Candidate {
                 id: row.get(0)?,
                 key: row.get(2)?,
@@ -1511,17 +1643,28 @@ pub fn list_events(request: EventsRequest) -> Result<EventsPage> {
             families[at].upcoming += 1;
         }
     }
-    families.sort_by(|a, b| {
+    // Personal order of the chips: followed families, then families with
+    // an event of a followed or watched team, then families learned from
+    // the history, then the rest; inside each, most live events first, then
+    // most upcoming, then by name. With `personalise` off, or with nothing
+    // followed or learned, every family is "the rest": busiest first.
+    let closeness = |family: &EventFamily| -> u8 {
+        if !request.personalise {
+            return 0;
+        }
+        match prefs.family_affinity(&family.name) {
+            2 => 3,
+            _ if team_families.contains(&family.name) => 2,
+            affinity => affinity,
+        }
+    };
+    families.sort_by_key(|family| {
         (
-            std::cmp::Reverse(a.live),
-            std::cmp::Reverse(a.upcoming),
-            &a.name,
+            std::cmp::Reverse(closeness(family)),
+            std::cmp::Reverse(family.live),
+            std::cmp::Reverse(family.upcoming),
+            family.name.clone(),
         )
-            .cmp(&(
-                std::cmp::Reverse(b.live),
-                std::cmp::Reverse(b.upcoming),
-                &b.name,
-            ))
     });
     page.families = families;
     if let Some(family) = request.family.as_deref() {
@@ -2083,6 +2226,7 @@ mod test_browse {
             collapse_variants: false,
             filters: ItemFilters::default(),
             include_facets: false,
+            include_letter_offsets: false,
         }
     }
 
@@ -4512,6 +4656,25 @@ mod test_browse {
             ])
         );
         assert_eq!(proxied.total, plain.total);
+        // Nothing followed or learned: the chips are busiest first even
+        // with personalisation on.
+        assert_eq!(
+            proxied
+                .families
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "ESPN+",
+                "DAZN PPV",
+                "NBA GAME",
+                "PEACOCK",
+                "TSN+",
+                "PDC DARTS",
+                "UFC"
+            ]
+        );
+        assert_eq!(proxied.families, plain.families);
         let json = serde_json::to_value(&proxied.items[0]).unwrap();
         assert_eq!(json["reason"], "big_event");
         assert!(json.get("reason_name").is_none());
@@ -4575,12 +4738,54 @@ mod test_browse {
             (Some("team"), Some("Knicks"))
         );
 
+        // The chips follow the same preferences: UFC is followed, ESPN+
+        // carries the followed team's game, PDC DARTS is learned from the
+        // history; the rest by live count, then upcoming, then name.
+        let chips = |page: &EventsPage| -> Vec<String> {
+            page.families
+                .iter()
+                .map(|f| format!("{} {}/{}", f.name, f.live, f.upcoming))
+                .collect()
+        };
+        assert_eq!(
+            chips(&page),
+            vec![
+                "UFC 0/1",
+                "ESPN+ 1/1",
+                "PDC DARTS 0/1",
+                "DAZN PPV 1/0",
+                "NBA GAME 1/0",
+                "PEACOCK 1/0",
+                "TSN+ 1/0",
+            ]
+        );
+        // Narrowing to one family does not reorder the chips.
+        let narrowed = list_events(EventsRequest {
+            family: Some("ESPN+".to_string()),
+            ..events_request(source_id)
+        })
+        .unwrap();
+        assert_eq!(chips(&narrowed), chips(&page));
+
         // Personalisation off: back to proxy + time.
         let off = list_events(EventsRequest {
             personalise: false,
             ..events_request(source_id)
         })
         .unwrap();
+        // ... and the chips are simply busiest first.
+        assert_eq!(
+            chips(&off),
+            vec![
+                "ESPN+ 1/1",
+                "DAZN PPV 1/0",
+                "NBA GAME 1/0",
+                "PEACOCK 1/0",
+                "TSN+ 1/0",
+                "PDC DARTS 0/1",
+                "UFC 0/1",
+            ]
+        );
         assert_eq!(off.items[0].event.as_ref().unwrap().slot, "NBA GAME 09");
         assert_eq!(off.items[0].reason, Some(ReasonKind::BigEvent));
         // Only the preferred country.
@@ -5128,6 +5333,825 @@ mod test_browse {
                     .take(8)
                     .map(|t| format!("{} {}/{}", t.name, t.upcoming, t.channels))
                     .collect::<Vec<_>>(),
+            );
+        }
+    }
+
+    fn letters(page: &BrowsePage) -> Vec<(&str, u64)> {
+        page.letter_offsets
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|l| (l.letter.as_str(), l.offset))
+            .collect()
+    }
+
+    /// Every reported offset must be the first row of its letter: the row
+    /// there has that initial and the row before it does not.
+    fn assert_offsets_point_at_first_rows(request: &BrowseRequest) -> usize {
+        let page = browse(BrowseRequest {
+            include_letter_offsets: true,
+            limit: Some(1),
+            ..request.clone()
+        })
+        .unwrap();
+        let offsets = page.letter_offsets.unwrap();
+        let initial_at = |offset: u64| {
+            browse(BrowseRequest {
+                offset,
+                limit: Some(1),
+                include_total: false,
+                ..request.clone()
+            })
+            .unwrap()
+            .items
+            .first()
+            .map(|item| {
+                initial_letter(
+                    item.channel
+                        .name
+                        .chars()
+                        .next()
+                        .map(String::from)
+                        .as_deref(),
+                )
+            })
+        };
+        for entry in &offsets {
+            assert_eq!(
+                initial_at(entry.offset),
+                Some(entry.letter.clone()),
+                "{entry:?}"
+            );
+            if entry.offset > 0 {
+                let before = initial_at(entry.offset - 1).unwrap();
+                assert_ne!(
+                    before, entry.letter,
+                    "{entry:?} is not the first row of its letter"
+                );
+            }
+        }
+        assert!(
+            offsets
+                .windows(2)
+                .all(|pair| pair[0].offset < pair[1].offset)
+        );
+        offsets.len()
+    }
+
+    #[test]
+    fn letter_offsets_follow_the_sort_key() {
+        let _guard = db_test();
+        let source_id = crate::sql::test_sql::test_source("letters");
+        let names = [
+            "Zulu",
+            "éclair",
+            "Alpha",
+            "alpha two",
+            "9 Lives",
+            "#hash",
+            "Ärger",
+            " leading space",
+            "Ωmega",
+            "Beta",
+            "EN - Prefixed",
+        ];
+        sql::do_tx(|tx| {
+            for (i, name) in names.iter().enumerate() {
+                let url = format!("http://example.invalid/letters/{i}.mkv");
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(name, &url, source_id, 1),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        let by_name = |sort: u8| BrowseRequest {
+            sort,
+            include_letter_offsets: true,
+            ..browse_request(source_id, &[1])
+        };
+        let page = browse(by_name(sort_type::ALPHABETICAL_ASC)).unwrap();
+        // Stored names are sorted byte by byte: space, symbols and digits,
+        // then A-Z, then a-z, then accented and non-Latin letters.
+        assert_eq!(
+            names_of(&page),
+            vec![
+                " leading space",
+                "#hash",
+                "9 Lives",
+                "Alpha",
+                "Beta",
+                "EN - Prefixed",
+                "Zulu",
+                "alpha two",
+                "Ärger",
+                "éclair",
+                "Ωmega"
+            ]
+        );
+        // Each letter points at its first appearance; "a" and "Ä" fold to A,
+        // which already appeared, and "é" folds to E.
+        assert_eq!(
+            letters(&page),
+            vec![("#", 0), ("A", 3), ("B", 4), ("E", 5), ("Z", 6), ("Ω", 10)]
+        );
+        // Z to A: the same list reversed, so offsets count from the other end.
+        let reversed = browse(by_name(sort_type::ALPHABETICAL_DESC)).unwrap();
+        assert_eq!(names_of(&reversed)[0], "Ωmega");
+        assert_eq!(
+            letters(&reversed),
+            vec![("Ω", 0), ("E", 1), ("A", 2), ("Z", 4), ("B", 6), ("#", 8)]
+        );
+        for sort in [sort_type::ALPHABETICAL_ASC, sort_type::ALPHABETICAL_DESC] {
+            assert_offsets_point_at_first_rows(&by_name(sort));
+        }
+
+        // Only with the flag, and only for name-sorted listings.
+        assert!(
+            browse(BrowseRequest {
+                include_letter_offsets: false,
+                ..by_name(sort_type::ALPHABETICAL_ASC)
+            })
+            .unwrap()
+            .letter_offsets
+            .is_none()
+        );
+        assert!(
+            browse(by_name(sort_type::PROVIDER))
+                .unwrap()
+                .letter_offsets
+                .is_none()
+        );
+        assert!(
+            browse(BrowseRequest {
+                query: Some("alpha".to_string()),
+                ..by_name(sort_type::ALPHABETICAL_ASC)
+            })
+            .unwrap()
+            .letter_offsets
+            .is_none()
+        );
+        assert!(
+            browse(BrowseRequest {
+                view: view_type::HISTORY,
+                ..by_name(sort_type::ALPHABETICAL_ASC)
+            })
+            .unwrap()
+            .letter_offsets
+            .is_none()
+        );
+        // An empty listing has no letters.
+        assert_eq!(
+            browse(BrowseRequest {
+                include_letter_offsets: true,
+                sort: sort_type::ALPHABETICAL_ASC,
+                ..browse_request(source_id, &[2])
+            })
+            .unwrap()
+            .letter_offsets,
+            Some(Vec::new())
+        );
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(json["letter_offsets"][1]["letter"], "A");
+        assert_eq!(json["letter_offsets"][1]["offset"], 3);
+        let parsed: BrowseRequest = serde_json::from_str(
+            r#"{"source_ids":[1],"media_types":[1],"sort":0,"include_letter_offsets":true}"#,
+        )
+        .unwrap();
+        assert!(parsed.include_letter_offsets);
+        assert_eq!(initial_letter(None), "#");
+        assert_eq!(initial_letter(Some("ß")), "S");
+        assert_eq!(initial_letter(Some("д")), "Д");
+    }
+
+    fn names_of(page: &BrowsePage) -> Vec<&str> {
+        page.items.iter().map(|i| i.channel.name.as_str()).collect()
+    }
+
+    #[test]
+    fn letter_offsets_respect_collapse_category_and_filters() {
+        let _guard = db_test();
+        let source_id = seed_variants("letters-collapse");
+        let request = |collapse: bool| BrowseRequest {
+            sort: sort_type::ALPHABETICAL_ASC,
+            include_letter_offsets: true,
+            collapse_variants: collapse,
+            ..browse_request(source_id, &[0, 1])
+        };
+        // All rows: ##### ESPN #####, EN x3, FR x1, LAT x1, US x3.
+        assert_eq!(
+            letters(&browse(request(false)).unwrap()),
+            vec![("#", 0), ("E", 1), ("F", 4), ("L", 5), ("U", 6)]
+        );
+        // One row per title: the French Joker and two US ESPN forms fold away.
+        let collapsed = browse(request(true)).unwrap();
+        assert_eq!(collapsed.total, Some(6));
+        assert_eq!(
+            letters(&collapsed),
+            vec![("#", 0), ("E", 1), ("L", 4), ("U", 5)]
+        );
+        // Filtered and collapsed: folded among the rows that remain.
+        let french = BrowseRequest {
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string(), "US".to_string()],
+                ..ItemFilters::default()
+            },
+            ..request(true)
+        };
+        assert_eq!(
+            letters(&browse(french.clone()).unwrap()),
+            vec![("F", 0), ("U", 1)]
+        );
+        // Inside a category, collapsed or not.
+        let conn = sql::get_conn().unwrap();
+        conn.execute(
+            "INSERT INTO groups (name, source_id, media_type) VALUES ('MIXED', ?, 1)",
+            params![source_id],
+        )
+        .unwrap();
+        let group = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND (name LIKE '%Joker%' OR name LIKE 'US - %')",
+            params![group, source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let in_category = |collapse: bool| BrowseRequest {
+            group_id: Some(group),
+            ..request(collapse)
+        };
+        assert_eq!(
+            letters(&browse(in_category(false)).unwrap()),
+            vec![("E", 0), ("F", 2), ("U", 3)]
+        );
+        assert_eq!(
+            letters(&browse(in_category(true)).unwrap()),
+            vec![("E", 0), ("U", 2)]
+        );
+        for candidate in [
+            request(false),
+            request(true),
+            french,
+            in_category(false),
+            in_category(true),
+        ] {
+            for sort in [sort_type::ALPHABETICAL_ASC, sort_type::ALPHABETICAL_DESC] {
+                assert_offsets_point_at_first_rows(&BrowseRequest {
+                    sort,
+                    ..candidate.clone()
+                });
+            }
+        }
+    }
+
+    /// Manual timing against a COPY of a real database:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_letters_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_letters_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        let group_of = |media_type: u8| -> Option<i64> {
+            sql::get_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT group_id FROM channels WHERE group_id IS NOT NULL AND media_type = ? GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
+                    params![media_type],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let base = |media_type: u8, collapse: bool| BrowseRequest {
+            source_ids: source_ids.clone(),
+            sort: sort_type::ALPHABETICAL_ASC,
+            collapse_variants: collapse,
+            ..browse_request(0, &[media_type])
+        };
+        let cases: Vec<(&str, BrowseRequest)> = vec![
+            ("films, collapsed", base(1, true)),
+            ("films, all rows", base(1, false)),
+            (
+                "films, collapsed, Z-A",
+                BrowseRequest {
+                    sort: sort_type::ALPHABETICAL_DESC,
+                    ..base(1, true)
+                },
+            ),
+            ("series, collapsed", base(2, true)),
+            ("live, collapsed", base(0, true)),
+            (
+                "largest film category, collapsed",
+                BrowseRequest {
+                    group_id: group_of(1),
+                    ..base(1, true)
+                },
+            ),
+            (
+                "largest film category, all rows",
+                BrowseRequest {
+                    group_id: group_of(1),
+                    ..base(1, false)
+                },
+            ),
+            (
+                "films, collapsed, prefix EN",
+                BrowseRequest {
+                    filters: ItemFilters {
+                        prefixes: vec!["EN".to_string()],
+                        ..ItemFilters::default()
+                    },
+                    ..base(1, true)
+                },
+            ),
+        ];
+        for (label, request) in cases {
+            let plain_ms = median_ms(|| drop(browse(request.clone()).unwrap()));
+            let with_letters = BrowseRequest {
+                include_letter_offsets: true,
+                ..request.clone()
+            };
+            let mut page = None;
+            let ms = median_ms(|| page = Some(browse(with_letters.clone()).unwrap()));
+            let page = page.unwrap();
+            let checked = assert_offsets_point_at_first_rows(&request);
+            let shown: Vec<String> = page
+                .letter_offsets
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|l| format!("{}@{}", l.letter, l.offset))
+                .collect();
+            println!(
+                "letters {label}: page + total {plain_ms:.2} ms, with letter offsets {ms:.2} ms (+{:.2}), total {:?}, {checked} letters verified: {}",
+                ms - plain_ms,
+                page.total,
+                shown.join(" ")
+            );
+        }
+    }
+
+    /// Films as a provider lists them, to sort by title.
+    fn seed_titles(source_name: &str) -> i64 {
+        let source_id = crate::sql::test_sql::test_source(source_name);
+        let names = [
+            "EN - The Matrix - 1999",
+            "FR - The Matrix - 1999 [4K]",
+            "EN - Zodiac - 2007",
+            "EN - A Quiet Place - 2018",
+            "FR - Le Mans 66 - 2019",
+            "EN - 12 Angry Men - 1957",
+            "EN - Élite - 2020",
+            "EN - Dune - 2021",
+            "EN - Dune - 1984",
+            "DE - Das Boot - 1981",
+            "EN - Alien - 1979",
+            "FR - Amélie - 2001",
+            "EN - #Alive - 2020",
+        ];
+        sql::do_tx(|tx| {
+            for (i, name) in names.iter().enumerate() {
+                let url = format!("http://example.invalid/{source_name}/{i}.mkv");
+                sql::insert_channel(
+                    tx,
+                    crate::sql::test_sql::test_channel(name, &url, source_id, 1),
+                )?;
+            }
+            sql::analyze(tx)
+        })
+        .unwrap();
+        source_id
+    }
+
+    #[test]
+    fn browse_sorts_by_title_with_letter_offsets() {
+        let _guard = db_test();
+        let source_id = seed_titles("title-sort");
+        let by_title = |sort: u8| BrowseRequest {
+            sort,
+            include_letter_offsets: true,
+            ..browse_request(source_id, &[1])
+        };
+        let page = browse(by_title(sort_type::TITLE_ASC)).unwrap();
+        assert_eq!(page.total, Some(13));
+        // Numbers first, then A to Z by the title without prefix and
+        // article, accents folded; same title by year, then id.
+        assert_eq!(
+            names_of(&page),
+            vec![
+                "EN - 12 Angry Men - 1957",
+                "EN - Alien - 1979",
+                "EN - #Alive - 2020",
+                "FR - Amélie - 2001",
+                "DE - Das Boot - 1981",
+                "EN - Dune - 1984",
+                "EN - Dune - 2021",
+                "EN - Élite - 2020",
+                "FR - Le Mans 66 - 2019",
+                "EN - The Matrix - 1999",
+                "FR - The Matrix - 1999 [4K]",
+                "EN - A Quiet Place - 2018",
+                "EN - Zodiac - 2007",
+            ]
+        );
+        assert_eq!(
+            letters(&page),
+            vec![
+                ("#", 0),
+                ("A", 1),
+                ("B", 4),
+                ("D", 5),
+                ("E", 7),
+                ("M", 8),
+                ("Q", 11),
+                ("Z", 12)
+            ]
+        );
+        // Z to A is the exact reverse, offsets counted from that end.
+        let reversed = browse(by_title(sort_type::TITLE_DESC)).unwrap();
+        let mut expected: Vec<&str> = names_of(&page);
+        expected.reverse();
+        assert_eq!(names_of(&reversed), expected);
+        assert_eq!(
+            letters(&reversed),
+            vec![
+                ("Z", 0),
+                ("Q", 1),
+                ("M", 2),
+                ("E", 5),
+                ("D", 6),
+                ("B", 8),
+                ("A", 9),
+                ("#", 12)
+            ]
+        );
+        // Windows line up with the whole list.
+        let window = browse(BrowseRequest {
+            offset: 5,
+            limit: Some(3),
+            include_total: false,
+            ..by_title(sort_type::TITLE_ASC)
+        })
+        .unwrap();
+        assert_eq!(names_of(&window), names_of(&page)[5..8]);
+
+        // Collapsed: the two forms of The Matrix are one title.
+        let collapsed = BrowseRequest {
+            collapse_variants: true,
+            ..by_title(sort_type::TITLE_ASC)
+        };
+        let folded = browse(collapsed.clone()).unwrap();
+        assert_eq!(folded.total, Some(12));
+        assert_eq!(folded.items[9].channel.name, "EN - The Matrix - 1999");
+        assert_eq!(folded.items[9].variant_count, 2);
+        assert_eq!(
+            letters(&folded),
+            vec![
+                ("#", 0),
+                ("A", 1),
+                ("B", 4),
+                ("D", 5),
+                ("E", 7),
+                ("M", 8),
+                ("Q", 10),
+                ("Z", 11)
+            ]
+        );
+        // Narrowed to a prefix (the prefix index): French titles only, with
+        // the French form standing for The Matrix.
+        let french = BrowseRequest {
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string()],
+                ..ItemFilters::default()
+            },
+            ..collapsed.clone()
+        };
+        let page = browse(french.clone()).unwrap();
+        assert_eq!(page.total, Some(3));
+        assert_eq!(
+            names_of(&page),
+            vec![
+                "FR - Amélie - 2001",
+                "FR - Le Mans 66 - 2019",
+                "FR - The Matrix - 1999 [4K]"
+            ]
+        );
+        assert_eq!(letters(&page), vec![("A", 0), ("M", 1)]);
+        // Two prefixes, a quality filter, and provider order with a prefix.
+        let two = browse(BrowseRequest {
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string(), "DE".to_string()],
+                ..ItemFilters::default()
+            },
+            ..by_title(sort_type::TITLE_ASC)
+        })
+        .unwrap();
+        assert_eq!(
+            names_of(&two),
+            vec![
+                "FR - Amélie - 2001",
+                "DE - Das Boot - 1981",
+                "FR - Le Mans 66 - 2019",
+                "FR - The Matrix - 1999 [4K]"
+            ]
+        );
+        let four_k = browse(BrowseRequest {
+            filters: ItemFilters {
+                quality: vec!["4K".to_string()],
+                ..ItemFilters::default()
+            },
+            ..by_title(sort_type::TITLE_ASC)
+        })
+        .unwrap();
+        assert_eq!(names_of(&four_k), vec!["FR - The Matrix - 1999 [4K]"]);
+        let provider = browse(BrowseRequest {
+            sort: sort_type::PROVIDER,
+            filters: ItemFilters {
+                prefixes: vec!["FR".to_string()],
+                ..ItemFilters::default()
+            },
+            ..browse_request(source_id, &[1])
+        })
+        .unwrap();
+        assert_eq!(
+            names_of(&provider),
+            vec![
+                "FR - The Matrix - 1999 [4K]",
+                "FR - Le Mans 66 - 2019",
+                "FR - Amélie - 2001"
+            ]
+        );
+
+        // Inside a category, collapsed or not.
+        let conn = sql::get_conn().unwrap();
+        conn.execute(
+            "INSERT INTO groups (name, source_id, media_type) VALUES ('PICKS', ?, 1)",
+            params![source_id],
+        )
+        .unwrap();
+        let group = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE channels SET group_id = ?1 WHERE source_id = ?2 AND (name LIKE '%Matrix%' OR name LIKE '%Dune%' OR name LIKE '%Zodiac%')",
+            params![group, source_id],
+        )
+        .unwrap();
+        drop(conn);
+        let in_category = |collapse: bool| BrowseRequest {
+            group_id: Some(group),
+            collapse_variants: collapse,
+            ..by_title(sort_type::TITLE_ASC)
+        };
+        let page = browse(in_category(false)).unwrap();
+        assert_eq!(page.total, Some(5));
+        assert_eq!(letters(&page), vec![("D", 0), ("M", 2), ("Z", 4)]);
+        let page = browse(in_category(true)).unwrap();
+        assert_eq!(page.total, Some(4));
+        assert_eq!(letters(&page), vec![("D", 0), ("M", 2), ("Z", 3)]);
+
+        for candidate in [
+            by_title(sort_type::TITLE_ASC),
+            collapsed,
+            french,
+            in_category(false),
+            in_category(true),
+        ] {
+            for sort in [sort_type::TITLE_ASC, sort_type::TITLE_DESC] {
+                assert_title_offsets_point_at_first_rows(&BrowseRequest {
+                    sort,
+                    ..candidate.clone()
+                });
+            }
+        }
+        // Favorites can be sorted by title as well; name sorts are untouched.
+        sql::get_conn()
+            .unwrap()
+            .execute(
+                "UPDATE channels SET favorite = 1 WHERE source_id = ? AND (name LIKE '%Zodiac%' OR name LIKE '%Alien%')",
+                params![source_id],
+            )
+            .unwrap();
+        let favorites = browse(BrowseRequest {
+            view: view_type::FAVORITES,
+            ..by_title(sort_type::TITLE_DESC)
+        })
+        .unwrap();
+        assert_eq!(
+            names_of(&favorites),
+            vec!["EN - Zodiac - 2007", "EN - Alien - 1979"]
+        );
+        let by_name = browse(BrowseRequest {
+            sort: sort_type::ALPHABETICAL_ASC,
+            ..by_title(sort_type::TITLE_ASC)
+        })
+        .unwrap();
+        assert_eq!(by_name.items[0].channel.name, "DE - Das Boot - 1981");
+        assert_eq!(letters(&by_name), vec![("D", 0), ("E", 1), ("F", 10)]);
+    }
+
+    /// Like `assert_offsets_point_at_first_rows`, for the title sorts: the
+    /// initial is taken from the stored sort key of the row.
+    fn assert_title_offsets_point_at_first_rows(request: &BrowseRequest) -> usize {
+        let offsets = browse(BrowseRequest {
+            include_letter_offsets: true,
+            limit: Some(1),
+            ..request.clone()
+        })
+        .unwrap()
+        .letter_offsets
+        .unwrap();
+        let initial_at = |offset: u64| -> Option<String> {
+            let id = browse(BrowseRequest {
+                offset,
+                limit: Some(1),
+                include_total: false,
+                ..request.clone()
+            })
+            .unwrap()
+            .items
+            .first()?
+            .channel
+            .id?;
+            let key: Option<String> = sql::get_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT substr(sort_title, 1, 1) FROM channels WHERE id = ?",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            Some(initial_letter(key.as_deref()))
+        };
+        for entry in &offsets {
+            assert_eq!(
+                initial_at(entry.offset),
+                Some(entry.letter.clone()),
+                "{entry:?}"
+            );
+            if entry.offset > 0 {
+                assert_ne!(
+                    initial_at(entry.offset - 1),
+                    Some(entry.letter.clone()),
+                    "{entry:?} is not the first row of its letter"
+                );
+            }
+        }
+        assert!(
+            offsets
+                .windows(2)
+                .all(|pair| pair[0].offset < pair[1].offset)
+        );
+        offsets.len()
+    }
+
+    /// Manual timing against a COPY of a real database:
+    /// `OPEN_TV_TEST_DB=/path/to/COPY.sqlite cargo test verify_title_sort_real_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn verify_title_sort_real_copy() {
+        let Some(source_ids) = real_copy_sources() else {
+            return;
+        };
+        let group_of = |media_type: u8| -> Option<i64> {
+            sql::get_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT group_id FROM channels WHERE group_id IS NOT NULL AND media_type = ? GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
+                    params![media_type],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let base = |media_type: u8, collapse: bool| BrowseRequest {
+            source_ids: source_ids.clone(),
+            sort: sort_type::TITLE_ASC,
+            collapse_variants: collapse,
+            ..browse_request(0, &[media_type])
+        };
+        let with_prefixes = |request: BrowseRequest, prefixes: &[&str]| BrowseRequest {
+            filters: ItemFilters {
+                prefixes: prefixes.iter().map(|p| p.to_string()).collect(),
+                ..ItemFilters::default()
+            },
+            ..request
+        };
+        let cases: Vec<(&str, BrowseRequest, u64)> = vec![
+            ("films, collapsed", base(1, true), 90_000),
+            ("films, all rows", base(1, false), 150_000),
+            (
+                "films, collapsed, Z-A",
+                BrowseRequest {
+                    sort: sort_type::TITLE_DESC,
+                    ..base(1, true)
+                },
+                90_000,
+            ),
+            ("series, collapsed", base(2, true), 25_000),
+            ("live, collapsed", base(0, true), 20_000),
+            (
+                "largest film category, collapsed",
+                BrowseRequest {
+                    group_id: group_of(1),
+                    ..base(1, true)
+                },
+                7_000,
+            ),
+            (
+                "largest film category, all rows",
+                BrowseRequest {
+                    group_id: group_of(1),
+                    ..base(1, false)
+                },
+                7_000,
+            ),
+            (
+                "films, collapsed, prefix EN",
+                with_prefixes(base(1, true), &["EN"]),
+                20_000,
+            ),
+            (
+                "films, all rows, prefix EN",
+                with_prefixes(base(1, false), &["EN"]),
+                25_000,
+            ),
+            (
+                "films, collapsed, prefixes EN+FR+DE",
+                with_prefixes(base(1, true), &["EN", "FR", "DE"]),
+                40_000,
+            ),
+            (
+                "films, collapsed, prefix EN, provider order",
+                BrowseRequest {
+                    sort: sort_type::PROVIDER,
+                    ..with_prefixes(base(1, true), &["EN"])
+                },
+                20_000,
+            ),
+            (
+                "films, collapsed, prefix EN, name order (old index)",
+                BrowseRequest {
+                    sort: sort_type::ALPHABETICAL_ASC,
+                    ..with_prefixes(base(1, true), &["EN"])
+                },
+                20_000,
+            ),
+            (
+                "live, collapsed, prefixes US+UK",
+                with_prefixes(base(0, true), &["US", "UK"]),
+                3_000,
+            ),
+            (
+                "series, collapsed, prefix EN",
+                with_prefixes(base(2, true), &["EN"]),
+                8_000,
+            ),
+        ];
+        for (label, request, deep) in cases {
+            let mut page = None;
+            let first_ms = median_ms(|| page = Some(browse(request.clone()).unwrap()));
+            let page = page.unwrap();
+            let deep_request = BrowseRequest {
+                offset: deep,
+                include_total: false,
+                ..request.clone()
+            };
+            let mut deep_page = None;
+            let deep_ms = median_ms(|| deep_page = Some(browse(deep_request.clone()).unwrap()));
+            let lettered = BrowseRequest {
+                include_letter_offsets: true,
+                ..request.clone()
+            };
+            let mut with_letters = None;
+            let letters_ms = median_ms(|| with_letters = Some(browse(lettered.clone()).unwrap()));
+            let offsets = with_letters.unwrap().letter_offsets;
+            let checked = if matches!(request.sort, sort_type::TITLE_ASC | sort_type::TITLE_DESC) {
+                assert_title_offsets_point_at_first_rows(&request)
+            } else {
+                0
+            };
+            println!(
+                "title {label}: page 1 + total {first_ms:.2} ms (total {:?}), offset {deep} {deep_ms:.2} ms ({} rows), with letters {letters_ms:.2} ms (+{:.2}), {checked} letters verified; first {:?}; deep {:?}; letters {}",
+                page.total,
+                deep_page.as_ref().unwrap().items.len(),
+                letters_ms - first_ms,
+                page.items
+                    .iter()
+                    .take(3)
+                    .map(|i| i.channel.name.chars().take(34).collect::<String>())
+                    .collect::<Vec<_>>(),
+                deep_page.unwrap().items.first().map(|i| i
+                    .channel
+                    .name
+                    .chars()
+                    .take(34)
+                    .collect::<String>()),
+                offsets
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| format!("{}@{}", l.letter, l.offset))
+                    .collect::<Vec<_>>()
+                    .join(" "),
             );
         }
     }

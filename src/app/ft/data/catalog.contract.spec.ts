@@ -102,11 +102,13 @@ describe("CatalogService against real backend replies", () => {
         media_types: [1],
         view: 0,
         group_id: null,
-        sort: 0,
+        // Title A to Z, with the letter positions asked once, on the first page.
+        sort: 3,
         offset: 0,
         limit: 120,
         include_total: true,
         collapse_variants: true,
+        include_letter_offsets: true,
       },
     });
     await catalog.browseRange("live", "fav", 120, 120, false, { prefixes: ["US"], uhd: true, liveNow: true });
@@ -242,21 +244,16 @@ describe("CatalogService against real backend replies", () => {
     ]);
   });
 
-  it("asks for one row when looking for a letter", async () => {
-    await catalog.letterOffset("movie", "*", "M", 2);
-    expect(sent("browse")[0]).toEqual({
-      request: {
-        source_ids: [1],
-        media_types: [1],
-        view: 0,
-        group_id: null,
-        sort: 0,
-        offset: 1,
-        limit: 1,
-        include_total: false,
-        collapse_variants: true,
-      },
-    });
+  it("asks for letter positions with the first page of a film list only, sorted by title", async () => {
+    await catalog.browseRange("movie", "*", 0, 120, true);
+    await catalog.browseRange("movie", "*", 120, 120, false);
+    await catalog.browseRange("live", "*", 0, 120, true);
+    const requests = sent("browse").map((call) => (call as { request: Record<string, unknown> }).request);
+    expect(requests.map((request) => [request["sort"], request["include_letter_offsets"] ?? false])).toEqual([
+      [3, true],
+      [3, false],
+      [2, false],
+    ]);
   });
 
   it("asks for events with the options of the personal lists", async () => {

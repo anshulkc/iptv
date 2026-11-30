@@ -15,6 +15,7 @@ import { SearchService } from "../search/search.service";
 import { SearchViewComponent } from "../search/search-view.component";
 import { ViewPrefsService } from "../view-prefs.service";
 import { FiltersComponent } from "../filters/filters.component";
+import { CustomListsService } from "../custom/custom-lists.service";
 import { FiltersService } from "../filters/filters.service";
 import { PaneService } from "../pane/pane.service";
 import { PreviewPaneComponent } from "../pane/preview-pane.component";
@@ -67,6 +68,7 @@ export class ShellComponent implements OnDestroy {
   protected search = inject(SearchService);
   protected prefs = inject(ViewPrefsService);
   private filters = inject(FiltersService);
+  private customLists = inject(CustomListsService);
   protected pane = inject(PaneService);
 
   private readonly box = viewChild.required<ElementRef<HTMLInputElement>>("q");
@@ -94,6 +96,19 @@ export class ShellComponent implements OnDestroy {
     });
     this.router.events.subscribe((event) => {
       if (event instanceof NavigationEnd && !this.search.active()) this.pane.clear();
+    });
+    // A custom channel or category changed: search results and the pane may be stale.
+    let customSeen = this.customLists.revision();
+    effect(() => {
+      const revision = this.customLists.revision();
+      if (revision !== customSeen) {
+        untracked(() => {
+          this.pane.clear();
+          this.catalog.loadCategoryNames();
+          if (this.search.active()) this.search.retry();
+        });
+      }
+      customSeen = revision;
     });
     // The address follows the search once it has settled, and forgets it when it ends.
     let wasActive = !!initial.query;
