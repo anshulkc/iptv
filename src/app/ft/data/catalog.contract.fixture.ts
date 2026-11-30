@@ -273,6 +273,11 @@ export const REAL_REPLIES: Record<string, unknown> = {
     "total": 29646
   },
   "get_home_rows": [],
+  "get_live_preferences": {
+    "followed_families": [],
+    "followed_teams": [],
+    "preferred_prefixes": []
+  },
   "get_variants": {
     "channel_id": 170818,
     "variants": [
@@ -415,7 +420,7 @@ export const REAL_REPLIES: Record<string, unknown> = {
       {
         "live": 14,
         "name": "DISNEY",
-        "upcoming": 21
+        "upcoming": 22
       },
       {
         "live": 13,
@@ -548,7 +553,79 @@ export const REAL_REPLIES: Record<string, unknown> = {
       }
     ],
     "offset": 0,
-    "total": 128
+    "total": 130
+  },
+  "list_followable": {
+    "families": [
+      {
+        "events": 771,
+        "live": 1,
+        "name": "FLO",
+        "upcoming": 357
+      },
+      {
+        "events": 477,
+        "live": 6,
+        "name": "ESPN+",
+        "upcoming": 302
+      },
+      {
+        "events": 235,
+        "live": 13,
+        "name": "PRIME",
+        "upcoming": 112
+      },
+      {
+        "events": 227,
+        "live": 0,
+        "name": "VIAPLAY PPV",
+        "upcoming": 0
+      }
+    ],
+    "prefixes": [
+      {
+        "channels": 5877,
+        "events": 1734,
+        "prefix": "US"
+      },
+      {
+        "channels": 1556,
+        "events": 20,
+        "prefix": "AR"
+      },
+      {
+        "channels": 1402,
+        "events": 73,
+        "prefix": "ES"
+      },
+      {
+        "channels": 1365,
+        "events": 42,
+        "prefix": "DE"
+      }
+    ],
+    "teams": [
+      {
+        "channels": 1,
+        "name": "PANTHERS",
+        "upcoming": 10
+      },
+      {
+        "channels": 1,
+        "name": "BUCCANEERS",
+        "upcoming": 8
+      },
+      {
+        "channels": 0,
+        "name": "CLEM",
+        "upcoming": 7
+      },
+      {
+        "channels": 0,
+        "name": "COLU",
+        "upcoming": 7
+      }
+    ]
   },
   "search_grouped": {
     "categories": [
@@ -751,5 +828,68 @@ export const REAL_REPLIES: Record<string, unknown> = {
       "variant_count": 1,
       "variant_label": "VIP · 4K"
     }
+  },
+  "suggest_live_preferences": {
+    "country_prefixes": [
+      "US"
+    ],
+    "families": [
+      {
+        "events": 771,
+        "live": 1,
+        "name": "FLO",
+        "upcoming": 357
+      },
+      {
+        "events": 477,
+        "live": 6,
+        "name": "ESPN+",
+        "upcoming": 302
+      },
+      {
+        "events": 100,
+        "live": 1,
+        "name": "PEACOCK",
+        "upcoming": 41
+      },
+      {
+        "events": 99,
+        "live": 3,
+        "name": "PARAMOUNT",
+        "upcoming": 2
+      }
+    ],
+    "learned": {
+      "families": [],
+      "prefixes": [],
+      "teams": []
+    },
+    "preferences": {
+      "followed_families": [],
+      "followed_teams": [],
+      "preferred_prefixes": []
+    },
+    "prefixes": [
+      {
+        "channels": 5877,
+        "events": 1734,
+        "prefix": "US"
+      },
+      {
+        "channels": 1556,
+        "events": 20,
+        "prefix": "AR"
+      },
+      {
+        "channels": 1402,
+        "events": 73,
+        "prefix": "ES"
+      },
+      {
+        "channels": 1365,
+        "events": 42,
+        "prefix": "DE"
+      }
+    ]
   }
 };

@@ -1,8 +1,9 @@
 import { TestBed } from "@angular/core/testing";
 import { Item, MEDIA_KINDS, MediaKind, kindOf } from "../models";
-import { describe as describeItem, titleOf } from "../ui/describe";
+import { describe as describeItem, familyLabel, reasonText, titleOf } from "../ui/describe";
 import { REAL_REPLIES } from "./catalog.contract.fixture";
 import { CatalogService } from "./catalog.service";
+import { LivePreferences, LivePrefsService } from "./live-prefs.service";
 
 /**
  * Feeds replies captured from the real backend through the catalogue's
@@ -38,6 +39,9 @@ describe("CatalogService against real backend replies", () => {
             ];
           case "browse":
             return reply(args.request.include_facets ? "browse_facets" : BROWSE_REPLY[args.request.media_types[0]]);
+          case "set_live_preferences":
+            // The backend returns what it stored; these values need no tidying.
+            return args.preferences;
           case "list_categories":
             return reply(`list_categories_${args.request.media_type}`);
           default:
@@ -236,5 +240,109 @@ describe("CatalogService against real backend replies", () => {
       { cmd: "favorite_channel", args: { channelId: 5 } },
       { cmd: "unfavorite_channel", args: { channelId: 5 } },
     ]);
+  });
+
+  it("asks for one row when looking for a letter", async () => {
+    await catalog.letterOffset("movie", "*", "M", 2);
+    expect(sent("browse")[0]).toEqual({
+      request: {
+        source_ids: [1],
+        media_types: [1],
+        view: 0,
+        group_id: null,
+        sort: 0,
+        offset: 1,
+        limit: 1,
+        include_total: false,
+        collapse_variants: true,
+      },
+    });
+  });
+
+  it("asks for events with the options of the personal lists", async () => {
+    await catalog.events(120, 120, { family: "NBA GAME", personalise: false });
+    await catalog.liveNow(6, 12, { personalise: true, onlyPreferred: true, prefixes: ["US"] });
+    expect(sent("list_events")).toEqual([
+      {
+        request: {
+          source_ids: [1],
+          states: ["live", "upcoming"],
+          upcoming_hours: null,
+          family: "NBA GAME",
+          prefixes: [],
+          personalise: false,
+          only_preferred: false,
+          offset: 120,
+          limit: 120,
+          collapse_variants: true,
+        },
+      },
+      {
+        request: {
+          source_ids: [1],
+          states: ["live", "upcoming"],
+          upcoming_hours: 12,
+          family: null,
+          prefixes: ["US"],
+          personalise: true,
+          only_preferred: true,
+          offset: 0,
+          limit: 6,
+          collapse_variants: true,
+        },
+      },
+    ]);
+    // Every reason the backend gave reads as text, and a family as a chip.
+    const page = await catalog.liveNow(6, 12);
+    for (const item of page.items) if (item.reason) expect(reasonText(item).length).toBeGreaterThan(0);
+    for (const family of page.families) expect(familyLabel(family.name).length).toBeGreaterThan(0);
+  });
+
+  it("reads, saves and looks up live preferences", async () => {
+    const prefs = TestBed.inject(LivePrefsService);
+    await prefs.load();
+    expect(sent("get_live_preferences")).toEqual([{}]);
+    expect(prefs.unset()).toBeTrue();
+
+    const suggestions = await prefs.suggest();
+    expect(sent("suggest_live_preferences")).toEqual([
+      { request: { source_ids: [1], country: navigator.language || null } },
+    ]);
+    expect(suggestions.country_prefixes).toEqual(jasmine.any(Array));
+    for (const prefix of suggestions.prefixes) {
+      expect(prefix).toEqual({ prefix: jasmine.any(String), channels: jasmine.any(Number), events: jasmine.any(Number) });
+    }
+    expect(suggestions.families.length).toBeGreaterThan(0);
+    for (const family of suggestions.families) {
+      expect(family).toEqual({ name: jasmine.any(String), events: jasmine.any(Number), live: jasmine.any(Number), upcoming: jasmine.any(Number) });
+    }
+    for (const list of [suggestions.learned.prefixes, suggestions.learned.families, suggestions.learned.teams]) {
+      expect(list).toEqual(jasmine.any(Array));
+    }
+    const stored: LivePreferences = suggestions.preferences;
+    expect(stored.followed_families).toEqual(jasmine.any(Array));
+
+    const followable = await prefs.followable({ limit: 200 });
+    await prefs.followable({ prefixes: ["US"], teamQuery: "KNICKS", limit: 50 });
+    expect(sent("list_followable")).toEqual([
+      { request: { source_ids: [1], team_query: null, limit: 200 } },
+      { request: { source_ids: [1], prefixes: ["US"], team_query: "KNICKS", limit: 50 } },
+    ]);
+    expect(followable.prefixes.length).toBeGreaterThan(0);
+    for (const team of followable.teams) {
+      expect(team).toEqual({ name: jasmine.any(String), upcoming: jasmine.any(Number), channels: jasmine.any(Number) });
+    }
+
+    // Following the family of a real slot: what is sent is the slot without its number.
+    const event = (await catalog.liveNow(6, 12)).items[0].event!;
+    const family = event.slot.replace(/\s*\d+\s*$/, "").trim();
+    await prefs.setFamily(family, true);
+    await prefs.setPrefix("US", true);
+    expect(sent("set_live_preferences")).toEqual([
+      { preferences: { preferred_prefixes: [], followed_families: [family], followed_teams: [] } },
+      { preferences: { preferred_prefixes: ["US"], followed_families: [family], followed_teams: [] } },
+    ]);
+    expect(prefs.followsFamily(family)).toBeTrue();
+    expect(prefs.unset()).toBeFalse();
   });
 });
