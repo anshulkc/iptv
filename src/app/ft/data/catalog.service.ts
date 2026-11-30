@@ -521,9 +521,10 @@ export class CatalogService {
     return all;
   }
 
-  /** Everything the user has hidden, of any kind. */
-  hiddenItems(): Promise<Channel[]> {
-    return this.allPages((page) => this.search({ view_type: ViewMode.Hidden, page }));
+  /** Every item the user has hidden, of any kind. (The hidden view also returns hidden categories; those have their own page.) */
+  async hiddenItems(): Promise<Channel[]> {
+    const rows = await this.allPages((page) => this.search({ view_type: ViewMode.Hidden, page }));
+    return rows.filter((row) => row.media_type !== MediaType.group);
   }
 
   /** Whether a source with this name exists already. */
