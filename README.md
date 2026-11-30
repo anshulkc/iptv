@@ -36,7 +36,9 @@ I've been developing and maintaining this project alone and for entirely for fre
 - Re-stream channels to friends or other devices (phone, tv)
 
 ## Prerequisites
-If you are on Windows or use the flatpak on Linux; SKIP THIS PART. 
+The interface needs a system webview at least as recent as Chrome/Edge 119 or Safari 17. Windows (WebView2) and Android update theirs automatically; on macOS, iOS and Linux it comes with the OS, so an older system or an old WebKitGTK may not be able to run the app.
+
+If you are on Windows or use the flatpak on Linux; SKIP THE REST OF THIS PART. 
 
 The app depends on mpv, ffmpeg and yt-dlp. 
 If you are on MacOS, you must use Brew or MacPorts to install those dependencies. 
