@@ -257,6 +257,38 @@ html.ft body[data-kbd] input[data-f]:focus {
     }
   }
 
+  /* A category in the side list. */
+  .ft-cat {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.45rem 0.7rem;
+    color: var(--ft-mut);
+    text-align: left;
+  }
+
+  .ft-cat span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ft-cat small {
+    color: var(--ft-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ft-cat:hover {
+    color: var(--ft-text);
+  }
+
+  .ft-cat[aria-current="true"] {
+    background: var(--ft-raise-2);
+    color: var(--ft-text);
+    font-weight: 600;
+  }
+
   /* Section heading: title, a count, and an action pushed to the right. */
   .ft-hd {
     display: flex;

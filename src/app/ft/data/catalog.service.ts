@@ -23,6 +23,18 @@ import { normalize, queryTokens } from "../search/highlight";
 
 /** Size of one page of the backend's `search` command. */
 export const PAGE_SIZE = 36;
+/** Upper bound on category pages walked per kind (36 each). */
+const MAX_CATEGORY_PAGES = 60;
+
+/** A category of one kind, with how many items of that kind it holds. */
+export interface Category {
+  id: number;
+  name: string;
+  count: number | null;
+}
+
+/** What a section page lists: everything, the favourites, or one category. */
+export type BrowseSelection = "*" | "fav" | number;
 
 export interface Library {
   settings: Settings;
@@ -40,6 +52,7 @@ export class CatalogService {
   private memory = inject(MemoryService);
   private library?: Promise<Library>;
   private categoryCountCache?: Promise<CategoryCount[]>;
+  private categoryCache = new Map<MediaKind, Promise<Category[]>>();
 
   /** Settings and sources, loaded once. Also fills the state the old screens share. */
   loadLibrary(): Promise<Library> {
@@ -67,6 +80,7 @@ export class CatalogService {
   invalidate() {
     this.library = undefined;
     this.categoryCountCache = undefined;
+    this.categoryCache.clear();
   }
 
   private async enabledSourceIds(): Promise<number[]> {
@@ -135,6 +149,57 @@ export class CatalogService {
     this.categoryCountCache ??= invoke<CategoryCount[]>("get_category_counts");
     this.categoryCountCache.catch(() => (this.categoryCountCache = undefined));
     return this.categoryCountCache;
+  }
+
+  /**
+   * The categories that hold items of one kind, in provider order.
+   *
+   * The backend lists categories 36 at a time through `search`, so this walks
+   * the pages once and caches the result. A single "all categories" command
+   * would replace the loop.
+   */
+  categories(kind: MediaKind): Promise<Category[]> {
+    let cached = this.categoryCache.get(kind);
+    if (!cached) {
+      cached = this.loadCategories(kind);
+      this.categoryCache.set(kind, cached);
+      cached.catch(() => this.categoryCache.delete(kind));
+    }
+    return cached;
+  }
+
+  private async loadCategories(kind: MediaKind): Promise<Category[]> {
+    const mediaType = KIND_TO_MEDIA_TYPE[kind];
+    const counts = new Map<number, number>();
+    for (const entry of await this.categoryCounts().catch(() => [] as CategoryCount[])) {
+      if (entry.media_type === mediaType) counts.set(entry.group_id, entry.count);
+    }
+    const categories: Category[] = [];
+    for (let page = 1; page <= MAX_CATEGORY_PAGES; page++) {
+      const batch = await this.search({
+        view_type: ViewMode.Categories,
+        media_types: [mediaType],
+        page,
+      });
+      for (const group of batch) {
+        if (group.media_type != MediaType.group || group.id == null) continue;
+        categories.push({ id: group.id, name: group.name ?? "", count: counts.get(group.id) ?? null });
+      }
+      if (batch.length < PAGE_SIZE) break;
+    }
+    return categories;
+  }
+
+  /** One page of a section list. Films and series are listed by name, channels in provider order. */
+  browsePage(kind: MediaKind, selection: BrowseSelection, page: number): Promise<Channel[]> {
+    const base: Partial<Filters> = {
+      media_types: [KIND_TO_MEDIA_TYPE[kind]],
+      page,
+      sort: kind === "live" ? SortType.provider : SortType.alphabeticalAscending,
+    };
+    if (selection === "*") return this.search(base);
+    if (selection === "fav") return this.search({ ...base, view_type: ViewMode.Favorites });
+    return this.search({ ...base, view_type: ViewMode.Categories, group_id: selection });
   }
 
   /** Marks or unmarks a channel, film or series as a favourite. */
