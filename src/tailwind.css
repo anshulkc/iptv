@@ -213,6 +213,26 @@ html.ft body[data-kbd] input[data-f]:focus {
     font-size: 0.84rem;
   }
 
+  /* Country/label prefix and quality tags at the end of a channel row. */
+  .ft-tags {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--ft-dim);
+    font-size: 0.76rem;
+    letter-spacing: 0.03em;
+  }
+
+  .ft-tag-box {
+    border: 1px solid var(--ft-line);
+    border-radius: 0.25rem;
+    padding: 0.05rem 0.3rem;
+    color: var(--ft-mut);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
   .ft-label {
     color: var(--ft-dim);
     font-size: 0.72rem;

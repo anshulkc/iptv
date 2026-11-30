@@ -11,15 +11,14 @@ import { SourceType } from "../../models/sourceType";
 import { ViewMode } from "../../models/viewMode";
 import {
   CategoryCount,
-  CategoryMatch,
   GroupedSearch,
   HomeRow,
+  Item,
   KIND_TO_MEDIA_TYPE,
   MEDIA_KINDS,
   MediaKind,
   SearchGroup,
 } from "../models";
-import { normalize, queryTokens } from "../search/highlight";
 
 /** Size of one page of the backend's `search` command. */
 export const PAGE_SIZE = 36;
@@ -35,6 +34,32 @@ export interface Category {
 
 /** What a section page lists: everything, the favourites, or one category. */
 export type BrowseSelection = "*" | "fav" | number;
+
+/** `search_grouped` request and response, as the backend defines them. */
+interface GroupedSearchRequest {
+  query: string;
+  source_ids: number[];
+  scope?: number | null;
+  limit?: number | null;
+  collapse_variants?: boolean;
+}
+
+interface GroupedSearchResult {
+  query: string;
+  corrected_from?: string;
+  mode: "empty" | "prefix" | "words" | "literal";
+  index_ready: boolean;
+  top?: Item;
+  groups: { media_type: number; total: number; items: Item[] }[];
+  categories: {
+    id: number;
+    name: string;
+    media_type?: number;
+    image?: string;
+    source_id: number;
+    item_count: number;
+  }[];
+}
 
 export interface Library {
   settings: Settings;
@@ -106,40 +131,45 @@ export class CatalogService {
     return invoke<Channel[]>("search", { filters: await this.filters(overrides) });
   }
 
-  /** One page of results of one kind for a query. */
-  searchPage(query: string, kind: MediaKind, page: number): Promise<Channel[]> {
-    return this.search({ query, media_types: [KIND_TO_MEDIA_TYPE[kind]], page });
-  }
-
   /**
-   * Everything the search page shows for a query.
+   * Everything the search page shows for a query: the best match across
+   * kinds, a group per kind with its real total, and matching categories.
+   * Versions of the same title are collapsed into one entry.
    *
-   * Until the backend's `search_grouped` lands this is composed from one
-   * `search` call per kind plus a category search, so totals are lower
-   * bounds once a kind fills a page and there is no typo correction.
+   * @param scope limit the search to one kind (for the scoped result list)
+   * @param limit items per kind (backend default 12, at most 200)
    */
-  async searchGrouped(query: string): Promise<GroupedSearch> {
-    const [live, movie, series, categories, counts] = await Promise.all([
-      this.searchPage(query, "live", 1),
-      this.searchPage(query, "movie", 1),
-      this.searchPage(query, "series", 1),
-      this.search({ query, view_type: ViewMode.Categories }).catch(() => [] as Channel[]),
-      this.categoryCounts().catch(() => [] as CategoryCount[]),
-    ]);
-    const group = (items: Channel[]): SearchGroup => ({
-      items,
-      total: items.length,
-      totalIsLowerBound: items.length >= PAGE_SIZE,
-    });
-    const groups = { live: group(live), movie: group(movie), series: group(series) };
-    return {
+  async searchGrouped(query: string, scope?: MediaKind, limit?: number): Promise<GroupedSearch> {
+    const request: GroupedSearchRequest = {
       query,
-      top: pickTopResult(query, groups),
+      source_ids: await this.enabledSourceIds(),
+      scope: scope ? KIND_TO_MEDIA_TYPE[scope] : null,
+      limit: limit ?? null,
+      collapse_variants: true,
+    };
+    const result = await invoke<GroupedSearchResult>("search_grouped", { request });
+    const groups: Record<MediaKind, SearchGroup> = {
+      live: { items: [], total: 0 },
+      movie: { items: [], total: 0 },
+      series: { items: [], total: 0 },
+    };
+    for (const group of result.groups ?? []) {
+      const kind = MEDIA_KINDS.find((k) => KIND_TO_MEDIA_TYPE[k] === group.media_type);
+      if (kind) groups[kind] = { items: group.items ?? [], total: group.total ?? group.items?.length ?? 0 };
+    }
+    return {
+      requested: query,
+      query: result.query ?? query,
+      correctedFrom: result.corrected_from || undefined,
+      indexReady: result.index_ready !== false,
+      top: result.top,
       groups,
-      categories: categories
-        .filter((c) => c.media_type == MediaType.group && c.id != null)
-        .slice(0, 8)
-        .map((c) => describeCategory(c, counts)),
+      categories: (result.categories ?? []).map((category) => ({
+        id: category.id,
+        name: category.name,
+        kind: MEDIA_KINDS.find((k) => KIND_TO_MEDIA_TYPE[k] === category.media_type),
+        count: category.item_count,
+      })),
     };
   }
 
@@ -286,50 +316,4 @@ export class CatalogService {
       channelId: channel.id,
     });
   }
-}
-
-/** The kind and item count of a category, from the per-kind counts. */
-export function describeCategory(category: Channel, counts: CategoryCount[]): CategoryMatch {
-  const own = counts.filter((c) => c.group_id === category.id);
-  const biggest = own.sort((a, b) => b.count - a.count)[0];
-  const kind = biggest
-    ? MEDIA_KINDS.find((k) => KIND_TO_MEDIA_TYPE[k] === biggest.media_type)
-    : undefined;
-  return {
-    id: category.id!,
-    name: category.name ?? "",
-    kind,
-    count: own.length ? own.reduce((sum, c) => sum + c.count, 0) : undefined,
-  };
-}
-
-/**
- * Chooses the "top result" among the best hit of each kind: the one whose
- * name matches the query most directly, live channels first on a tie.
- * Temporary: `search_grouped` will rank across kinds on the backend.
- */
-export function pickTopResult(
-  query: string,
-  groups: Record<MediaKind, SearchGroup>,
-): Channel | undefined {
-  const tokens = queryTokens(query);
-  const wanted = tokens.join(" ");
-  let best: Channel | undefined;
-  let bestScore = -1;
-  for (const kind of MEDIA_KINDS) {
-    const candidate = groups[kind].items[0];
-    if (!candidate) continue;
-    const words = queryTokens(candidate.name ?? "");
-    const name = words.join(" ");
-    let score = 0;
-    if (name === wanted) score = 4;
-    else if (name.startsWith(wanted)) score = 3;
-    else if (words.some((word) => word === tokens[0])) score = 2;
-    else if (normalize(candidate.name ?? "").includes(wanted)) score = 1;
-    if (score > bestScore) {
-      bestScore = score;
-      best = candidate;
-    }
-  }
-  return best;
 }

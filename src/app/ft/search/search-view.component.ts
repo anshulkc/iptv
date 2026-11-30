@@ -74,13 +74,13 @@ export class SearchViewComponent {
     const topKind = top ? kindOf(top) : undefined;
     return MEDIA_KINDS.map((kind): GroupView => {
       const group = result.groups[kind];
-      const rest = group.items.filter((item) => item !== top);
+      const rest = group.items.filter((item) => item.id !== top?.id);
       const limit = kind === "live" ? FT_OPTIONS.groupedLiveResults : rest.length;
       return {
         kind,
         tab: KIND_TAB[kind],
         label: KIND_LABEL[kind],
-        count: group.total + (group.totalIsLowerBound ? "+" : ""),
+        count: String(group.total),
         items: rest.slice(0, limit),
         showAll: group.total > (kind === "live" ? FT_OPTIONS.groupedLiveResults : 1),
       };
@@ -95,8 +95,8 @@ export class SearchViewComponent {
     return result && kind ? result.groups[kind] : null;
   });
 
-  protected plural(count: number, word: string, more = false): string {
-    return `${count}${more ? "+" : ""} ${word}${count === 1 && !more ? "" : "s"}`;
+  protected plural(count: number, word: string): string {
+    return `${count} ${word}${count === 1 ? "" : "s"}`;
   }
 
   protected openCategory(category: CategoryMatch) {

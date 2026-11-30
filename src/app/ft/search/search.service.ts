@@ -1,11 +1,16 @@
-import { Injectable, computed, inject, signal } from "@angular/core";
+import { Injectable, computed, effect, inject, signal, untracked } from "@angular/core";
 import { LatestGuard, searchDebounceMs } from "../../home/search-pipeline";
-import { CatalogService, PAGE_SIZE } from "../data/catalog.service";
+import { CatalogService } from "../data/catalog.service";
 import { FT_OPTIONS } from "../ft-options";
-import { GroupedSearch, MediaKind, TabId } from "../models";
+import { GroupedSearch, MediaKind, TAB_KIND, TabId } from "../models";
 import { queryTokens } from "./highlight";
 
 const RECENTS_KEY = "ft.recentSearches";
+/** Most results the backend returns for one kind in one call. */
+export const SCOPED_LIMIT = 200;
+/** Queries this short match a large part of the catalogue and are the slow case. */
+const SHORT_QUERY = 2;
+const SHORT_QUERY_DEBOUNCE_MS = 250;
 
 function loadRecents(): string[] {
   try {
@@ -16,6 +21,12 @@ function loadRecents(): string[] {
   }
 }
 
+/** How long to wait after a keystroke; one- and two-letter queries wait longer. */
+export function debounceFor(query: string, lastQueryMs?: number): number {
+  const base = searchDebounceMs(query, lastQueryMs);
+  return query.length > 0 && query.length <= SHORT_QUERY ? Math.max(base, SHORT_QUERY_DEBOUNCE_MS) : base;
+}
+
 /**
  * The state of the search box and its results. Typing anywhere in the shell
  * ends up here; the search page only renders what these signals hold.
@@ -24,9 +35,10 @@ function loadRecents(): string[] {
 export class SearchService {
   private catalog = inject(CatalogService);
   private guard = new LatestGuard();
+  private scopeGuard = new LatestGuard();
   private timer?: ReturnType<typeof setTimeout>;
   private lastQueryMs?: number;
-  private pages: Record<MediaKind, number> = { live: 1, movie: 1, series: 1 };
+  private scopedDone = new Set<string>();
 
   /** The text in the search box, exactly as typed. */
   readonly query = signal("");
@@ -38,13 +50,32 @@ export class SearchService {
   readonly result = signal<GroupedSearch | null>(null);
   readonly pending = signal(false);
   readonly failed = signal<unknown>(null);
-  readonly loadingMore = signal<MediaKind | null>(null);
+  /** The kind whose longer, scoped list is being fetched. */
+  readonly loadingScope = signal<MediaKind | null>(null);
   readonly recents = signal<string[]>(loadRecents());
   /** Words to highlight in result names. Empty when no search is shown. */
   readonly tokens = computed(() => {
     const result = this.active() ? this.result() : null;
-    return result ? queryTokens(result.correctedQuery ?? result.query) : [];
+    return result ? queryTokens(result.query) : [];
   });
+
+  constructor() {
+    // Limiting the results to one kind shows more of that kind than the
+    // grouped view holds: fetch the longer list once per query and kind.
+    effect(() => {
+      const scope = this.scope();
+      const result = this.result();
+      if (!result || scope === "home" || !this.active()) return;
+      const kind = TAB_KIND[scope];
+      const group = result.groups[kind];
+      if (group.items.length >= Math.min(group.total, SCOPED_LIMIT)) return;
+      // Once per query and kind, whatever comes back.
+      const key = `${result.requested}\n${kind}`;
+      if (this.scopedDone.has(key)) return;
+      this.scopedDone.add(key);
+      untracked(() => this.loadScope(result, kind));
+    });
+  }
 
   setQuery(text: string) {
     const wasActive = this.active();
@@ -59,13 +90,13 @@ export class SearchService {
       this.failed.set(null);
       return;
     }
-    if (query === this.result()?.query && !this.failed()) {
+    if (query === this.result()?.requested && !this.failed()) {
       this.guard.next();
       this.pending.set(false);
       return;
     }
     this.pending.set(true);
-    this.timer = setTimeout(() => this.run(query), searchDebounceMs(query, this.lastQueryMs));
+    this.timer = setTimeout(() => this.run(query), debounceFor(query, this.lastQueryMs));
   }
 
   clear() {
@@ -86,7 +117,7 @@ export class SearchService {
       const result = await this.catalog.searchGrouped(query);
       if (!this.guard.isCurrent(token)) return;
       this.lastQueryMs = performance.now() - started;
-      this.pages = { live: 1, movie: 1, series: 1 };
+      this.scopedDone.clear();
       this.result.set(result);
       this.failed.set(null);
     } catch (e) {
@@ -97,36 +128,20 @@ export class SearchService {
     this.pending.set(false);
   }
 
-  /** Fetches the next page of one kind, for the scoped result list. */
-  async loadMore(kind: MediaKind) {
-    const current = this.result();
-    if (!current || this.loadingMore() || !current.groups[kind].totalIsLowerBound) return;
-    const token = this.guard.next();
-    const page = this.pages[kind] + 1;
-    this.loadingMore.set(kind);
+  private async loadScope(base: GroupedSearch, kind: MediaKind) {
+    const token = this.scopeGuard.next();
+    this.loadingScope.set(kind);
     try {
-      const items = await this.catalog.searchPage(current.query, kind, page);
-      if (this.guard.isCurrent(token)) {
-        this.pages[kind] = page;
-        const group = current.groups[kind];
-        const merged = [...group.items, ...items];
-        this.result.set({
-          ...current,
-          groups: {
-            ...current.groups,
-            [kind]: {
-              items: merged,
-              total: merged.length,
-              totalIsLowerBound: items.length >= PAGE_SIZE,
-            },
-          },
-        });
+      const scoped = await this.catalog.searchGrouped(base.requested, kind, SCOPED_LIMIT);
+      // Only if the same results are still on screen.
+      if (this.scopeGuard.isCurrent(token) && this.result() === base) {
+        this.result.set({ ...base, groups: { ...base.groups, [kind]: scoped.groups[kind] } });
       }
     } catch (e) {
       console.error(e);
-      if (this.guard.isCurrent(token)) this.failed.set(e);
+      if (this.scopeGuard.isCurrent(token)) this.failed.set(e);
     }
-    this.loadingMore.set(null);
+    if (this.scopeGuard.isCurrent(token)) this.loadingScope.set(null);
   }
 
   /** Remembers the current query; called when a result is played or opened. */

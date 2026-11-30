@@ -87,8 +87,7 @@ export class ShellComponent implements OnDestroy {
       if (!result) return null;
       const groups =
         id === "home" ? MEDIA_KINDS.map((k) => result.groups[k]) : [result.groups[MEDIA_KINDS.find((k) => KIND_TAB[k] === id)!]];
-      const total = groups.reduce((sum, group) => sum + group.total, 0);
-      return total + (groups.some((group) => group.totalIsLowerBound) ? "+" : "");
+      return String(groups.reduce((sum, group) => sum + group.total, 0));
     };
     return (
       [

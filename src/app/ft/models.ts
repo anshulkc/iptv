@@ -46,12 +46,37 @@ export const KIND_LABEL: Record<MediaKind, string> = {
   series: "Series",
 };
 
+/**
+ * A channel, film or series as the browse API returns it: the stored row
+ * plus what was parsed out of its name. The older commands return a plain
+ * Channel, so every extra field is optional here.
+ */
+export interface Item extends Channel {
+  /** The name without prefix, year and quality tags, e.g. "John Wick". */
+  title?: string;
+  /** Country or label prefix, e.g. "EN", "US", "VIP". */
+  prefix?: string;
+  year?: number;
+  /** e.g. ["4K", "HDR"] */
+  quality?: string[];
+  /** e.g. ["MULTI-SUB"] */
+  tags?: string[];
+  /** e.g. "EN · 4K · MULTI-SUB", or "". */
+  variant_label?: string;
+  /** How many versions of this title exist; 1 when it stands alone. */
+  variant_count?: number;
+}
+
+/** The name to show for an item. */
+export function displayName(item: Item): string {
+  return item.title?.trim() || item.name || "";
+}
+
 /** One group of search results. */
 export interface SearchGroup {
-  items: Channel[];
-  /** Number of matches; a lower bound when `totalIsLowerBound` is set. */
+  items: Item[];
+  /** Number of matching titles. */
   total: number;
-  totalIsLowerBound: boolean;
 }
 
 export interface CategoryMatch {
@@ -63,10 +88,15 @@ export interface CategoryMatch {
 
 /** What the search page needs for one query. */
 export interface GroupedSearch {
+  /** The text that was asked for. */
+  requested: string;
+  /** The query the results are for: `requested`, or its correction. */
   query: string;
-  /** Set when nothing matched as typed and a corrected query was used. */
-  correctedQuery?: string;
-  top?: Channel;
+  /** Set when nothing matched as typed and `query` is a correction of this. */
+  correctedFrom?: string;
+  /** False while the search index is being rebuilt; results may be incomplete. */
+  indexReady: boolean;
+  top?: Item;
   groups: Record<MediaKind, SearchGroup>;
   categories: CategoryMatch[];
 }

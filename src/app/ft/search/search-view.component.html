@@ -5,10 +5,13 @@
     }
 
     @if (result(); as r) {
-      @if (r.correctedQuery) {
+      @if (r.correctedFrom) {
         <p class="ft-note">
-          Showing results for <b>{{ r.correctedQuery }}</b>. Nothing matched “{{ typed() }}”.
+          Showing results for <b>{{ r.query }}</b>. Nothing matched “{{ r.correctedFrom }}”.
         </p>
+      }
+      @if (!r.indexReady) {
+        <p class="ft-note">The search index is being rebuilt, so some results may be missing for a moment.</p>
       }
 
       @if (nothingFound()) {
@@ -32,19 +35,14 @@
       } @else if (scopeKind(); as kind) {
         @if (scoped(); as group) {
           @if (group.items.length) {
-            <ft-section [heading]="labels[kind]" [count]="plural(group.total, 'result', group.totalIsLowerBound)" [level]="1">
+            <ft-section [heading]="labels[kind]" [count]="plural(group.total, 'result')" [level]="1">
               <ft-collection [items]="group.items" [layout]="layouts.list[kind]" k="c" />
-              @if (group.totalIsLowerBound) {
-                <button
-                  type="button"
-                  data-f
-                  data-k="more"
-                  class="ft-btn ft-btn-block"
-                  [disabled]="search.loadingMore() === kind"
-                  (click)="search.loadMore(kind)"
-                >
-                  {{ search.loadingMore() === kind ? "Loading…" : "Show more" }}
-                </button>
+              @if (search.loadingScope() === kind) {
+                <p class="ft-note ft-note-below">Loading more results…</p>
+              } @else if (group.items.length < group.total) {
+                <p class="ft-note ft-note-below">
+                  The first {{ group.items.length }} of {{ group.total }} are shown. Add a word to narrow the search.
+                </p>
               }
             </ft-section>
           } @else {

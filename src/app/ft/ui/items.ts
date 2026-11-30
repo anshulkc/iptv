@@ -3,7 +3,7 @@ import { MemoryService } from "../../memory.service";
 import { Channel } from "../../models/channel";
 import { ActivationService } from "../activation.service";
 import { FavoritesService } from "../data/favorites.service";
-import { kindOf } from "../models";
+import { Item, displayName, kindOf } from "../models";
 import { ArtComponent } from "./art.component";
 import { HlComponent } from "./hl.component";
 
@@ -11,6 +11,12 @@ import { HlComponent } from "./hl.component";
 function sourceLine(memory: MemoryService, channel: Channel): string {
   if (memory.Sources.size < 2 || channel.source_id == null) return "";
   return memory.Sources.get(channel.source_id)?.name ?? "";
+}
+
+/** "2019 · 3 versions", "4K · HDR": what is known about a title besides its name. */
+export function titleFacts(item: Item): string {
+  const versions = (item.variant_count ?? 1) > 1 ? `${item.variant_count} versions` : (item.quality ?? []).join(" ");
+  return [item.year, versions].filter(Boolean).join(" · ");
 }
 
 /**
@@ -29,7 +35,7 @@ function sourceLine(memory: MemoryService, channel: Channel): string {
       [class]="poster() ? 'w-[2.2rem]' : 'size-[2.6rem]'"
     />
     <span class="min-w-0 flex-1">
-      <span class="ft-t">{{ channel().name }}</span>
+      <span class="ft-t">{{ name() }}</span>
       @if (sub()) {
         <span class="ft-s">{{ sub() }}</span>
       }
@@ -49,13 +55,14 @@ function sourceLine(memory: MemoryService, channel: Channel): string {
 })
 export class TileComponent {
   protected activation = inject(ActivationService);
-  readonly channel = input.required<Channel>();
+  readonly channel = input.required<Item>();
   /** Key prefix; keys must be unique on the page. */
   readonly k = input.required<string>();
   readonly sub = input<string>("");
   readonly percent = input<number | null>(null);
   /** Draw the art as a poster (films and series) instead of a square logo. */
   readonly poster = input(false);
+  protected readonly name = computed(() => displayName(this.channel()));
 }
 
 /**
@@ -73,9 +80,9 @@ export class TileComponent {
       shape="poster"
       class="mb-[.4rem] w-full !rounded-ft-card text-[1.7rem]"
     />
-    <span class="ft-t"><ft-hl [text]="channel().name" /></span>
-    @if (sub() || source()) {
-      <span class="ft-s">{{ sub() || source() }}</span>
+    <span class="ft-t"><ft-hl [text]="name()" /></span>
+    @if (sub() || facts() || source()) {
+      <span class="ft-s">{{ sub() || facts() || source() }}</span>
     }
   `,
   host: {
@@ -89,10 +96,12 @@ export class TileComponent {
 export class PosterComponent {
   protected activation = inject(ActivationService);
   private memory = inject(MemoryService);
-  readonly channel = input.required<Channel>();
+  readonly channel = input.required<Item>();
   readonly k = input.required<string>();
   readonly sub = input<string>("");
   readonly source = computed(() => sourceLine(this.memory, this.channel()));
+  protected readonly name = computed(() => displayName(this.channel()));
+  protected readonly facts = computed(() => titleFacts(this.channel()));
 }
 
 /**
@@ -113,11 +122,21 @@ export class PosterComponent {
     >
       <ft-art [image]="channel().image" [name]="channel().name" class="size-[2.6rem]" />
       <span class="min-w-0 flex-1">
-        <span class="ft-t"><ft-hl [text]="channel().name" /></span>
+        <span class="ft-t"><ft-hl [text]="name()" /></span>
         @if (sub() || source()) {
           <span class="ft-s">{{ sub() || source() }}</span>
         }
       </span>
+      @if (prefix() || qualities()) {
+        <span class="ft-tags">
+          @if (prefix()) {
+            <span class="ft-tag-box">{{ prefix() }}</span>
+          }
+          @if (qualities()) {
+            <span>{{ qualities() }}</span>
+          }
+        </span>
+      }
     </button>
     <button
       type="button"
@@ -138,11 +157,20 @@ export class ChannelRowComponent {
   protected activation = inject(ActivationService);
   protected favorites = inject(FavoritesService);
   private memory = inject(MemoryService);
-  readonly channel = input.required<Channel>();
+  readonly channel = input.required<Item>();
   readonly k = input.required<string>();
   readonly sub = input<string>("");
   readonly source = computed(() => sourceLine(this.memory, this.channel()));
   readonly favorite = computed(() => this.favorites.isFavorite(this.channel()));
+  protected readonly name = computed(() => displayName(this.channel()));
+  protected readonly prefix = computed(() => (this.channel() as Item).prefix ?? "");
+  /** "HD · 4K", or how many versions there are when the list is collapsed. */
+  protected readonly qualities = computed(() => {
+    const item = this.channel() as Item;
+    const quality = (item.quality ?? []).join(" · ");
+    const versions = (item.variant_count ?? 1) > 1 ? `${item.variant_count} versions` : "";
+    return [quality, versions].filter(Boolean).join(" · ");
+  });
 }
 
 /**
@@ -161,8 +189,8 @@ export class ChannelRowComponent {
       [class]="live() ? 'size-[3.6rem] text-[1.1rem]' : 'w-[3.6rem] text-[1.1rem]'"
     />
     <span class="min-w-0 flex-1">
-      <span class="ft-t text-[1.15rem]"><ft-hl [text]="channel().name" /></span>
-      <span class="ft-s">{{ line() }}</span>
+      <span class="ft-t text-[1.15rem]"><ft-hl [text]="name()" /></span>
+      <span class="ft-s">{{ [line(), facts()].filter(nonEmpty).join(" · ") }}</span>
     </span>
     <span class="ml-auto flex flex-none items-center gap-2 text-[.85rem] text-ft-mut">
       <kbd class="ft-kbd">Enter</kbd>{{ live() ? "Play" : "Open" }}
@@ -179,7 +207,10 @@ export class ChannelRowComponent {
 })
 export class TopResultComponent {
   protected activation = inject(ActivationService);
-  readonly channel = input.required<Channel>();
+  readonly channel = input.required<Item>();
   readonly line = input("");
   protected readonly live = computed(() => kindOf(this.channel()) === "live");
+  protected readonly name = computed(() => displayName(this.channel()));
+  protected readonly facts = computed(() => titleFacts(this.channel()));
+  protected readonly nonEmpty = Boolean;
 }
