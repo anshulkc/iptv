@@ -5,8 +5,9 @@ name: Release (macOS)
 #
 # Runs when a tag like v1.10.0 is pushed, or by hand from the Actions tab.
 #
-# Secrets (Settings > Secrets and variables > Actions). All optional: without
-# them the build is unsigned and macOS will refuse to open it by double-click.
+# Secrets (Settings > Secrets and variables > Actions), set in one go by
+# scripts/setup-mac-signing.sh. Without them the app is signed ad hoc: it runs,
+# but macOS asks the person to allow it under Privacy & Security first.
 #   APPLE_CERTIFICATE           base64 of the exported "Developer ID Application" .p12
 #   APPLE_CERTIFICATE_PASSWORD  password chosen when exporting the .p12
 #   APPLE_SIGNING_IDENTITY      e.g. "Developer ID Application: Your Name (TEAMID)"
@@ -39,7 +40,16 @@ jobs:
 
       - run: npm ci
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Check for signing secrets
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then echo "signed=true" >> "$GITHUB_OUTPUT"; else echo "signed=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build, sign with Developer ID and notarize
+        if: steps.signing.outputs.signed == 'true'
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -51,7 +61,21 @@ jobs:
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
           releaseName: ${{ github.ref_type == 'tag' && github.ref_name || format('Build {0}', github.run_number) }}
-          releaseBody: "macOS build. Needs mpv, ffmpeg and yt-dlp: `brew install mpv ffmpeg yt-dlp`."
+          releaseBody: "macOS build (Apple Silicon and Intel). Needs mpv, ffmpeg and yt-dlp: `brew install mpv ffmpeg yt-dlp`."
+          releaseDraft: true
+          prerelease: ${{ github.ref_type != 'tag' }}
+          args: --target universal-apple-darwin
+
+      - name: Build with an ad hoc signature
+        if: steps.signing.outputs.signed != 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_SIGNING_IDENTITY: "-"
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+          releaseName: ${{ github.ref_type == 'tag' && github.ref_name || format('Build {0}', github.run_number) }}
+          releaseBody: "macOS build (Apple Silicon and Intel). Needs mpv, ffmpeg and yt-dlp: `brew install mpv ffmpeg yt-dlp`."
           releaseDraft: true
           prerelease: ${{ github.ref_type != 'tag' }}
           args: --target universal-apple-darwin
