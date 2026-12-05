@@ -2,7 +2,7 @@
 
 A desktop IPTV player: import your channels, films and series from an M3U playlist or an Xtream account, find anything with one search line, and watch in mpv.
 
-Forked from [Fredolx/open-tv](https://github.com/Fredolx/open-tv) (GPL-2.0), with a redesigned interface and faster search, import and playback. Install it by building from source, as described below.
+Forked from [Fredolx/open-tv](https://github.com/Fredolx/open-tv) (GPL-2.0), with a redesigned interface and faster search, import and playback.
 
 ## Features
 
@@ -48,7 +48,15 @@ scoop install mpv ffmpeg yt-dlp             # Windows
     ```
   - Other distributions: see the [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 
-## Install
+## Download (macOS)
+
+1. Install the players the app drives: `brew install mpv ffmpeg yt-dlp`
+2. Download the `.dmg` from the [latest release](https://github.com/anshulkc/iptv/releases/latest). One file covers Apple Silicon and Intel.
+3. Open it and drag the app into Applications.
+
+If macOS says the app cannot be verified, the release was built without an Apple signature: open System Settings > Privacy & Security, scroll down and choose **Open Anyway**. This is needed once.
+
+## Build from source
 
 ```
 git clone https://github.com/anshulkc/iptv.git
